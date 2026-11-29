@@ -93,7 +93,10 @@ def publish_factor_run(
             result["metadata"].update(
                 id=run_id, provenance=provenance, created_at=datetime.now(timezone.utc).isoformat()
             )
-            result["metadata"]["source"] = manifest.get("source", "third_party_tushare_compatible")
+            result["metadata"].update(
+                source=manifest.get("source", "third_party_tushare_compatible"),
+                is_synthetic=manifest.get("is_synthetic") is True,
+            )
             if manifest.get("cross_validation"):
                 result["metadata"]["cross_validation"] = {
                     "policy": manifest["cross_validation"]["policy"],

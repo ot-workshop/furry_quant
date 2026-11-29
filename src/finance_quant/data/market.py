@@ -19,6 +19,11 @@ from finance_quant.data.providers import (
 from finance_quant.data.quality import adjustment_discontinuities, published_adjustment_discontinuities
 from finance_quant.data.reconciliation import validate_published_sources
 from finance_quant.data.shared_market import validate_snapshot
+from finance_quant.data.suspensions import invalid_halt_rows
+
+CAPACITY_SNAPSHOT_LOCATION = ("research", "capacity")
+CAPACITY_SNAPSHOT_SOURCE = "synthetic_capacity_v1"
+CAPACITY_HALT_EVIDENCE = "synthetic_confirmed_full_day"
 
 SCORE_SNAPSHOT_PREFIX = "forward-score-"
 SCORE_SNAPSHOT_LOCATION = ("research", "scores")
@@ -253,8 +258,27 @@ def load_frozen_snapshot(
     return _load_frozen_leaf(root, root / raw, execution, allow_score=allow_score, allow_label=allow_label)
 
 
+def freeze_capacity_snapshot(data_root: Path, selection: Path, *, expected: dict | None = None) -> FrozenMarketSnapshot:
+    """Read synthetic fixtures in the CLI-specific namespace with the normal freeze checks."""
+    root = data_root.resolve()
+    directory = root / selection
+    if (
+        not directory.is_relative_to(root)
+        or len(directory.relative_to(root).parts) != 3
+        or directory.relative_to(root).parts[:2] != CAPACITY_SNAPSHOT_LOCATION
+    ):
+        raise ValueError("Use a local synthetic capacity snapshot leaf")
+    return _load_frozen_leaf(root, directory, expected, allow_score=False, allow_label=False, capacity=True)
+
+
 def _load_frozen_leaf(
-    root: Path, directory: Path, execution: dict | None, *, allow_score: bool, allow_label: bool
+    root: Path,
+    directory: Path,
+    execution: dict | None,
+    *,
+    allow_score: bool,
+    allow_label: bool,
+    capacity: bool = False,
 ) -> FrozenMarketSnapshot:
     if not directory.is_relative_to(root):
         raise ValueError("冻结的数据快照路径不在受控目录内")
@@ -264,6 +288,7 @@ def _load_frozen_leaf(
         or (len(parts) == 5 and parts[:2] == ("research", "downloads") and parts[3] == "snapshots")
         or (allow_score and len(parts) == 3 and parts[:2] == SCORE_SNAPSHOT_LOCATION)
         or (allow_label and len(parts) == 3 and parts[:2] == LABEL_SNAPSHOT_LOCATION)
+        or capacity
     )
     if not managed or any(part.startswith(".") for part in parts):
         raise ValueError("冻结的数据快照路径不在受控目录内")
@@ -302,10 +327,44 @@ def _load_frozen_leaf(
     # Check physical paths before the normal leaf loader hashes and decodes the three files.
     for name in ("market.parquet", "benchmark.parquet", "calendar.parquet"):
         _frozen_file(directory / name)
-    return FrozenMarketSnapshot(directory, digest, _load_leaf(directory, manifest), directory.relative_to(root))
+    return FrozenMarketSnapshot(
+        directory, digest, _load_leaf(directory, manifest, capacity=capacity), directory.relative_to(root)
+    )
 
 
-def _load_leaf(root, manifest):
+def _validate_capacity_halts(market):
+    required = {
+        "instrument",
+        "date",
+        "is_suspended",
+        "halt_evidence",
+        "volume",
+        "amount",
+        "change",
+        "open",
+        "high",
+        "low",
+        "close",
+        "pre_close",
+        "adj_factor",
+    }
+    if not required.issubset(market.columns) or invalid_halt_rows(market).any():
+        raise ValueError("Synthetic capacity suspension records must preserve a valid prior quote and zero activity")
+    verified = market["halt_evidence"].eq(CAPACITY_HALT_EVIDENCE).fillna(False)
+    if not verified.eq(market["is_suspended"]).all():
+        raise ValueError("Synthetic capacity suspension records must have explicit full-day evidence")
+
+
+def _load_leaf(root, manifest, *, capacity=False):
+    if capacity:
+        if (
+            manifest.get("schema_version") != "market-v2"
+            or manifest.get("source") != CAPACITY_SNAPSHOT_SOURCE
+            or manifest.get("is_synthetic") is not True
+        ):
+            raise ValueError("Invalid synthetic capacity snapshot declaration")
+    elif manifest.get("source") == CAPACITY_SNAPSHOT_SOURCE:
+        raise ValueError("Synthetic capacity snapshots are available only to the capacity CLI")
     if manifest.get("schema_version") not in {"market-v1", "market-v2", "market-v3", "market-v4-shared"}:
         raise ValueError("Unsupported market snapshot schema")
     if set(manifest["files"]) != {"market.parquet", "benchmark.parquet", "calendar.parquet"}:
@@ -328,7 +387,9 @@ def _load_leaf(root, manifest):
             or not np.isfinite(change.to_numpy(dtype=float, na_value=np.nan)).all()
         ):
             raise ValueError("Managed label snapshot requires finite daily change evidence")
-    if market.get("is_suspended", pd.Series(False, index=market.index)).any() and manifest.get(
+    if capacity:
+        _validate_capacity_halts(market)
+    elif market.get("is_suspended", pd.Series(False, index=market.index)).any() and manifest.get(
         "schema_version"
     ) not in {"market-v3", "market-v4-shared"}:
         raise ValueError("Suspended valuation rows require an independently validated joint snapshot")
