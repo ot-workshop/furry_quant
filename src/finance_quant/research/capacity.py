@@ -7,6 +7,7 @@ from math import fsum, isclose, isfinite
 
 import pandas as pd
 
+from finance_quant.data.market import CAPACITY_HALT_EVIDENCE
 from finance_quant.data.point_in_time import EXCHANGE_TZ
 
 WINDOW = 20
@@ -32,7 +33,7 @@ _STYLE_METHODOLOGY = {
 def _observation(quote, cutoff) -> dict:
     if quote is None:
         return {"status": "missing_quote"}
-    amount, source, known_at, suspended, volume = quote
+    amount, source, known_at, suspended, volume, halt_evidence = quote
     try:
         known_at = pd.Timestamp(known_at)
     except (TypeError, ValueError):
@@ -47,11 +48,18 @@ def _observation(quote, cutoff) -> dict:
         return {"status": "invalid_amount_or_source"}
     if suspended is True and amount != 0:
         return {"status": "invalid_amount_or_source"}
-    if amount == 0 and (suspended is not True or pd.isna(volume) or volume != 0):
+    if amount == 0 and (
+        suspended is not True
+        or pd.isna(volume)
+        or volume != 0
+        or pd.isna(halt_evidence)
+        or halt_evidence != CAPACITY_HALT_EVIDENCE
+    ):
         return {"status": "unproven_zero", "source": source, "available_at": known_at.isoformat()}
     return {
         "status": "observed_zero" if amount == 0 else "observed",
         "amount_yuan": float(amount),
+        **({"halt_evidence": halt_evidence} if amount == 0 else {}),
         "source": source,
         "available_at": known_at.isoformat(),
     }
@@ -75,7 +83,16 @@ def turnover_participation(
     signal_times: dict[str, set[pd.Timestamp]] = defaultdict(set)
     for row in signals:
         signal_times[row["date"]].add(pd.Timestamp(row["available_at"]))
-    columns = ["date", "instrument", "amount", "amount_source", "amount_available_at", "is_suspended", "volume"]
+    columns = [
+        "date",
+        "instrument",
+        "amount",
+        "amount_source",
+        "amount_available_at",
+        "is_suspended",
+        "volume",
+        "halt_evidence",
+    ]
     quotes = {
         (day.strftime("%Y-%m-%d"), instrument): fields
         for day, instrument, *fields in market.reindex(columns=columns).itertuples(index=False, name=None)
@@ -137,7 +154,15 @@ def market_audit(market: pd.DataFrame, sessions: pd.DatetimeIndex) -> dict:
     for instrument, observations in market.groupby("instrument", sort=True):
         ordered = observations.sort_values("date")
         gaps = sessions.difference(pd.DatetimeIndex(ordered["date"]))
-        rows.append({"instrument": instrument, "missing_quote_sessions": gaps.strftime("%Y-%m-%d").tolist()})
+        rows.append(
+            {
+                "instrument": instrument,
+                "missing_quote_sessions": gaps.strftime("%Y-%m-%d").tolist(),
+                "confirmed_halt_sessions": ordered.loc[ordered["is_suspended"], "date"]
+                .dt.strftime("%Y-%m-%d")
+                .tolist(),
+            }
+        )
         previous = ordered["adj_factor"].shift()
         events = ordered.loc[previous.notna() & ordered["adj_factor"].ne(previous)]
         for index, event in events.iterrows():

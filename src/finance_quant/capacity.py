@@ -36,7 +36,10 @@ def main(argv: list[str] | None = None) -> int:
                 result = run_capacity(args.capacity_id, data_root=args.data_root, store=store, replay=output)
                 status, summary = result["status"], result["summary_sha256"]
     except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
-        failure = write_failure(output or store, args.operation, identifier, error)
+        try:
+            failure = str(write_failure(output or store, args.operation, identifier, error))
+        except (OSError, ValueError):
+            failure = "failure receipt unavailable"
         print(f"{error} ({failure})", file=sys.stderr)
         return 1
     print(json.dumps({"capacity_id": identifier, "status": status, "summary_sha256": summary}))

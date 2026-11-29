@@ -18,7 +18,7 @@ from finance_quant.application.real_workflow import run_configured
 from finance_quant.checksums import canonical_json_sha256
 from finance_quant.configuration import parse_config, unique_json_fields
 from finance_quant.data.managed import atomic_json
-from finance_quant.data.market import freeze_market_snapshot, load_frozen_snapshot
+from finance_quant.data.market import freeze_capacity_snapshot
 from finance_quant.data.symbols import to_qlib
 from finance_quant.provenance import source_provenance
 from finance_quant.research.capacity import TURNOVER_POLICY, market_audit, turnover_participation
@@ -26,11 +26,24 @@ from finance_quant.research.neutralization import NeutralizationConfig
 from finance_quant.storage import ResultStore
 
 CAPACITY_ID = re.compile(r"capacity-[0-9a-f]{64}")
-SYNTHETIC_SOURCE = "synthetic_capacity_v1"
+CAPACITY_DIRECTORY = ".capacity"
 
 
 def _identity(plan):
     return "capacity-" + canonical_json_sha256(plan)
+
+
+def _receipt_dir(store: ResultStore, identifier: str) -> Path:
+    if not CAPACITY_ID.fullmatch(identifier):
+        raise ValueError("Invalid capacity plan identifier")
+    directory = store.root / CAPACITY_DIRECTORY / identifier
+    if directory.resolve() != directory:
+        raise ValueError("Capacity receipt path must remain inside its dedicated directory")
+    return directory
+
+
+def _read_record(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_json_fields)
 
 
 def _runtime():
@@ -43,9 +56,7 @@ def _runtime():
 def _validate_snapshot(config, frozen):
     market, benchmark, calendar, manifest = load_configured_snapshot(config, frozen_snapshot=frozen)
     if (
-        manifest.get("source") != SYNTHETIC_SOURCE
-        or manifest.get("is_synthetic") is not True
-        or manifest.get("universe_type") != "fixed_user_selection"
+        manifest.get("universe_type") != "fixed_user_selection"
         or manifest.get("amount_unit") != TURNOVER_POLICY["unit"]
         or set(market["instrument"]) != {to_qlib(code) for code in config.data.codes}
         or set(benchmark["instrument"]) != {to_qlib(config.data.benchmark)}
@@ -117,7 +128,7 @@ def plan_capacity(path: Path, *, data_root: Path, store: ResultStore) -> str:
         raise ValueError("Specify initial cash only in initial_cash_tiers")
     cash = _initial_cash_tiers(config.backtest, raw["initial_cash_tiers"])
     runtime = _runtime()
-    frozen = freeze_market_snapshot(data_root, config.data.root)
+    frozen = freeze_capacity_snapshot(data_root, config.data.root)
     config = replace(config, data=replace(config.data, root=frozen.root))
     market, manifest, sessions = _validate_snapshot(config, frozen)
     shared = config.as_dict()
@@ -134,7 +145,14 @@ def plan_capacity(path: Path, *, data_root: Path, store: ResultStore) -> str:
         "turnover_policy": TURNOVER_POLICY,
     }
     identifier = _identity(plan)
-    store.publish_experiment_record(identifier, "plan", plan)
+    directory = _receipt_dir(store, identifier)
+    directory.mkdir(parents=True, exist_ok=True)
+    with FileLock(directory / ".lock", timeout=0):
+        path = directory / "plan.json"
+        if not path.exists():
+            atomic_json(path, plan)
+        elif _read_record(path) != plan:
+            raise ValueError("Existing capacity plan content differs")
     return identifier
 
 
@@ -208,14 +226,13 @@ def _run_tiers(identifier, plan, config, frozen, market, sessions, output, exper
 
 
 def run_capacity(identifier: str, *, data_root: Path, store: ResultStore, replay: ResultStore | None = None) -> dict:
-    if not CAPACITY_ID.fullmatch(identifier):
-        raise ValueError("Invalid capacity plan identifier")
-    plan = store.read_experiment_record(identifier, "plan")
+    original_dir = _receipt_dir(store, identifier)
+    plan = _read_record(original_dir / "plan.json")
     if _identity(plan) != identifier or plan["schema_version"] != 1 or plan["turnover_policy"] != TURNOVER_POLICY:
         raise ValueError("Frozen capacity plan does not match its identifier or rules")
     if _runtime() != plan["runtime"]:
         raise ValueError("Capacity runtime differs from the frozen plan")
-    frozen = load_frozen_snapshot(data_root, plan["snapshot"])
+    frozen = freeze_capacity_snapshot(data_root, Path(plan["snapshot"]["snapshot_dir"]), expected=plan["snapshot"])
     if frozen.binding() != plan["snapshot"]:
         raise ValueError("Frozen snapshot binding changed")
 
@@ -226,7 +243,7 @@ def run_capacity(identifier: str, *, data_root: Path, store: ResultStore, replay
             raise ValueError("Replay requires a different output directory")
         if _signal_binding(store.get("factors", plan["signals"]["factor_run_id"])) != plan["signals"]:
             raise ValueError("Original factor signals differ from the frozen plan")
-        original = store.get("experiments", identifier)
+        original = _read_record(original_dir / "result.json")
         original_digest = original["summary_sha256"]
         if original_digest != _summary_digest(original["tiers"]):
             raise ValueError("Original capacity summary has changed")
@@ -242,14 +259,16 @@ def run_capacity(identifier: str, *, data_root: Path, store: ResultStore, replay
     if replay is not None:
         # A fresh directory ensures Qlib executes every tier instead of reusing cached results.
         output.root.mkdir(parents=True, exist_ok=False)
-    experiment_dir = output.path("experiments", identifier).parent
+    experiment_dir = _receipt_dir(output, identifier)
     experiment_dir.mkdir(parents=True, exist_ok=True)
-    with FileLock(experiment_dir / ".capacity.lock", timeout=0):
-        if output.exists("experiments", identifier) or any(experiment_dir.glob("tier-*.json")):
+    with FileLock(experiment_dir / ".lock", timeout=0):
+        result_path = experiment_dir / "result.json"
+        if result_path.exists() or any(experiment_dir.glob("tier-*.json")):
             raise ValueError("Capacity receipts already exist in the output directory")
         if _freeze_signals(config, frozen, market, manifest, output) != plan["signals"]:
             raise ValueError("Recomputed factor signals differ from the frozen plan")
-        output.publish_experiment_record(identifier, "plan", plan)
+        if replay is not None:
+            atomic_json(experiment_dir / "plan.json", plan)
         rows = _run_tiers(identifier, plan, config, frozen, market, sessions, output, experiment_dir)
         summary = _summary_digest(rows)
         if original_digest is not None and summary != original_digest:
@@ -272,13 +291,16 @@ def run_capacity(identifier: str, *, data_root: Path, store: ResultStore, replay
             "turnover_policy": TURNOVER_POLICY,
             "tiers": rows,
         }
-        output.publish("experiments", identifier, result)
+        atomic_json(result_path, result)
     return result
 
 
 def write_failure(store: ResultStore, operation: str, identifier: str | None, error: Exception) -> Path:
     """Record failures before a tier could begin without altering any previous receipts."""
-    path = store.root / ".capacity-failures" / f"{uuid4().hex}.json"
+    directory = store.root / CAPACITY_DIRECTORY / "failures"
+    if directory.resolve() != directory:
+        raise ValueError("Capacity failure receipt path must remain inside its dedicated directory")
+    path = directory / f"{uuid4().hex}.json"
     atomic_json(
         path,
         {
