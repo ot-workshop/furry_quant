@@ -164,7 +164,9 @@ def _run_real_execution(
         min_cost=min_cost,
         **execution_options,
     )
-    result["summary"].update(id=run_id, name=f"真实行情：{len(names)}股多因子轮换", is_synthetic=False)
+    is_synthetic = manifest.get("is_synthetic") is True
+    data_label = "合成行情" if is_synthetic else "真实行情"
+    result["summary"].update(id=run_id, name=f"{data_label}：{len(names)}股多因子轮换", is_synthetic=is_synthetic)
     result["metadata"].update(
         data_version=manifest["id"],
         provenance=provenance,
@@ -174,7 +176,9 @@ def _run_real_execution(
         benchmark_name=f"{'沪深300价格指数' if benchmark_code == '000300.SH' else '价格指数'}（{benchmark_code}）",
         position_note="Qlib复权口径的等效持股数量；发生现金分红时不等同于券商逐笔分红与实有股数账本",
         limitations=[
-            "行情来自 Tushare（部分经 BaoStock 核验或补缺），未逐条对照交易所复核",
+            "合成行情只用于核对执行与记录"
+            if is_synthetic
+            else "行情来自 Tushare（部分经 BaoStock 核验或补缺），未逐条对照交易所复核",
             "用户固定股票池，不是历史指数成分或全市场；可能存在选择与幸存者偏差",
             "价格与成交量按累计复权因子相对首日转换，采用Qlib复权收益/等效持股口径",
             "现金分红对应复权收益，不单独记现金分红；策略与价格指数基准的分红口径不同",
