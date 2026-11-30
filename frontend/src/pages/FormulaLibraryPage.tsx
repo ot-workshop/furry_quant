@@ -1,5 +1,14 @@
-import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Card, Flex, Input, Modal, Select } from "antd";
+import { useEffect, useRef, useState, type RefObject } from "react";
+import {
+  Alert,
+  Button,
+  Card,
+  Flex,
+  Input,
+  Modal,
+  Select,
+  type GetRef,
+} from "antd";
 import {
   expressionText,
   formulaApi,
@@ -20,6 +29,12 @@ import { useApiResource } from "../hooks/useApiResource";
 import "./formulaLibrary.css";
 
 const IN_PROGRESS = new Set(["queued", "running"]);
+type EditorFocus = {
+  id: string;
+  revision: number;
+  target: "heading" | "version" | "removed";
+};
+
 const REASONS: Record<string, string> = {
   warmup: "历史不足",
   window_missing: "窗口内有缺值",
@@ -38,6 +53,7 @@ export default function FormulaLibraryPage({
   id?: string;
   revision: string | null;
 }) {
+  const focusRequest = useRef<EditorFocus | null>(null);
   const library = useApiResource(formulaApi.list, []);
   const history = useApiResource(
     id ? (signal) => formulaApi.history(id, signal) : null,
@@ -100,6 +116,7 @@ export default function FormulaLibraryPage({
             samples={samples}
             sampleState={options}
             readOnly={health.data?.read_only === true}
+            focusRequest={focusRequest}
             refresh={refresh}
           />
         )}
@@ -137,6 +154,7 @@ function FormulaEditor({
   samples,
   sampleState,
   readOnly,
+  focusRequest,
   refresh,
 }: {
   entry?: SavedFormula;
@@ -145,6 +163,7 @@ function FormulaEditor({
   samples: Snapshot[];
   sampleState: { loading: boolean; error: string | null; reload: () => void };
   readOnly: boolean;
+  focusRequest: RefObject<EditorFocus | null>;
   refresh: () => void;
 }) {
   const editable =
@@ -160,6 +179,9 @@ function FormulaEditor({
   const inFlight = useRef(false);
   const [confirm, setConfirm] = useState(false);
   const cancelButton = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const versionSelect = useRef<GetRef<typeof Select>>(null);
+  const removedTitle = useRef<HTMLSpanElement>(null);
   const [submission, setSubmission] = useState<{
     id: string;
     label: string;
@@ -182,6 +204,27 @@ function FormulaEditor({
     }
   }, [task.data]);
   const taskPending = Boolean(submission && finished !== submission.id);
+
+  // Version changes remount the editor, so restore focus after that version renders.
+  useEffect(() => {
+    const pending = focusRequest.current;
+    if (!entry || pending?.id !== entry.id) return;
+    switch (pending.target) {
+      case "heading":
+        if (entry.revision < pending.revision) return;
+        heading.current?.focus();
+        break;
+      case "version":
+        if (entry.revision !== pending.revision) return;
+        versionSelect.current?.focus();
+        break;
+      case "removed":
+        if (!latest?.removed || latest.revision < pending.revision) return;
+        removedTitle.current?.focus();
+        break;
+    }
+    focusRequest.current = null;
+  }, [entry, latest, focusRequest]);
 
   function key(action: string, body: unknown) {
     const payload = JSON.stringify(body);
@@ -231,21 +274,28 @@ function FormulaEditor({
             key("save", { ...body, revision: entry.revision }),
           )
         : await formulaApi.save(body, key("save", body));
+      focusRequest.current = {
+        id: saved.id,
+        revision: saved.revision,
+        target: "heading",
+      };
       refresh();
-      navigate(paths.formulas(saved.id), { focusHeading: true });
-      setNotice("公式已保存");
+      navigate(paths.formulas(saved.id));
     });
   const remove = () =>
     perform("remove", async () => {
       if (!entry) return;
-      await formulaApi.remove(
+      const removed = await formulaApi.remove(
         entry.id,
         entry.revision,
         key("remove", entry.revision),
       );
+      focusRequest.current = {
+        id: removed.id,
+        revision: removed.revision,
+        target: "removed",
+      };
       setConfirm(false);
-      refresh();
-      setNotice("公式已从可选列表移除");
     });
   const run = (start: string, end: string, topk: number) =>
     perform("run", async () => {
@@ -263,17 +313,32 @@ function FormulaEditor({
 
   return (
     <div className="formula-main">
-      <Card title={entry ? entry.name : "新建公式"} className="formula-surface">
+      <Card
+        title={
+          <h2 ref={heading} tabIndex={-1} className="formula-card-heading">
+            {entry ? entry.name : "新建公式"}
+          </h2>
+        }
+        className="formula-surface"
+      >
         <div className="formula-fields">
           {entry ? (
             <div className="formula-version-row">
               <label htmlFor="formula-version">保存版本</label>
               <Select
+                ref={versionSelect}
                 id="formula-version"
                 className="formula-select"
                 virtual={false}
                 value={entry.revision}
-                onChange={(value) => navigate(paths.formulas(entry.id, value))}
+                onChange={(value) => {
+                  focusRequest.current = {
+                    id: entry.id,
+                    revision: value,
+                    target: "version",
+                  };
+                  navigate(paths.formulas(entry.id, value));
+                }}
                 options={versions.map((version) => ({
                   value: version.revision,
                   label: `第 ${version.revision} 版${version.removed ? "（已删除）" : ""}`,
@@ -287,8 +352,21 @@ function FormulaEditor({
           {latest?.removed ? (
             <Alert
               type="info"
-              title="此公式已移出可选列表"
-              description="以前保存的版本和研究结果仍可查看。"
+              title={
+                <span
+                  id="formula-removed-title"
+                  ref={removedTitle}
+                  tabIndex={-1}
+                  aria-describedby="formula-removed-description"
+                >
+                  此公式已移出可选列表
+                </span>
+              }
+              description={
+                <span id="formula-removed-description">
+                  以前保存的版本和研究结果仍可查看。
+                </span>
+              }
             />
           ) : null}
           <label htmlFor="formula-name">公式名称</label>
@@ -455,6 +533,10 @@ function FormulaEditor({
         afterOpenChange={(open) => {
           if (open) cancelButton.current?.focus();
         }}
+        afterClose={() => {
+          // Keep this editor mounted until the dialog releases keyboard focus.
+          if (focusRequest.current?.target === "removed") refresh();
+        }}
         footer={[
           <Button
             key="cancel"
@@ -591,10 +673,10 @@ function TaskResult({
       ) : null}
       {preview ? (
         <>
-          <p className="formula-muted">
+          <p className="formula-muted formula-preview-meta">
             最近五个交易日 · <code>{preview.data_version}</code>
           </p>
-          <p className="formula-muted formula-preview-id">
+          <p className="formula-muted formula-preview-meta">
             试算版本 <code>{preview.formula_id}</code>
           </p>
           <ul className="formula-preview">

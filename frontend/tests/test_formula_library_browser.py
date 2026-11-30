@@ -23,6 +23,11 @@ from finance_quant.persistence.maintenance import write_gate  # noqa: E402
 pytestmark = pytest.mark.skipif(os.environ.get("FINANCE_QUANT_TEST_POSTGRES") != "1", reason="isolated PostgreSQL")
 
 
+@pytest.fixture
+def formula_sample_id():
+    return "market-" + "0123456789abcdef" * 4
+
+
 def button(page, name):
     return page.get_by_role("button", name=name, exact=True)
 
@@ -38,6 +43,7 @@ def fit(page):
     assert geometry["scrollWidth"] <= geometry["clientWidth"] + 1, geometry
     assert page.evaluate("""[...document.querySelectorAll('.formula-workspace .ant-card')]
         .every(card => card.scrollWidth <= card.clientWidth + 1)""")
+    return geometry
 
 
 def queued(page, action, path):
@@ -97,9 +103,11 @@ def test_formula_library_primary_paths(engine, library, tmp_path, browser, width
         result = execute(preview)["formula_preview"]
         assert len(result["rows"]) == 15
         expect(page.get_by_text("最近五个交易日", exact=False)).to_be_visible()
+        expect(page.get_by_text(result["data_version"], exact=True)).to_be_visible()
         assert client.get(URL).json() == {"items": []}
         assert page.locator(".formula-preview li").count() == 15
-        fit(page)
+        geometry = fit(page)
+        print(f"Preview viewport {geometry['clientWidth']}px, scroll width {geometry['scrollWidth']}px")
         screen(page, f"preview-{width}")
 
         keys = []
@@ -162,6 +170,7 @@ def test_formula_library_primary_paths(engine, library, tmp_path, browser, width
         else:
             page.keyboard.press("Escape")
         expect(dialog).to_have_count(0)
+        expect(button(page, "删除公式")).to_be_focused()
         assert len(client.get(URL).json()["items"]) == 1
         activate(page, button(page, "删除公式"), mobile)
         expect(dialog).to_be_visible()
@@ -197,6 +206,67 @@ def test_formula_library_primary_paths(engine, library, tmp_path, browser, width
             assert execute(task) == historic
             expect(page.get_by_text("公式研究重放", exact=True).first).to_be_visible()
         assert errors == []
+
+
+@pytest.mark.parametrize(("color", "pinned_latest"), (("light", False), ("dark", True)))
+def test_formula_library_keyboard_focus_after_mutations(engine, library, tmp_path, browser, color, pinned_latest):
+    with (
+        serve(engine, tmp_path, data_root=tmp_path / "data") as origin,
+        browser.new_context(viewport={"width": 320, "height": 800}, color_scheme=color) as context,
+    ):
+        page = context.new_page()
+        page.goto(origin + "/formulas")
+        page.get_by_role("textbox", name="公式名称").fill(ORIGINAL["name"])
+        expression = page.get_by_role("textbox", name="表达式", exact=True)
+        expression.fill(ORIGINAL["expression"])
+
+        def focus_at(selector):
+            page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+            active = page.evaluate("""selector => document.activeElement.matches(selector)
+                ? selector : document.activeElement.tagName""", selector)
+            print(f"Expected focus {selector}, observed {active}")
+            return active == selector
+
+        button(page, "保存公式").press("Enter")
+        version = page.get_by_role("combobox", name="保存版本")
+        expect(version).to_be_visible()
+        saved = focus_at(".ant-card-head-title h2")
+
+        expression.fill("rolling_mean(close, 2)")
+        button(page, "保存修改").press("Enter")
+        expect(page.get_by_text("第 2 版", exact=True).first).to_be_visible()
+        edited = focus_at(".ant-card-head-title h2")
+
+        version.press("Enter")
+        expect(page.get_by_role("option", name="第 1 版")).to_be_visible()
+        version.press("ArrowDown")
+        version.press("Enter")
+        expect(expression).to_have_value(ORIGINAL["expression"])
+        switched = focus_at("#formula-version")
+
+        version.press("Enter")
+        expect(page.get_by_role("option", name="第 2 版")).to_be_visible()
+        version.press("ArrowUp")
+        version.press("Enter")
+        expect(expression).to_have_value("rolling_mean(close, 2)")
+        if not pinned_latest:
+            page.goto(page.url.split("?")[0])
+            expect(expression).to_have_value("rolling_mean(close, 2)")
+        remove = button(page, "删除公式")
+        remove.press("Enter")
+        dialog = page.get_by_role("dialog", name="删除公式")
+        expect(dialog.get_by_role("button", name="取消", exact=True)).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(remove).to_be_focused()
+        remove.press("Enter")
+        expect(dialog.get_by_role("button", name="取消", exact=True)).to_be_focused()
+        dialog.get_by_role("button", name="确认删除", exact=True).press("Enter")
+        expect(dialog).to_have_count(0)
+        expect(page.get_by_text("此公式已移出可选列表", exact=True)).to_be_visible()
+        removed = focus_at("#formula-removed-title")
+        screen(page, f"removed-focus-320-{color}", full_page=False)
+
+        assert (saved, edited, switched, removed) == (True, True, True, True)
 
 
 def test_formula_library_read_only_view(engine, library, tmp_path, browser):

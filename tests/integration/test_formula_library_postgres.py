@@ -30,11 +30,16 @@ ORIGINAL = {"name": "两个交易日复权收益率", "expression": "adjusted_cl
 
 
 @pytest.fixture
-def library(engine, tmp_path, monkeypatch):
+def formula_sample_id():
+    return "formula-sample"
+
+
+@pytest.fixture
+def library(engine, tmp_path, monkeypatch, formula_sample_id):
     monkeypatch.delenv("ALLOWED_ORIGINS", raising=False)
     data, runs = tmp_path / "data", tmp_path / "runs"
     batch = data / "research" / "downloads" / "formula"
-    leaf, manifest = _publish(batch, "formula-sample", 10)
+    leaf, manifest = _publish(batch, formula_sample_id, 10)
     manifest.update(trading_days=10, source="synthetic_formula_fixture", is_synthetic=True)
     atomic_json(leaf / "manifest.json", manifest)
     atomic_json(batch / "manifest.json", manifest)

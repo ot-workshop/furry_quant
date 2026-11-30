@@ -19,6 +19,11 @@
   overflow-wrap: anywhere;
 }
 
+.formula-card-heading {
+  margin: 0;
+  font: inherit;
+}
+
 .formula-fields label,
 .formula-run label {
   font-weight: 600;
@@ -44,7 +49,7 @@
 
 .formula-fields code,
 .formula-preview code,
-.formula-preview-id code,
+.formula-preview-meta code,
 .formula-list a {
   overflow-wrap: anywhere;
 }
