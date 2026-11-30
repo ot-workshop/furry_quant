@@ -16,6 +16,7 @@ from finance_quant.research.performance import enrich_backtest
 from finance_quant.storage_tables import hydrate_tables
 
 ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
+EXPERIMENT_RECORD = re.compile(r"plan|selection(?:-[12])?|trials|trial-run|trial-[12]-[12](?:-started)?")
 
 
 @lru_cache(maxsize=256)
@@ -190,7 +191,7 @@ class ResultStore:
         return self._publish_text(self.path(category, run_id).with_name("report.md"), markdown)
 
     def publish_experiment_record(self, run_id: str, name: str, document: dict[str, Any]) -> Path:
-        if name not in {"plan", "selection"}:
+        if not EXPERIMENT_RECORD.fullmatch(name):
             raise ValueError("Unsupported experiment record")
         destination = self.path("experiments", run_id).with_name(name + ".json")
         return self._publish_text(
@@ -198,7 +199,7 @@ class ResultStore:
         )
 
     def read_experiment_record(self, run_id: str, name: str) -> dict[str, Any]:
-        if name not in {"plan", "selection"}:
+        if not EXPERIMENT_RECORD.fullmatch(name):
             raise ValueError("Unsupported experiment record")
         return json.loads(self.path("experiments", run_id).with_name(name + ".json").read_text(encoding="utf-8"))
 

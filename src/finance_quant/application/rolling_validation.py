@@ -6,21 +6,24 @@ import json
 import re
 from dataclasses import replace
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from stat import S_ISREG
 from tempfile import TemporaryDirectory
 from typing import Any
 
 import pandas as pd
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
 from finance_quant.application.manual_formula import (
     FORMULA_ID,
+    ManualFormulaError,
     _registered_formula,
     _validate_price_only,
     formula_stage,
 )
 from finance_quant.application.real_workflow import run_configured
+from finance_quant.application.rolling_trials import TrialJournal, trial_budget
 from finance_quant.checksums import canonical_json_sha256, sha256_bytes
 from finance_quant.configuration import parse_config, unique_json_fields
 from finance_quant.data.market import freeze_market_snapshot, load_frozen_snapshot
@@ -114,7 +117,8 @@ def plan_rolling(path: Path, *, store: ResultStore, data_root: Path) -> dict:
         "plan", "invalid_rolling_plan", "Use a fixed-pool plan with two formulas and two ordered folds."
     ):
         raw = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_json_fields)
-        if not isinstance(raw, dict) or set(raw) != {"research", "formula_ids", "folds", "report_cutoff", "evidence"}:
+        fields = {"research", "formula_ids", "folds", "report_cutoff", "evidence"}
+        if not isinstance(raw, dict) or not fields <= raw.keys() <= fields | {"trial_budget"}:
             raise ValueError("Unknown or missing plan fields")
         ids = raw["formula_ids"]
         if (
@@ -124,6 +128,7 @@ def plan_rolling(path: Path, *, store: ResultStore, data_root: Path) -> dict:
             or ids[0] == ids[1]
         ):
             raise ValueError("Choose two distinct registered formula versions")
+        budget = trial_budget(raw.get("trial_budget", 4), sorted(ids), 2)
         cutoff = aware(raw["report_cutoff"]).isoformat()
         research = {"evaluation": DIAGNOSTICS.as_dict(), **raw["research"], "runs_dir": str(store.root)}
         config = parse_config(research, path.parent.resolve())
@@ -149,8 +154,9 @@ def plan_rolling(path: Path, *, store: ResultStore, data_root: Path) -> dict:
         del research["runs_dir"]
         research["data"]["root"] = frozen.relative_path.as_posix()
         plan = {
-            "schema_version": 1,
+            "schema_version": 2,
             "rules": RULES,
+            "trial_budget": budget,
             "runtime": runtime,
             "research": research,
             "snapshot": frozen.binding(),
@@ -166,13 +172,52 @@ def plan_rolling(path: Path, *, store: ResultStore, data_root: Path) -> dict:
     return {"rolling_id": identifier}
 
 
-def _load_plan(identifier, store, data_root, output):
+def _read_plan(identifier, store):
     with formula_stage("plan", "invalid_rolling_plan", "The frozen rolling plan is missing or invalid."):
         if not ROLLING_ID.fullmatch(identifier):
             raise ValueError("Invalid rolling ID")
         plan = store.read_experiment_record(identifier, "plan")
-        if _identity(plan) != identifier or plan["schema_version"] != 1 or plan["rules"] != RULES:
+        if _identity(plan) != identifier or plan["schema_version"] not in (1, 2) or plan["rules"] != RULES:
             raise ValueError("Plan recipe or rules do not match the rolling ID")
+        if plan["schema_version"] == 2:
+            budget = plan["trial_budget"]
+            if budget != trial_budget(budget["available"], sorted(plan["formulas"]), len(plan["folds"])):
+                raise ValueError("Reserved slots do not match the plan")
+    return plan
+
+
+def _plan_lock(identifier, store):
+    if not ROLLING_ID.fullmatch(identifier):
+        raise ManualFormulaError("plan", "invalid_rolling_plan", "Invalid rolling ID.")
+    locks = store.root / ".locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    return FileLock(locks / f"{identifier}.lock", timeout=0)
+
+
+def read_rolling_trials(identifier: str, *, store: ResultStore) -> dict:
+    """Read the reserved slots and durable progress without loading market inputs."""
+    with formula_stage("selection", "invalid_trial_records", "Unable to read the rolling trial records."):
+        try:
+            with _plan_lock(identifier, store):
+                plan = _read_plan(identifier, store)
+                if plan["schema_version"] == 1:
+                    return {"rolling_id": identifier, "schema_version": 1}
+                journal = TrialJournal(store, identifier, plan["trial_budget"])
+                if store.exists("experiments", identifier):
+                    result = store.get("experiments", identifier)
+                    _, trials = _sealed_records(identifier, store, journal, result)
+                else:
+                    trials = journal.summary()
+                return {"rolling_id": identifier, "schema_version": 2, **trials}
+        except Timeout as error:
+            raise ManualFormulaError(
+                "selection", "rolling_plan_busy", "This rolling plan is already running."
+            ) from error
+
+
+def _load_plan(identifier, store, data_root, output):
+    plan = _read_plan(identifier, store)
+    with formula_stage("plan", "invalid_rolling_plan", "The frozen rolling configuration is invalid."):
         config = parse_config({**plan["research"], "runs_dir": str(output)}, data_root.resolve())
     with formula_stage("runtime", "runtime_mismatch", "Use the computation code, lock and Python version of the plan."):
         current = source_provenance()
@@ -201,17 +246,42 @@ def _load_plan(identifier, store, data_root, output):
     return plan, config, frozen, sessions, folds, versions, rows
 
 
-def _select(folds, market, sessions, instruments, versions, evidence):
+def _candidate_scores(market, sessions, instruments, through, version, days):
+    scores = causal_scores(market, sessions, instruments, through, version)
+    return {key: value for key, value in scores.items() if key[0] in days}
+
+
+def _fold_seal(fold):
+    return {"choice": fold["choice"], "validation_sha256": fold["validation"]["digest"]}
+
+
+def _select(folds, market, sessions, instruments, versions, evidence, journal=None, original=None):
     selection = []
     session_days = sessions.strftime("%Y-%m-%d").tolist()
-    for fold in folds:
+    for index, fold in enumerate(folds, 1):
         # The later part of the snapshot is outside the inputs to validation, even before gating.
         pretest = market.loc[market["date"].lt(pd.Timestamp(fold["test"]["days"][0]))]
         labels = labels_for_pool(pretest, sessions, instruments)
-        scores = {
-            key: causal_scores(pretest, sessions, instruments, fold["validation"]["days"][-1], version)
-            for key, version in versions.items()
-        }
+        through = fold["validation"]["days"][-1]
+        scores = {}
+        candidate_failed = False
+        days = set(fold["train"]["days"] + fold["validation"]["days"])
+        for candidate, (key, version) in enumerate(versions.items(), 1):
+            if journal is None:
+                scores[key] = causal_scores(pretest, sessions, instruments, through, version)
+                continue
+
+            compute = partial(_candidate_scores, pretest, sessions, instruments, through, version, days)
+            prior = original.state(index, candidate)[1] if original is not None else None
+            checkpoint = journal.evaluate(index, candidate, compute, prior)
+            if prior is not None and prior != checkpoint:
+                raise ValueError("Replay candidate checkpoint differs from the original")
+            record = checkpoint["record"]
+            if record["status"] == "evaluated":
+                scores[key] = {(day, stock): value for day, stock, value in record["scores"]}
+            else:
+                scores[key] = {}
+                candidate_failed = True
         phases = {}
         for name, next_name in zip(SEGMENTS[:-1], SEGMENTS[1:], strict=True):
             next_start = fold[next_name]["start_index"]
@@ -230,10 +300,22 @@ def _select(folds, market, sessions, instruments, versions, evidence):
             )
             phases[name] = {"cutoff": cutoff.isoformat(), "summary": row_summary(rows), "rows": rows}
         validation = phases["validation"]
-        choice = choose(validation["rows"], tuple(versions))
+        if candidate_failed:
+            choice: dict[str, Any] = {
+                "winner": None,
+                "reason": "common_sample_unavailable_after_candidate_failure",
+                "valid_dates": [],
+                "mean_rank_ic": dict.fromkeys(versions),
+                "daily": {key: [] for key in versions},
+            }
+        else:
+            choice = choose(validation["rows"], tuple(versions))
         retained = [row for row in validation["rows"] if row["exclusion"] is None]
         validation["digest"] = canonical_json_sha256({"retained": retained, "choice": choice})
-        selection.append({**phases, "choice": choice})
+        sealed = {**phases, "choice": choice}
+        if journal is not None:
+            journal.publish(f"selection-{index}", _fold_seal(sealed))
+        selection.append(sealed)
     return {"folds": selection}
 
 
@@ -295,77 +377,134 @@ def _check_result(document, identifier, selection_sha):
         raise ValueError("Rolling result and selection do not agree")
 
 
+def _sealed_records(identifier, store, journal, document):
+    selected = store.read_experiment_record(identifier, "selection")
+    _check_result(document, identifier, canonical_json_sha256(selected))
+    trials = None
+    if journal is not None:
+        trials = store.read_experiment_record(identifier, "trials")
+        folds = [journal.read(f"selection-{index}") for index in range(1, 3)]
+        if (
+            [_fold_seal(fold) for fold in selected["folds"]] != folds
+            or trials != journal.summary()
+            or any(row["checkpoint_sha256"] is None for row in trials["candidates"])
+            or document["trials_sha256"] != canonical_json_sha256(trials)
+        ):
+            raise ValueError("Rolling result and candidate trial records do not agree")
+    return selected, trials
+
+
 def run_rolling(identifier: str, *, store: ResultStore, data_root: Path, output: Path | None = None) -> dict:
     """Run a sealed plan, or replay a completed plan and its original selections."""
+    with formula_stage("selection", "selection_failed", "Unable to run the frozen validation plan."):
+        try:
+            with _plan_lock(identifier, store):
+                return _run_locked(identifier, store, data_root, output)
+        except Timeout as error:
+            raise ManualFormulaError(
+                "selection", "rolling_plan_busy", "This rolling plan is already running."
+            ) from error
+
+
+def _run_locked(identifier, store, data_root, output):
     target = ResultStore(output) if output is not None else store
     plan, config, frozen, sessions, folds, versions, evidence = _load_plan(identifier, store, data_root, target.root)
     instruments = set(frozen.inputs[0]["instrument"])
-    expected = original_selection = None
-    if output is not None:
-        with formula_stage("replay", "invalid_rolling_result", "The original rolling result or selection is invalid."):
+    budget = plan.get("trial_budget") if plan["schema_version"] == 2 else None
+    original = TrialJournal(store, identifier, budget) if budget is not None else None
+    expected = original_selection = original_trials = None
+    if output is not None or store.exists("experiments", identifier):
+        with formula_stage(
+            "replay", "invalid_rolling_result", "The original rolling result or its records are invalid."
+        ):
             expected = store.get("experiments", identifier)
-            original_selection = store.read_experiment_record(identifier, "selection")
-            _check_result(expected, identifier, canonical_json_sha256(original_selection))
-    with formula_stage("selection", "selection_failed", "Unable to reproduce the mature validation selection."):
-        selected = _select(folds, frozen.inputs[0], sessions, instruments, versions, evidence)
-        if original_selection is not None and original_selection != selected:
-            raise ValueError("Replay selection differs from the original")
-        selection_sha = canonical_json_sha256(selected)
+            original_selection, original_trials = _sealed_records(identifier, store, original, expected)
+        if output is None:
+            return expected
 
     def execute(destination: ResultStore) -> dict:
+        journal = TrialJournal(destination, identifier, budget) if budget is not None else None
+        with formula_stage("selection", "selection_failed", "Unable to seal the mature validation candidates."):
+            destination.publish_experiment_record(identifier, "plan", plan)
+            if journal is not None:
+                summary = journal.summary()
+                sealed = journal.read("trials")
+                if sealed is not None and sealed != summary:
+                    raise ValueError("Stored trial summary differs from candidate checkpoints")
+                journal.start()
+            selected = _select(
+                folds,
+                frozen.inputs[0],
+                sessions,
+                instruments,
+                versions,
+                evidence,
+                journal,
+                original if expected else None,
+            )
+            if original_selection is not None and original_selection != selected:
+                raise ValueError("Replay selection differs from the original")
+            selection_sha = canonical_json_sha256(selected)
+            destination.publish_experiment_record(identifier, "selection", selected)
+            trials_sha = None
+            if journal is not None:
+                trials = journal.summary()
+                if original_trials is not None and original_trials != trials:
+                    raise ValueError("Replay trial summary differs from the original")
+                journal.publish("trials", trials)
+                trials_sha = canonical_json_sha256(trials)
         with formula_stage(
             "test", "rolling_test_failed", "Unable to test the sealed winners or reproduce their results."
         ):
-            locks = destination.root / ".locks"
-            locks.mkdir(parents=True, exist_ok=True)
             execution = replace(config, runs_dir=destination.root)
-            with FileLock(locks / f"{identifier}.lock", timeout=0):
-                destination.publish_experiment_record(identifier, "plan", plan)
-                destination.publish_experiment_record(identifier, "selection", selected)
-                if destination.exists("experiments", identifier):
-                    existing = destination.get("experiments", identifier)
-                    _check_result(existing, identifier, selection_sha)
-                    return existing
-                results = []
-                for index, (fold, selection) in enumerate(zip(folds, selected["folds"], strict=True), 1):
-                    winner = selection["choice"]["winner"]
-                    results.append(
-                        _test_fold(
-                            identifier,
-                            index,
-                            plan,
-                            fold,
-                            winner,
-                            execution,
-                            frozen,
-                            sessions,
-                            instruments,
-                            versions[winner],
-                            evidence,
-                            destination,
-                        )
-                        if winner
-                        else {"winner": None, "reason": selection["choice"]["reason"]}
+            results = []
+            for index, (fold, selection) in enumerate(zip(folds, selected["folds"], strict=True), 1):
+                winner = selection["choice"]["winner"]
+                results.append(
+                    _test_fold(
+                        identifier,
+                        index,
+                        plan,
+                        fold,
+                        winner,
+                        execution,
+                        frozen,
+                        sessions,
+                        instruments,
+                        versions[winner],
+                        evidence,
+                        destination,
                     )
-                result_sha = canonical_json_sha256(results)
-                if expected is not None and (expected["folds"] != results or expected["result_sha256"] != result_sha):
-                    raise ValueError("Replayed winner artifacts differ from the original")
-                document = {
-                    "metadata": {
-                        "id": identifier,
-                        "name": "本地滚动验证",
-                        "created_at": datetime.now(timezone.utc).isoformat(),
-                        "is_synthetic": plan["evidence"]["certification"] == "synthetic",
-                        "point_in_time_certified": False,
-                        "data_version": plan["snapshot"]["data_version"],
-                        "status": "completed",
-                    },
-                    "selection_sha256": selection_sha,
-                    "result_sha256": result_sha,
-                    "folds": results,
-                }
-                destination.publish("experiments", identifier, document)
-                return document
+                    if winner
+                    else {"winner": None, "reason": selection["choice"]["reason"]}
+                )
+            result_sha = canonical_json_sha256(results)
+            if expected is not None and (expected["folds"] != results or expected["result_sha256"] != result_sha):
+                raise ValueError("Replayed winner artifacts differ from the original")
+            document = {
+                "metadata": {
+                    "id": identifier,
+                    "name": "本地滚动验证",
+                    "created_at": (
+                        expected["metadata"]["created_at"]
+                        if expected is not None and journal is not None
+                        else datetime.now(timezone.utc).isoformat()
+                    ),
+                    "is_synthetic": plan["evidence"]["certification"] == "synthetic",
+                    "point_in_time_certified": False,
+                    "data_version": plan["snapshot"]["data_version"],
+                    "status": "completed",
+                },
+                "selection_sha256": selection_sha,
+                "result_sha256": result_sha,
+                "folds": results,
+            }
+            if trials_sha is not None:
+                document["trials_sha256"] = trials_sha
+                if expected is not None and expected != document:
+                    raise ValueError("Replayed experiment differs from the original")
+            destination.publish("experiments", identifier, document)
+            return document
 
     if output is None:
         return execute(target)

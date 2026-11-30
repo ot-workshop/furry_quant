@@ -106,6 +106,7 @@ uv run --locked python -m finance_quant.manual_formula --runs-dir ./runs replay 
 ```sh
 uv run --locked python -m finance_quant.manual_formula --runs-dir ./runs rolling-plan --data-root ./storage/data --plan ./rolling.json
 uv run --locked python -m finance_quant.manual_formula --runs-dir ./runs rolling-run --data-root ./storage/data --rolling-id ROLLING_ID
+uv run --locked python -m finance_quant.manual_formula --runs-dir ./runs rolling-trials --rolling-id ROLLING_ID
 uv run --locked python -m finance_quant.manual_formula --runs-dir ./runs rolling-replay --data-root ./storage/data --rolling-id ROLLING_ID --output ./replayed-rolling
 ```
 
@@ -113,15 +114,18 @@ uv run --locked python -m finance_quant.manual_formula --runs-dir ./runs rolling
 
 - `research` 使用上节的研究配置。回测起止日期覆盖两折测试的实际入场日，交易参数由两折共用。评估固定为一日持有、三组及每天至少三股，省略 `evaluation` 即采用该设置。
 - `formula_ids` 是两个已登记的完整公式 ID。
+- `trial_budget` 是验证名额上限，省略时为 4。每个公式版本在每一折占一个名额，未入选、无分数或失败也计入。`rolling-plan` 按折序和公式 ID 升序冻结四个名额。预算不足时命令退出，并在 `formula_failures` 回执中记录所需和可用数量。
 - `folds` 是两个对象，每个对象含 `train`、`validation`、`test` 三个字段。每个字段写成 `["起始信号日", "结束信号日"]`，两端均纳入。使用冻结交易日历的日期，分别保持两折对应区段等长，并按时间排列两折互不重叠的测试段。
 - `report_cutoff` 是带时区偏移的 ISO 8601 时间，供测试标签判断是否可得，例如 `"2025-03-07T18:00:00+08:00"`。
 - `evidence` 指向数据根目录下的可得时刻 JSON。该文件包含 `schema_version: 1`、行情清单的 `data_version` 和 `market_sha256`（`market.parquet` 的 SHA-256）、`certification`（`synthetic` 或 `unverified`）及 `rows`。每行记录 `date`、`instrument`（如 `SH600000`）、`open_available_at` 和 `adjustment_available_at`。后两个字段使用带时区偏移的时刻，未知时填 `null`。该证据仅表示计划采用的可得时间，结果保留未认证状态。
 
 信号日 T 对应 T+1 复权开盘入场、T+2 复权开盘退出。标签在退出日北京时间 15:00 和两端行情、复权证据均已可得时成熟。训练和验证以后一段之前一交易日 18:00 截止，依次排除退出落入后段、退出落在紧邻后段的交易日，以及截止时尚不可得的标签。决策记录中，迟到和缺证据统一记为截至决策未证实。已有回测链对成交所需行情执行原有校验。
 
-训练段记录覆盖和缺失。验证段在两候选都能评分的共同股日上比较 Rank IC，两候选都有效的每日至少有三只股票，且至少有两日。以每日 Rank IC 均值选赢家，同分按公式 ID 升序。每折先将逐股筛选证据和选择封存在 `selection.json`，再仅测试赢家。样本不足的折记录原因。
+训练段记录覆盖和缺失。验证段在两候选都能评分的共同股日上比较 Rank IC，两候选都有效的每日至少有三只股票，且至少有两日。以每日 Rank IC 均值选赢家，同分按公式 ID 升序。两折的候选状态和逐股筛选证据都封存后，才逐折测试入选公式。样本不足的折记录原因。
 
-结果在 `runs/experiments/ROLLING_ID/`，包含 `plan.json`、`selection.json` 和 `result.json`，测试工件引用指向评分、回测及使用报告截止时点的评估。保留原行情叶、证据文件、公式仓库、计划和运行环境。重放在临时目录复算，所有折通过核对后将完整工件发布到指定的新目录。
+`rolling-trials` 在计划空闲时可查看四个名额和当前状态，包括已评分待共同选优、入选、未入选、样本不足、失败、执行中断和未执行。用原 ID 重新运行时，已落盘的分数及失败记录继续保留，只计算尚未开始的名额。若某折有失败或中断的候选，该折没有完整共同样本，跳过赢家测试。
+
+结果在 `runs/experiments/ROLLING_ID/`，包含 `plan.json`、候选检查点、`trials.json`、`selection.json` 和 `result.json`，测试工件引用指向评分、回测及使用报告截止时点的评估。保留原行情叶、证据文件、公式仓库、计划和运行环境。重放沿用已封存的失败和中断记录，在临时目录复算其余候选及赢家测试，核对候选、选优和结果摘要后发布完整工件。已有旧版结果可按原入口读取，重放仍使用其冻结的代码和依赖。
 
 ## 时间边界
 
