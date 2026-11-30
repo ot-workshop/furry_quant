@@ -11,7 +11,7 @@ import pytest
 from test_manual_formula import CODES, ENTRY, SIGNAL, A, B, C, _prices, _publish, _rows
 from test_suspensions import Primary, Secondary
 
-from finance_quant.checksums import file_sha256
+from finance_quant.checksums import canonical_json_sha256, file_sha256
 from finance_quant.configuration import BacktestConfig, DataConfig, ResearchConfig
 from finance_quant.data.managed import atomic_json
 from finance_quant.data.market import write_market_snapshot_files
@@ -116,7 +116,10 @@ def test_expression_cli_hand_values_replay_future_and_tamper(tmp_path, capsys):
     registered = _command(capsys, store, "register", str(formula_path))
     formula_id = registered["formula_id"]
     record = registered["formula_version"]
-    assert record["schema_version"] == 2 and record["operation_version"] == "daily-expression-v1"
+    assert record["schema_version"] == 2 and record["operation_version"] == "daily-expression-v2"
+    old_content = {key: value for key, value in record.items() if key != "sha256"}
+    old_content["operation_version"] = "daily-expression-v1"
+    assert formula_id != "formula-" + canonical_json_sha256(old_content)
     canonical = tmp_path / "structured.json"
     atomic_json(canonical, {"operator": "expression", "expression": record["expression"]})
     assert _command(capsys, store, "register", str(canonical)) == registered
@@ -187,7 +190,7 @@ def test_expression_cli_hand_values_replay_future_and_tamper(tmp_path, capsys):
         old = path.read_bytes()
         try:
             if path == formula_record:
-                atomic_json(path, {**record, "operation_version": "daily-expression-v2"})
+                atomic_json(path, {**record, "operation_version": "daily-expression-v1"})
             else:
                 path.write_bytes(old + b"tampered")
             _command(capsys, store, *replay_args, str(failures), error=error)
@@ -247,6 +250,77 @@ def test_expression_adjusted_return_matches_legacy_on_split_data(tmp_path, capsy
     assert evaluations[0]["factors"] == evaluations[1]["factors"]
 
 
+def test_expression_rolling_std_extreme_in_frozen_cli_sample(tmp_path, capsys):
+    data = tmp_path / "data"
+    batch = data / "research" / "downloads" / "split"
+    _, manifest = _publish(batch, "original", 7)
+    store = ResultStore(tmp_path / "runs")
+    config = ResearchConfig(
+        DataConfig(batch, manifest["start"], manifest["end"], CODES),
+        BacktestConfig(ENTRY, "2025-01-10", topk=1),
+        store.root,
+        evaluation=EvaluationConfig(horizons=(1,)),
+    )
+    config_path = tmp_path / "research.json"
+    atomic_json(config_path, config.as_dict())
+    formula = tmp_path / "formula.json"
+    atomic_json(
+        formula,
+        {
+            "operator": "expression",
+            "expression": "rolling_std(1 / ((close - 9.6) * (close - 9.6) + 1e-155), 2)",
+        },
+    )
+    registered = _command(capsys, store, "register", str(formula))
+    result = _command(
+        capsys,
+        store,
+        "run",
+        "--data-root",
+        str(data),
+        "--config",
+        str(config_path),
+        "--formula-id",
+        registered["formula_id"],
+    )
+    rows = _rows_with_reasons(store.get("factors", result["factor_run_id"]))
+    value, reason = rows[SIGNAL, A]
+    assert value == pytest.approx(17.644252385, abs=1e-8) and reason is None
+    assert rows["2025-01-06", A][0] == pytest.approx(1e155 / math.sqrt(2))
+    first = store.get("backtests", result["backtest_id"])["trades"][0]
+    assert (first["date"], first["instrument"]) == (ENTRY, A)
+
+
+@pytest.mark.parametrize(
+    ("operator", "extreme", "recent"),
+    [
+        ("rolling_mean", (1e308, 1e308), (1.5, 2.5)),
+        ("rolling_std", (1e16, 1), (math.sqrt(0.5), math.sqrt(0.5))),
+        ("rolling_std", (1e155, 1), (math.sqrt(0.5), math.sqrt(0.5))),
+        ("rolling_std", (1.7e308, -1.7e308), (math.sqrt(0.5), math.sqrt(0.5))),
+    ],
+)
+def test_expression_rolling_windows_forget_extreme_values(operator, extreme, recent):
+    market, _ = _prices()
+    market["amount"] = 1.0
+    market.loc[market.instrument.eq(A), "amount"] = [1, *extreme, 1, 2, 3, 0, 0, None, None, 2, 4]
+    version = ExpressionVersion.from_input({"operator": "expression", "expression": f"{operator}(amount, 2)"})
+    frame, *_ = calculate_factor_values(market, FactorConfig((FactorSpec(MANUAL_FORMULA, 1, formula_version=version),)))
+    stock = frame[frame.instrument.eq(A)].reset_index(drop=True)
+    assert stock.factor_manual_formula.iloc[4:6].tolist() == pytest.approx(recent)
+    assert stock.expression_reason_manual_formula.iloc[4:8].isna().all()
+    assert stock.factor_manual_formula.iloc[7] == 0
+    assert stock.factor_manual_formula.iloc[8:11].isna().all()
+    assert stock.expression_reason_manual_formula.iloc[8:11].tolist() == ["window_missing"] * 3
+    assert stock.factor_manual_formula.iloc[11] == pytest.approx(3 if operator == "rolling_mean" else math.sqrt(2))
+    if operator == "rolling_std" and extreme[0] == 1.7e308:
+        assert pd.isna(stock.factor_manual_formula.iloc[2])
+        assert stock.expression_reason_manual_formula.iloc[2] == "non_finite_result"
+    else:
+        inside = 1e308 if operator == "rolling_mean" else abs(extreme[0] - extreme[1]) / math.sqrt(2)
+        assert stock.factor_manual_formula.iloc[2] == pytest.approx(inside)
+
+
 def test_expression_managed_suspension_preserves_window_and_prevents_trading(tmp_path, capsys):
     data = tmp_path / "data"
     batch = data / "research" / "downloads" / "halt"
@@ -303,7 +377,7 @@ def test_expression_nonfinite_result_and_adjustment_do_not_leak_from_future():
     assert stock.factor_overflow.isna().all()
     record = adjusted.as_dict()
     with pytest.raises(ValueError, match="operation version"):
-        read_formula_version({**record, "operation_version": "daily-expression-v2"})
+        read_formula_version({**record, "operation_version": "daily-expression-v1"})
     with pytest.raises(ValueError, match="checksum"):
         read_formula_version({**record, "schema_version": 2.0})
 

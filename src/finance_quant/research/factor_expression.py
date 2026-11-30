@@ -6,12 +6,13 @@ import ast
 import math
 from dataclasses import dataclass
 from operator import add, mul, sub, truediv
+from statistics import mean, stdev
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
-OPERATION_VERSION = "daily-expression-v1"
+OPERATION_VERSION = "daily-expression-v2"
 # Derived and unadjusted fields use the same daily bars as the built-in factors.
 FIELDS: dict[str, tuple[str, ...]] = {field: (field,) for field in ("open", "high", "low", "close", "volume", "amount")}
 FIELDS["adjusted_close"] = ("close", "adj_factor")
@@ -141,6 +142,14 @@ def parse_expression(document: Any) -> Expression:
     return _validate(document, locations, "expression", 1)
 
 
+def _sample_std(window: np.ndarray) -> float:
+    try:
+        return stdev(window)
+    except OverflowError:
+        # The dispersion itself, not an intermediate square, exceeds float range.
+        return math.inf
+
+
 def evaluate_expression(frame: pd.DataFrame, expression: Expression) -> tuple[pd.Series, pd.Series]:
     """Evaluate ordered, contiguous stock sessions and retain one reason per missing result."""
     instrument = frame["instrument"]
@@ -189,10 +198,10 @@ def evaluate_expression(frame: pd.DataFrame, expression: Expression) -> tuple[pd
                     reason = reason.groupby(instrument, sort=False).shift(window)
                 else:
                     counts = groups.transform(lambda s: s.rolling(window, min_periods=window).count())
-                    if operator == "rolling_mean":
-                        values = groups.transform(lambda s: s.rolling(window, min_periods=window).mean())
-                    else:
-                        values = groups.transform(lambda s: s.rolling(window, min_periods=window).std(ddof=1))
+                    # Recompute from each window. Incremental float sums/variance can
+                    # carry overflow and cancellation past the bar that caused them.
+                    reducer = mean if operator == "rolling_mean" else _sample_std
+                    values = groups.transform(lambda s: s.rolling(window, min_periods=window).apply(reducer, raw=True))
                     reason = blank.mask(counts.ne(window), "window_missing")
         reason = (
             reason.mask(reason.isna() & ~np.isfinite(values), "non_finite_result")
