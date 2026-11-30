@@ -301,7 +301,7 @@ def _select(folds, market, sessions, instruments, versions, evidence, journal=No
             phases[name] = {"cutoff": cutoff.isoformat(), "summary": row_summary(rows), "rows": rows}
         validation = phases["validation"]
         if candidate_failed:
-            choice = {
+            choice: dict[str, Any] = {
                 "winner": None,
                 "reason": "common_sample_unavailable_after_candidate_failure",
                 "valid_dates": [],
