@@ -21,6 +21,7 @@ from sqlalchemy import text
 from finance_quant import paths as locations
 from finance_quant.api import create_app
 from finance_quant.application.data_updates import enqueue_due, pause
+from finance_quant.application.formula_drafts import FormulaDraftInference
 from finance_quant.application.tasks import TaskService
 from finance_quant.data.financials import financial_root
 from finance_quant.data.postgres_market import PostgresMarketStore, market_summary
@@ -113,6 +114,7 @@ def create_http_app():
         database_probe=lambda: check_schema(engine),
         market_status=market_status,
         market_summary=market_summary,
+        formula_inference=FormulaDraftInference.from_environment(os.environ),
     )
 
 

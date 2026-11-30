@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 
+from finance_quant.application.formula_drafts import FormulaDraftInference
 from finance_quant.application.tasks import TaskService
 from finance_quant.research_api import research_router
 from finance_quant.storage import ResultStore
@@ -33,6 +34,7 @@ def create_app(
     database_probe: Callable[[], dict[str, Any]] | None = None,
     market_status: Callable[[], dict[str, Any]] | None = None,
     market_summary: Callable[[], dict[str, Any]] | None = None,
+    formula_inference: FormulaDraftInference | None = None,
 ) -> FastAPI:
     """Build the app from injected services; nothing is selected from environment state."""
     store, service = result_store, task_service
@@ -58,7 +60,7 @@ def create_app(
     app.include_router(system)
     app.state.invalidate_dashboard_summary = getattr(system, "invalidate_summary_cache")
     app.include_router(factor_router(store))
-    app.include_router(formula_library_router(service, store))
+    app.include_router(formula_library_router(service, store, formula_inference))
     app.include_router(backtest_router(store))
     app.include_router(comparison_router(store))
     app.include_router(evaluation_router(store, data_root=service.data_root, runs_root=service.runs_root))

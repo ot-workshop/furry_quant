@@ -55,7 +55,7 @@ def browser():
 
 
 @contextmanager
-def serve(engine, root, *, data_root=None):
+def serve(engine, root, *, data_root=None, formula_inference=None):
     dist = ROOT / "frontend" / "dist"
     assert (dist / "index.html").is_file(), "Build the frontend first"
     app = create_app(
@@ -64,6 +64,7 @@ def serve(engine, root, *, data_root=None):
             root / "runs", root if data_root is None else data_root, task_store=PgTaskStore(engine=engine)
         ),
         frontend_dist=dist,
+        formula_inference=formula_inference,
     )
     with socket.socket() as listener:
         # Chromium rejects some ports that Windows can assign with bind(..., 0).

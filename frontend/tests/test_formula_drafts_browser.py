@@ -1,0 +1,202 @@
+"""Exercise the draft boundary through Chromium, HTTP and isolated PostgreSQL."""
+
+from __future__ import annotations
+
+import os
+from threading import Event
+
+import pytest
+from playwright.sync_api import expect
+from sqlalchemy import func, select
+from test_formula_library_browser import activate, button, fit, queued, screen, serve
+from test_formula_library_browser import browser as browser
+from test_formula_library_browser import engine as engine
+from test_formula_library_browser import formula_sample_id as formula_sample_id
+from test_formula_library_browser import library as library
+
+from finance_quant.persistence.schema import formula_revision, research_run, research_task
+from support.formula_inference import MEAN_FORMULA, MEAN_IDEA, RETURN_FORMULA, RETURN_IDEA, ModelReply, inference_server
+
+pytestmark = pytest.mark.skipif(os.environ.get("FINANCE_QUANT_TEST_POSTGRES") != "1", reason="isolated PostgreSQL")
+FORMULAS = "/api/v1/formulas"
+
+
+def storage_counts(engine):
+    with engine.connect() as connection:
+        return tuple(
+            connection.scalar(select(func.count()).select_from(table))
+            for table in (
+                formula_revision,
+                research_run,
+                research_task,
+            )
+        )
+
+
+@pytest.mark.parametrize("width", (1440, 1366, 1024, 390, 320))
+def test_research_idea_to_editable_formula(engine, library, tmp_path, browser, width):
+    client, _, _, execute, _ = library
+    mobile = width <= 390
+    use_mean = width in (1366, 320)
+    idea, expression = (MEAN_IDEA, MEAN_FORMULA) if use_mean else (RETURN_IDEA, RETURN_FORMULA)
+    reply = ModelReply.draft("rolling_mean(close, 3)", "lower") if use_mean else ModelReply.draft(RETURN_FORMULA)
+    with (
+        inference_server({idea: reply}) as (inference, received),
+        serve(engine, tmp_path, data_root=tmp_path / "data", formula_inference=inference) as origin,
+        browser.new_context(
+            viewport={"width": width, "height": 800 if mobile else 900},
+            is_mobile=mobile,
+            has_touch=mobile,
+            color_scheme="dark" if width == 320 else "light",
+        ) as context,
+    ):
+        page = context.new_page()
+        page.goto(origin + "/research/new")
+        entry_link = page.get_by_role("link", name="使用已保存公式")
+        if mobile:
+            entry_link.tap()
+        else:
+            activate(page, entry_link, False)
+        activate(page, page.get_by_text("从研究想法生成草稿", exact=True), mobile)
+        page.get_by_role("textbox", name="研究想法", exact=True).fill(idea)
+        activate(page, button(page, "生成草稿"), mobile)
+        panel = page.locator(".formula-draft-review")
+        expect(panel.get_by_text(expression, exact=True)).to_be_visible()
+        expect(panel.get_by_text("2 个交易日", exact=True)).to_be_visible()
+        expect(panel.get_by_text("越低越优先，公式已取负" if use_mean else "越高越优先")).to_be_visible()
+        expect(panel.get_by_text("滚动均值 3 日" if use_mean else "滞后 2 日")).to_be_visible()
+        expect(panel.get_by_text("close" if use_mean else "adj_factor、close", exact=True)).to_be_visible()
+        formula = page.get_by_role("textbox", name="表达式", exact=True)
+        expect(formula).to_have_value("")
+        assert client.get(FORMULAS).json() == {"items": []}
+        assert storage_counts(engine) == (0, 0, 0)
+        fit(page)
+        screen(page, f"idea-draft-{width}")
+        if mobile:
+            for target in (
+                page.locator(".formula-draft summary"),
+                button(page, "生成草稿"),
+                button(page, "使用此草稿"),
+            ):
+                assert target.bounding_box()["height"] >= 44
+        activate(page, button(page, "使用此草稿"), mobile)
+        expect(formula).to_have_value(expression)
+        expect(formula).to_be_focused()
+        assert storage_counts(engine) == (0, 0, 0)
+
+        if width == 1366:
+            page.goto(origin + "/formulas")
+            expect(page.get_by_text("保存后，公式会出现在这里。", exact=True)).to_be_visible()
+            assert storage_counts(engine) == (0, 0, 0)
+            return
+
+        # Verify the editable, accepted expression reaches the exact same worker as a handwritten one.
+        edited = f"({expression}) + 0"
+        formula.fill(edited)
+        request = queued(page, lambda: activate(page, button(page, "试算"), mobile), FORMULAS + "/preview")
+        preview = execute(request)["formula_preview"]
+        expect(page.locator(".formula-preview li")).to_have_count(15)
+        manual = client.post(FORMULAS + "/validate", json={"expression": edited}).json()
+        assert preview["formula_id"] == manual["formula_id"]
+        assert storage_counts(engine) == (0, 0, 1)
+        fit(page)
+
+        page.get_by_role("textbox", name="公式名称", exact=True).fill("研究想法示例")
+        activate(page, button(page, "保存公式"), mobile)
+        expect(page.get_by_text("模型草稿", exact=True)).to_be_visible()
+        latest = client.get(FORMULAS).json()["items"][0]
+        assert latest["source"] == "model" and latest["expression"] == edited
+        assert storage_counts(engine) == (1, 0, 1)
+        [inference_request] = received
+        assert inference_request["body"]["messages"][1] == {"role": "user", "content": idea}
+
+        if width == 1440:
+            page.get_by_role("spinbutton", name="持股数").fill("1")
+            entry = latest["id"]
+            task = queued(page, lambda: activate(page, button(page, "运行研究"), False), f"{FORMULAS}/{entry}/run")
+            historical = execute(task)
+            expect(page.get_by_role("link", name="查看回测")).to_be_visible()
+            formula.fill("rolling_mean(close, 2)")
+            activate(page, button(page, "保存修改"), False)
+            expect(page.get_by_text("第 2 版", exact=True).first).to_be_visible()
+            activate(page, button(page, "删除公式"), False)
+            dialog = page.get_by_role("dialog", name="删除公式")
+            dialog.get_by_role("button", name="确认删除", exact=True).press("Enter")
+            expect(page.get_by_text("此公式已移出可选列表", exact=True)).to_be_visible()
+            assert client.get(FORMULAS).json() == {"items": []}
+            versions = client.get(f"{FORMULAS}/{entry}").json()["versions"]
+            assert [entry["revision"] for entry in versions] == [3, 2, 1]
+            assert versions[-1]["source"] == "model" and versions[-1]["expression"] == edited
+            page.goto(origin + f"/evaluations/{historical['evaluation_run_id']}")
+            replay = queued(page, lambda: activate(page, button(page, "按冻结输入重放"), False), FORMULAS + "/replay")
+            assert execute(replay) == historical
+
+
+def test_late_response_and_clarification_leave_editor_intact(engine, library, tmp_path, browser):
+    release = Event()
+    ambiguous = "用最近的收益。"
+    refused = "无法处理的示例输入。"
+    replies = {
+        RETURN_IDEA: ModelReply.draft(RETURN_FORMULA, gate=release),
+        ambiguous: ModelReply.clarify("请明确回看几个交易日。"),
+        refused: ModelReply(refusal="provider fixture"),
+    }
+    with (
+        inference_server(replies) as (model, _),
+        serve(engine, tmp_path, data_root=tmp_path / "data", formula_inference=model) as origin,
+        browser.new_context(viewport={"width": 320, "height": 800}) as context,
+    ):
+        page = context.new_page()
+        # Simulate a transport that delivers a delayed response even after browser cancellation.
+        page.add_init_script("""const originalFetch = window.fetch;
+          window.fetch = (url, options) => originalFetch(url,
+            url === '/api/v1/formulas/draft' ? {...options, signal: undefined} : options);""")
+        page.goto(origin + "/formulas")
+        activate(page, page.get_by_text("从研究想法生成草稿", exact=True), False)
+        description = page.get_by_role("textbox", name="研究想法", exact=True)
+        description.fill(RETURN_IDEA)
+        generate = button(page, "生成草稿")
+        activate(page, generate, False)
+        expect(page.get_by_text("正在生成草稿…", exact=True)).to_be_visible()
+        formula = page.get_by_role("textbox", name="表达式", exact=True)
+        formula.fill("close / open - 1")
+        expect(button(page, "停止等待")).to_have_count(0)
+        with page.expect_response(lambda response: response.url.endswith("/formulas/draft")) as late:
+            release.set()
+        assert late.value.finished() is None
+        page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        expect(formula).to_have_value("close / open - 1")
+        expect(button(page, "使用此草稿")).to_have_count(0)
+
+        description.fill(ambiguous)
+        activate(page, generate, False)
+        expect(page.get_by_text("请明确回看几个交易日。", exact=True)).to_be_visible()
+        expect(formula).to_have_value("close / open - 1")
+        expect(button(page, "使用此草稿")).to_have_count(0)
+        assert storage_counts(engine) == (0, 0, 0)
+        fit(page)
+        screen(page, "idea-clarification-320")
+
+        description.fill(refused)
+        activate(page, generate, False)
+        expect(page.get_by_text("模型拒绝了这段描述。", exact=False)).to_be_visible()
+        expect(formula).to_have_value("close / open - 1")
+        expect(button(page, "使用此草稿")).to_have_count(0)
+        assert storage_counts(engine) == (0, 0, 0)
+        fit(page)
+
+
+def test_unconfigured_model_keeps_handwriting_available(engine, library, tmp_path, browser):
+    with serve(engine, tmp_path, data_root=tmp_path / "data") as origin:
+        page = browser.new_page(viewport={"width": 390, "height": 800})
+        try:
+            page.goto(origin + "/formulas")
+            expect(page.get_by_text("模型草稿生成尚未配置，可以继续手写公式。", exact=True)).to_be_visible()
+            page.get_by_role("textbox", name="表达式", exact=True).fill("close")
+            button(page, "校验表达式").press("Enter")
+            expect(page.get_by_text("表达式校验通过", exact=True)).to_be_visible()
+            assert storage_counts(engine) == (0, 0, 0)
+            fit(page)
+            screen(page, "idea-unconfigured-390")
+        finally:
+            page.close()

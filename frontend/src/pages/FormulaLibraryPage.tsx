@@ -12,6 +12,7 @@ import {
 import {
   expressionText,
   formulaApi,
+  type FormulaOrigin,
   type SavedFormula,
   type ValidatedFormula,
 } from "../api/formulas";
@@ -26,6 +27,7 @@ import {
   StatusTag,
 } from "../components/ui";
 import { useApiResource } from "../hooks/useApiResource";
+import FormulaDraftPanel from "./FormulaDraftPanel";
 import "./formulaLibrary.css";
 
 const IN_PROGRESS = new Set(["queued", "running"]);
@@ -171,6 +173,10 @@ function FormulaEditor({
   const initial = entry ? expressionText(entry.expression) : "";
   const [name, setName] = useState(entry?.name ?? "");
   const [text, setText] = useState(initial);
+  const [origin, setOrigin] = useState<FormulaOrigin>(
+    entry?.source === "model" ? "model" : "manual",
+  );
+  const expressionInput = useRef<GetRef<typeof Input.TextArea>>(null);
   const [selection, setSelection] = useState<string | undefined>();
   const [validated, setValidated] = useState<ValidatedFormula | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -266,7 +272,11 @@ function FormulaEditor({
     });
   const save = () =>
     perform("save", async () => {
-      const body = { name, expression };
+      const body = {
+        name,
+        expression,
+        ...(origin === "model" ? { source: origin } : {}),
+      };
       const saved = entry
         ? await formulaApi.edit(
             entry.id,
@@ -345,7 +355,7 @@ function FormulaEditor({
                 }))}
               />
               <span className="formula-muted">
-                {entry.source === "manual" ? "手写" : entry.source}
+                {entry.source === "model" ? "模型草稿" : "手写"}
               </span>
             </div>
           ) : null}
@@ -369,6 +379,20 @@ function FormulaEditor({
               }
             />
           ) : null}
+          {!entry ? (
+            <FormulaDraftPanel
+              editorText={text}
+              editorBusy={Boolean(busy)}
+              apply={(draft) => {
+                setText(draft);
+                setOrigin("model");
+                setValidated(null);
+                setError(null);
+                setNotice("已将草稿加入表达式，可编辑后试算或保存。");
+                expressionInput.current?.focus();
+              }}
+            />
+          ) : null}
           <label htmlFor="formula-name">公式名称</label>
           <Input
             id="formula-name"
@@ -379,6 +403,7 @@ function FormulaEditor({
           />
           <label htmlFor="formula-expression">表达式</label>
           <Input.TextArea
+            ref={expressionInput}
             id="formula-expression"
             className="formula-code"
             value={text}

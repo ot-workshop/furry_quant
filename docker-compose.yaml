@@ -1,7 +1,7 @@
 x-app: &app
   image: ${APP_IMAGE:?Set APP_IMAGE in .env}
   init: true
-  environment:
+  environment: &app-env
     POSTGRES_HOST: db
     POSTGRES_PORT: "5432"
     POSTGRES_DB: ${POSTGRES_DB:-finance_quant}
@@ -67,6 +67,11 @@ services:
   api:
     <<: *app
     command: [python, -m, finance_quant.server, api]
+    environment:
+      <<: *app-env
+      FORMULA_DRAFT_URL: ${FORMULA_DRAFT_URL:-}
+      FORMULA_DRAFT_MODEL: ${FORMULA_DRAFT_MODEL:-}
+      FORMULA_DRAFT_API_KEY: ${FORMULA_DRAFT_API_KEY:-}
     restart: unless-stopped
     ports:
       - "${HTTP_BIND_HOST:-127.0.0.1}:${HTTP_PORT:-8000}:8000"
