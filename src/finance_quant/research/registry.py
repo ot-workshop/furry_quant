@@ -11,7 +11,13 @@ from typing import Any
 
 from finance_quant.checksums import sha256_text
 from finance_quant.research.factor_library import FACTOR_LIBRARY, FILLABLE_FACTORS
-from finance_quant.research.manual_formula import MANUAL_FORMULA, FormulaVersion
+from finance_quant.research.manual_formula import (
+    MANUAL_FORMULA,
+    ExpressionVersion,
+    FormulaVersion,
+    ManualVersion,
+    read_formula_version,
+)
 
 __all__ = [
     "FactorSpec",
@@ -56,7 +62,7 @@ class FactorSpec:
     baseline_window: int | None = None
     id: str | None = None
     missing_policy: str | None = None
-    formula_version: FormulaVersion | dict[str, Any] | None = None
+    formula_version: ManualVersion | dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or self.name not in FACTOR_NAMES:
@@ -79,10 +85,10 @@ class FactorSpec:
             if self.window is not None:
                 raise ValueError("Manual formula window belongs to the immutable formula version")
             version = self.formula_version
-            if not isinstance(version, FormulaVersion):
-                version = FormulaVersion.from_record(version)
+            if not isinstance(version, (FormulaVersion, ExpressionVersion)):
+                version = read_formula_version(version)
             object.__setattr__(self, "formula_version", version)
-            window = version.window
+            window = version.window if isinstance(version, FormulaVersion) else None
         elif self.formula_version is not None:
             raise ValueError("Only manual formulas accept a formula version")
         elif definition.default_window is None:
@@ -104,7 +110,7 @@ class FactorSpec:
                 raise ValueError(f"{self.name} does not accept skip")
         else:
             skip = _integer(skip, "skip")
-            if not 0 <= skip < window:
+            if window is None or not 0 <= skip < window:
                 raise ValueError("skip must be nonnegative and smaller than window")
         baseline = definition.default_baseline_window if self.baseline_window is None else self.baseline_window
         if definition.default_baseline_window is None:
@@ -148,7 +154,12 @@ class FactorSpec:
 
     @property
     def lookback(self):
-        return self.window + self.baseline_window - 1 if self.baseline_window else self.window or 0
+        if isinstance(self.formula_version, ExpressionVersion):
+            return self.formula_version.expression.lookback
+        if self.baseline_window is not None:
+            assert self.window is not None
+            return self.window + self.baseline_window - 1
+        return self.window or 0
 
     @property
     def parameters(self):
@@ -158,7 +169,7 @@ class FactorSpec:
 
     def as_dict(self):
         result = {"name": self.name, "weight": self.weight, "window": self.window}
-        if isinstance(self.formula_version, FormulaVersion):
+        if isinstance(self.formula_version, (FormulaVersion, ExpressionVersion)):
             del result["window"]
             result["formula_version"] = self.formula_version.as_dict()
         if self.name in FILLABLE_FACTORS:

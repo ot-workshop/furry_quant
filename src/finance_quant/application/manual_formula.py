@@ -18,7 +18,14 @@ from finance_quant.configuration import ResearchConfig, parse_config, unique_jso
 from finance_quant.data.market import FrozenMarketSnapshot, freeze_market_snapshot, load_frozen_snapshot
 from finance_quant.data.symbols import to_qlib
 from finance_quant.provenance import fingerprint, report_code_sha256, source_provenance
-from finance_quant.research.manual_formula import MANUAL_FORMULA, FormulaVersion
+from finance_quant.research.manual_formula import (
+    MANUAL_FORMULA,
+    ExpressionVersion,
+    FormulaVersion,
+    ManualVersion,
+    parse_formula,
+    read_formula_version,
+)
 from finance_quant.research.neutralization import NeutralizationConfig
 from finance_quant.research.registry import FactorConfig, FactorSpec
 from finance_quant.storage import ResultStore
@@ -46,23 +53,28 @@ def formula_stage(stage: str, code: str, message: str) -> Iterator[None]:
 
 
 def register_formula(input_path: Path, store: ResultStore) -> dict:
-    with formula_stage("formula", "invalid_formula", "Use a JSON price_return formula with an integer window 2–252."):
+    try:
         with input_path.open("rb") as stream:
             raw = stream.read(4097)
         if len(raw) > 4096:
             raise ValueError("Formula input exceeds 4 KiB")
-        version = FormulaVersion.from_input(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_json_fields))
+        version = parse_formula(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_json_fields))
+    except (ValueError, RecursionError) as error:
+        raise ManualFormulaError("formula", "invalid_formula", str(error)) from error
+    except OSError as error:
+        raise ManualFormulaError("formula", "invalid_formula", "Unable to read the formula file.") from error
     with formula_stage("registration", "formula_store_conflict", "Unable to publish the immutable formula version."):
         path = store.publish("formulas", version.id, version.as_dict())
-        FormulaVersion.from_record(store.get("formulas", version.id))
+        if read_formula_version(store.get("formulas", version.id)) != version:
+            raise ValueError("Published formula differs from the requested version")
     return {"formula_id": version.id, "formula_version": version.as_dict(), "record": str(path)}
 
 
-def _registered_formula(store: ResultStore, formula_id: str) -> FormulaVersion:
+def _registered_formula(store: ResultStore, formula_id: str) -> ManualVersion:
     with formula_stage("formula", "formula_version_unavailable", "The registered formula is missing or has changed."):
         if not FORMULA_ID.fullmatch(formula_id):
             raise ValueError("Invalid formula ID")
-        version = FormulaVersion.from_record(store.get("formulas", formula_id))
+        version = read_formula_version(store.get("formulas", formula_id))
         if version.id != formula_id:
             raise ValueError("Formula ID does not match its content")
     return version
@@ -91,6 +103,18 @@ def _validate_inputs(config: ResearchConfig, frozen: FrozenMarketSnapshot) -> No
     ]
     if not pd.DatetimeIndex(sorted(market["date"].unique())).equals(in_range):
         raise ValueError("Market dates do not match the frozen exchange sessions")
+    spec = config.factors.specs[0]
+    if isinstance(spec.formula_version, ExpressionVersion):
+        if missing := spec.formula_version.expression.required_fields.difference(market.columns):
+            raise ManualFormulaError(
+                "snapshot", "missing_expression_fields", f"Frozen market fields missing: {', '.join(sorted(missing))}."
+            )
+        if (in_range < pd.Timestamp(config.backtest.start)).sum() <= spec.lookback:
+            raise ManualFormulaError(
+                "snapshot",
+                "insufficient_expression_warmup",
+                f"The first signal requires {spec.lookback} earlier exchange session(s) in the frozen snapshot.",
+            )
 
 
 def _recipe(config: ResearchConfig, snapshot: FrozenMarketSnapshot) -> dict:
@@ -100,7 +124,7 @@ def _recipe(config: ResearchConfig, snapshot: FrozenMarketSnapshot) -> dict:
     return {"schema_version": 1, "snapshot": snapshot.binding(), "config": document}
 
 
-def _execute(config: ResearchConfig, frozen: FrozenMarketSnapshot, version: FormulaVersion) -> dict:
+def _execute(config: ResearchConfig, frozen: FrozenMarketSnapshot, version: ManualVersion) -> dict:
     store = ResultStore(config.runs_dir)
     # The local recipe uses the frozen market leaf as its only data source.
     execution = replace(config, neutralization=NeutralizationConfig(allow_latest=False))
@@ -167,7 +191,7 @@ def replay_formula(evaluation_id: str, *, store: ResultStore, data_root: Path, o
         _validate_price_only(config)
         (spec,) = config.factors.specs
         version = spec.formula_version
-        if not isinstance(version, FormulaVersion):
+        if not isinstance(version, (FormulaVersion, ExpressionVersion)):
             raise ValueError("Missing frozen formula version")
     with formula_stage(
         "runtime",

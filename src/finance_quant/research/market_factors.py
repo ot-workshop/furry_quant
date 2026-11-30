@@ -6,24 +6,26 @@ import numpy as np
 import pandas as pd
 
 from finance_quant.data.temporal_audit import factor_temporal_audit, validate_valuation_times
+from finance_quant.research.factor_expression import evaluate_expression
 from finance_quant.research.factor_library import FACTOR_LIBRARY, describe_spec, requires_financials
 from finance_quant.research.factor_sections import exclusion_rows, rank_section, section_eligibility
 from finance_quant.research.fundamentals import attach_fundamentals, fundamental_events
 from finance_quant.research.gross_margin import classify_frame
+from finance_quant.research.manual_formula import ExpressionVersion
 from finance_quant.research.neutralization import (
     NeutralizationConfig,
 )
 from finance_quant.research.neutralization import (
     industry_context as load_industry_context,
 )
-from finance_quant.research.registry import FACTOR_DIRECTIONS, FACTOR_DISPLAY_NAMES, FactorConfig
+from finance_quant.research.registry import FACTOR_DIRECTIONS, FactorConfig
 
 MARKET_WEIGHTS = FactorConfig().weights
 
 
-def _direction_text(config):
-    higher = [FACTOR_DISPLAY_NAMES[s.name] for s in config.specs if FACTOR_DIRECTIONS[s.name] == "higher"]
-    lower = [FACTOR_DISPLAY_NAMES[s.name] for s in config.specs if FACTOR_DIRECTIONS[s.name] == "lower"]
+def _direction_text(config, descriptors):
+    higher = [descriptors[s.key]["label"] for s in config.specs if FACTOR_DIRECTIONS[s.name] == "higher"]
+    lower = [descriptors[s.key]["label"] for s in config.specs if FACTOR_DIRECTIONS[s.name] == "lower"]
     parts = ([f"{'和'.join(higher)}越高得分越高"] if higher else []) + (
         [f"{'和'.join(lower)}越低得分越高"] if lower else []
     )
@@ -31,6 +33,12 @@ def _direction_text(config):
 
 
 def _prepare_frame(market, config, dynamic_context, exchange_calendar, financials):
+    expression_fields = {
+        field
+        for spec in config.specs
+        if isinstance(spec.formula_version, ExpressionVersion)
+        for field in spec.formula_version.expression.required_fields
+    }
     keep = {
         "instrument",
         "date",
@@ -54,7 +62,7 @@ def _prepare_frame(market, config, dynamic_context, exchange_calendar, financial
         "pe_ttm_available_at",
         "pb_available_at",
         "total_mv_available_at",
-    }
+    } | expression_fields
     frame = (
         market[[column for column in market.columns if column in keep]]
         .sort_values(["instrument", "date"])
@@ -86,7 +94,9 @@ def _prepare_frame(market, config, dynamic_context, exchange_calendar, financial
         and "total_mv" not in frame
     ):
         frame["total_mv"] = np.nan
-    required = {field for spec in config.specs for field in FACTOR_LIBRARY[spec.name].required_fields}
+    required = expression_fields | {
+        field for spec in config.specs for field in FACTOR_LIBRARY[spec.name].required_fields
+    }
     if missing := required - set(frame):
         raise ValueError("所选因子缺少数据字段：" + "、".join(sorted(missing)))
     validate_valuation_times(frame, required)
@@ -104,7 +114,12 @@ def calculate_factor_values(
     if any(spec.name == "gross_margin_ttm" for spec in config.specs):
         frame = classify_frame(frame, industry_history, calendar)
     for spec in config.specs:
-        frame["factor_" + spec.key] = FACTOR_LIBRARY[spec.name].calculator(frame, spec)
+        if isinstance(version := spec.formula_version, ExpressionVersion):
+            frame["factor_" + spec.key], frame["expression_reason_" + spec.key] = evaluate_expression(
+                frame, version.expression
+            )
+        else:
+            frame["factor_" + spec.key] = FACTOR_LIBRARY[spec.name].calculator(frame, spec)
     return frame, calendar, fundamental
 
 
@@ -252,7 +267,7 @@ def market_factors(
     result: dict = {
         "metadata": {
             "id": "unpublished",
-            "name": "真实行情：" + "、".join(FACTOR_DISPLAY_NAMES[s.name] for s in config.specs),
+            "name": "真实行情：" + "、".join(descriptors[s.key]["label"] for s in config.specs),
             "as_of": as_of,
             "available_dates": available_dates,
             "universe": f"用户固定A股池（{universe}只）",
@@ -269,7 +284,7 @@ def market_factors(
             "coverage_by_date": coverage,
             "availability_by_date": availability,
             "score_unit": "percentile_0_100",
-            "direction": _direction_text(config),
+            "direction": _direction_text(config, descriptors),
             "signal_uses_close": True,
             "definitions": {key: desc["formula"] for key, desc in descriptors.items()},
             "availability_policy": "假设日线与每日估值在当日18:00可用，仅用于下一交易日开盘；供应商历史发布时间未审计",
