@@ -20,6 +20,7 @@ import {
   DiffOutlined,
   FileSearchOutlined,
   FundOutlined,
+  FunctionOutlined,
   LineChartOutlined,
   MenuOutlined,
   MoonOutlined,
@@ -45,6 +46,7 @@ const MENU: MenuProps["items"] = [
     label: "研究",
     children: [
       { key: "research", icon: <PlusCircleOutlined />, label: "新建研究" },
+      { key: "formulas", icon: <FunctionOutlined />, label: "公式库" },
       { key: "experiments", icon: <ApartmentOutlined />, label: "方案比较" },
       { key: "compare", icon: <DiffOutlined />, label: "差异对照" },
       {
@@ -74,6 +76,7 @@ const MENU: MenuProps["items"] = [
 const TARGETS: Record<Section, string> = {
   dashboard: paths.dashboard(),
   research: paths.newResearch(),
+  formulas: paths.formulas(),
   "forward-registrations": paths.forwardRegistrations(),
   tasks: paths.tasks(),
   backtests: paths.backtests(),

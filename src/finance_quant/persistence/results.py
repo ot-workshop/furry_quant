@@ -18,6 +18,15 @@ from .database import make_engine
 from .market import chunks, file_digest
 from .schema import dataset, research_run, run_artifact, run_equity, run_metrics, run_trade
 
+_FORMULA_METADATA = "_formula_metadata_json"
+
+
+def _unpack_metadata(metadata: dict) -> dict:
+    result = copy.deepcopy(metadata)
+    if exact := result.pop(_FORMULA_METADATA, None):
+        result.update(json.loads(exact))
+    return result
+
 
 class PgResultStore(FileResultStore):
     """PostgreSQL-backed result repository with an explicit dataset binding."""
@@ -100,7 +109,7 @@ class PgResultStore(FileResultStore):
         with self.engine.connect() as connection:
             row = self._record(category, run_id, connection)
             result = copy.deepcopy(row["payload"])
-            result["metadata"] = copy.deepcopy(row["metadata"])
+            result["metadata"] = _unpack_metadata(row["metadata"])
             if row["dataset_id"]:
                 result["metadata"]["dataset_id"] = row["dataset_id"]
             if category == "backtests":
@@ -141,7 +150,7 @@ class PgResultStore(FileResultStore):
             row = connection.execute(statement).mappings().first()
         if row is None:
             raise FileNotFoundError("结果不存在")
-        metadata = copy.deepcopy(row["metadata"])
+        metadata = _unpack_metadata(row["metadata"])
         if row["dataset_id"]:
             metadata["dataset_id"] = row["dataset_id"]
         document: dict = {"metadata": metadata}
@@ -181,7 +190,7 @@ class PgResultStore(FileResultStore):
             )
         records = []
         for row in rows:
-            record = {"metadata": {**row["metadata"], "id": row["id"]}}
+            record = {"metadata": {**_unpack_metadata(row["metadata"]), "id": row["id"]}}
             if row["dataset_id"]:
                 record["metadata"]["dataset_id"] = row["dataset_id"]
             if category == "backtests":
@@ -238,6 +247,16 @@ class PgResultStore(FileResultStore):
             )
         summary = compact.pop("summary", {})
         meta = compact.pop("metadata")
+        factors = meta.get("factor_config")
+        if "formula_source" in meta or (
+            isinstance(factors, list) and any(isinstance(spec, dict) and "formula_version" in spec for spec in factors)
+        ):
+            # JSONB can turn 1e308 into an integer and -0.0 into zero. Preserve
+            # the exact JSON used in formula versions and provenance hashes.
+            fields = ("formula_source", "provenance", "factor_config", "factor_definitions")
+            meta[_FORMULA_METADATA] = json.dumps(
+                {key: meta[key] for key in fields if key in meta}, ensure_ascii=False, allow_nan=False
+            )
         equities = compact.pop("equity", []) if category == "backtests" else []
         trades = compact.pop("trades", []) if category == "backtests" else []
         # API diagnostic reports remain in the compact payload; numeric execution

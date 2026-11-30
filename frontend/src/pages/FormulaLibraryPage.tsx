@@ -1,0 +1,627 @@
+import { useEffect, useRef, useState } from "react";
+import { Alert, Button, Card, Flex, Input, Modal, Select } from "antd";
+import {
+  expressionText,
+  formulaApi,
+  type SavedFormula,
+  type ValidatedFormula,
+} from "../api/formulas";
+import { describeError, newIdempotencyKey } from "../api/http";
+import { researchApi, type ResearchTask, type Snapshot } from "../api/research";
+import { navigate, paths } from "../app/routes";
+import {
+  AppLink,
+  ErrorState,
+  Loading,
+  PageHeader,
+  StatusTag,
+} from "../components/ui";
+import { useApiResource } from "../hooks/useApiResource";
+import "./formulaLibrary.css";
+
+const IN_PROGRESS = new Set(["queued", "running"]);
+const REASONS: Record<string, string> = {
+  warmup: "历史不足",
+  window_missing: "窗口内有缺值",
+  missing_input: "输入缺失",
+  non_finite_input: "输入非有限",
+  non_finite_result: "结果非有限",
+  division_by_zero: "除零",
+  suspended: "停牌",
+  invalid_adjustment: "复权因子无效",
+};
+
+export default function FormulaLibraryPage({
+  id,
+  revision,
+}: {
+  id?: string;
+  revision: string | null;
+}) {
+  const library = useApiResource(formulaApi.list, []);
+  const history = useApiResource(
+    id ? (signal) => formulaApi.history(id, signal) : null,
+    [id],
+  );
+  const health = useApiResource(formulaApi.health, []);
+  const options = useApiResource(researchApi.options, []);
+  const versions = history.data?.versions ?? [];
+  const latest = versions[0];
+  const selected = revision
+    ? versions.find((entry) => String(entry.revision) === revision)
+    : latest;
+  const samples = (options.data?.snapshots ?? []).filter(
+    (snapshot) =>
+      snapshot.codes.length >= 2 &&
+      snapshot.codes.length <= options.data!.limits.max_codes,
+  );
+  const refresh = () => {
+    history.reload();
+    library.reload();
+  };
+  return (
+    <>
+      <PageHeader
+        title="公式库"
+        extra={
+          id ? (
+            <Button
+              onClick={() => navigate(paths.formulas(), { focusHeading: true })}
+            >
+              新建公式
+            </Button>
+          ) : null
+        }
+      />
+      {health.data?.read_only ? (
+        <Alert
+          type="info"
+          title="当前服务为只读"
+          description="可以查看公式和版本，也可以校验表达式。"
+        />
+      ) : null}
+      <div className="formula-workspace">
+        {id && !selected ? (
+          history.error || history.data ? (
+            <ErrorState
+              message={history.error ?? "找不到该公式版本"}
+              onRetry={history.reload}
+            />
+          ) : (
+            <Loading rows={6} />
+          )
+        ) : (
+          <FormulaEditor
+            key={selected ? `${selected.id}:${selected.revision}` : "new"}
+            entry={selected}
+            latest={latest}
+            versions={versions}
+            samples={samples}
+            sampleState={options}
+            readOnly={health.data?.read_only === true}
+            refresh={refresh}
+          />
+        )}
+        <Card title="已保存公式" className="formula-sidebar">
+          {library.error ? (
+            <ErrorState message={library.error} onRetry={library.reload} />
+          ) : null}
+          {library.loading ? <Loading rows={3} /> : null}
+          {library.data?.items.length === 0 ? (
+            <p className="formula-muted">保存后，公式会出现在这里。</p>
+          ) : null}
+          <ul className="formula-list">
+            {library.data?.items.map((entry) => (
+              <li key={entry.id}>
+                <AppLink
+                  to={paths.formulas(entry.id)}
+                  aria-current={entry.id === id ? "page" : undefined}
+                >
+                  <span>{entry.name}</span>
+                  <small>第 {entry.revision} 版</small>
+                </AppLink>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      </div>
+    </>
+  );
+}
+
+function FormulaEditor({
+  entry,
+  latest,
+  versions,
+  samples,
+  sampleState,
+  readOnly,
+  refresh,
+}: {
+  entry?: SavedFormula;
+  latest?: SavedFormula;
+  versions: SavedFormula[];
+  samples: Snapshot[];
+  sampleState: { loading: boolean; error: string | null; reload: () => void };
+  readOnly: boolean;
+  refresh: () => void;
+}) {
+  const editable =
+    !latest?.removed && (!entry || entry.revision === latest?.revision);
+  const initial = entry ? expressionText(entry.expression) : "";
+  const [name, setName] = useState(entry?.name ?? "");
+  const [text, setText] = useState(initial);
+  const [selection, setSelection] = useState<string | undefined>();
+  const [validated, setValidated] = useState<ValidatedFormula | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const inFlight = useRef(false);
+  const [confirm, setConfirm] = useState(false);
+  const cancelButton = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
+  const [submission, setSubmission] = useState<{
+    id: string;
+    label: string;
+  } | null>(null);
+  const [finished, setFinished] = useState<string | null>(null);
+  const keys = useRef(new Map<string, { payload: string; key: string }>());
+  const sample = samples.find((item) => item.id === selection) ?? samples[0];
+  const expression = entry && text === initial ? entry.expression : text;
+  const clean = entry && name === entry.name && text === initial;
+  const task = useApiResource(
+    submission ? (signal) => researchApi.task(submission.id, signal) : null,
+    [submission?.id],
+    { pollMs: submission && finished !== submission.id ? 1500 : null },
+  );
+  useEffect(() => {
+    if (task.data && !IN_PROGRESS.has(task.data.status)) {
+      setFinished(task.data.id);
+      keys.current.delete("preview");
+      keys.current.delete("run");
+    }
+  }, [task.data]);
+  const taskPending = Boolean(submission && finished !== submission.id);
+
+  function key(action: string, body: unknown) {
+    const payload = JSON.stringify(body);
+    const existing = keys.current.get(action);
+    if (existing?.payload === payload) return existing.key;
+    const next = newIdempotencyKey(`formula-${action}`);
+    keys.current.set(action, { payload, key: next });
+    return next;
+  }
+
+  async function perform(action: string, callback: () => Promise<void>) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(action);
+    setError(null);
+    setNotice(null);
+    try {
+      await callback();
+    } catch (failure) {
+      setError(describeError(failure));
+    } finally {
+      inFlight.current = false;
+      setBusy(null);
+    }
+  }
+
+  function track(next: ResearchTask, label: string) {
+    setFinished(null);
+    setSubmission({ id: next.id, label });
+  }
+
+  const preview = () =>
+    perform("preview", async () => {
+      const body = { expression, snapshot_id: sample.id };
+      track(
+        await formulaApi.preview(body, key("preview", body)),
+        `试算 · ${sample.label}`,
+      );
+    });
+  const save = () =>
+    perform("save", async () => {
+      const body = { name, expression };
+      const saved = entry
+        ? await formulaApi.edit(
+            entry.id,
+            { ...body, revision: entry.revision },
+            key("save", { ...body, revision: entry.revision }),
+          )
+        : await formulaApi.save(body, key("save", body));
+      refresh();
+      navigate(paths.formulas(saved.id), { focusHeading: true });
+      setNotice("公式已保存");
+    });
+  const remove = () =>
+    perform("remove", async () => {
+      if (!entry) return;
+      await formulaApi.remove(
+        entry.id,
+        entry.revision,
+        key("remove", entry.revision),
+      );
+      setConfirm(false);
+      refresh();
+      setNotice("公式已从可选列表移除");
+    });
+  const run = (start: string, end: string, topk: number) =>
+    perform("run", async () => {
+      if (!entry) return;
+      const body = {
+        revision: entry.revision,
+        snapshot_id: sample.id,
+        backtest: { start, end, topk },
+      };
+      track(
+        await formulaApi.run(entry.id, body, key("run", body)),
+        `公式研究 · ${sample.label}`,
+      );
+    });
+
+  return (
+    <div className="formula-main">
+      <Card title={entry ? entry.name : "新建公式"} className="formula-surface">
+        <div className="formula-fields">
+          {entry ? (
+            <div className="formula-version-row">
+              <label htmlFor="formula-version">保存版本</label>
+              <Select
+                id="formula-version"
+                className="formula-select"
+                virtual={false}
+                value={entry.revision}
+                onChange={(value) => navigate(paths.formulas(entry.id, value))}
+                options={versions.map((version) => ({
+                  value: version.revision,
+                  label: `第 ${version.revision} 版${version.removed ? "（已删除）" : ""}`,
+                }))}
+              />
+              <span className="formula-muted">
+                {entry.source === "manual" ? "手写" : entry.source}
+              </span>
+            </div>
+          ) : null}
+          {latest?.removed ? (
+            <Alert
+              type="info"
+              title="此公式已移出可选列表"
+              description="以前保存的版本和研究结果仍可查看。"
+            />
+          ) : null}
+          <label htmlFor="formula-name">公式名称</label>
+          <Input
+            id="formula-name"
+            value={name}
+            maxLength={80}
+            readOnly={!editable || Boolean(busy) || readOnly}
+            onChange={(event) => setName(event.target.value)}
+          />
+          <label htmlFor="formula-expression">表达式</label>
+          <Input.TextArea
+            id="formula-expression"
+            className="formula-code"
+            value={text}
+            rows={4}
+            spellCheck={false}
+            autoCapitalize="off"
+            aria-describedby="formula-syntax"
+            readOnly={!editable || Boolean(busy)}
+            onChange={(event) => {
+              setText(event.target.value);
+              setValidated(null);
+            }}
+          />
+          <p id="formula-syntax" className="formula-muted">
+            例如 <code>adjusted_close / lag(adjusted_close, 2) - 1</code>
+            。可用日线字段、加减乘除及 <code>lag</code>、
+            <code>rolling_mean</code>、<code>rolling_std</code>。
+          </p>
+          {entry || validated ? (
+            <div className="formula-evidence">
+              <span>前置交易日 {(validated ?? entry)!.lookback}</span>
+              <span>
+                {(validated ?? entry)!.formula_version.operation_version}
+              </span>
+              <code>{(validated ?? entry)!.formula_id}</code>
+            </div>
+          ) : null}
+          <label htmlFor="formula-sample">固定行情样本</label>
+          <Select
+            id="formula-sample"
+            className="formula-select"
+            value={sample?.id}
+            loading={sampleState.loading}
+            placeholder="选择受管固定股票池"
+            options={samples.map((item) => ({
+              value: item.id,
+              label: item.label,
+            }))}
+            onChange={setSelection}
+          />
+          {sample ? (
+            <p className="formula-muted formula-sample-caption">
+              {sample.start} 至 {sample.end}，{sample.codes.length} 只股票
+            </p>
+          ) : null}
+          {sampleState.error ? (
+            <ErrorState
+              message={sampleState.error}
+              onRetry={sampleState.reload}
+            />
+          ) : null}
+          {!sampleState.loading && !sampleState.error && !sample ? (
+            <p className="formula-muted">
+              请先准备包含 2 至 50 只股票的受管固定快照。
+            </p>
+          ) : null}
+          <Flex gap={8} wrap className="formula-actions">
+            <Button
+              aria-label="校验表达式"
+              loading={busy === "validate"}
+              disabled={Boolean(busy) || !text.trim()}
+              onClick={() =>
+                perform("validate", async () => {
+                  setValidated(await formulaApi.validate(expression));
+                  setNotice("表达式校验通过");
+                })
+              }
+            >
+              校验表达式
+            </Button>
+            <Button
+              autoInsertSpace={false}
+              aria-label="试算"
+              loading={busy === "preview"}
+              disabled={
+                readOnly ||
+                Boolean(busy) ||
+                taskPending ||
+                !sample ||
+                !text.trim()
+              }
+              onClick={preview}
+            >
+              试算
+            </Button>
+            {editable ? (
+              <Button
+                type="primary"
+                loading={busy === "save"}
+                disabled={
+                  readOnly ||
+                  Boolean(busy) ||
+                  !name.trim() ||
+                  !text.trim() ||
+                  Boolean(clean)
+                }
+                onClick={save}
+              >
+                {entry ? "保存修改" : "保存公式"}
+              </Button>
+            ) : null}
+            {editable && entry ? (
+              <Button
+                danger
+                disabled={readOnly || Boolean(busy)}
+                onClick={() => {
+                  setError(null);
+                  setConfirm(true);
+                }}
+              >
+                删除公式
+              </Button>
+            ) : null}
+          </Flex>
+          {notice ? <p role="status">{notice}</p> : null}
+          {error && !confirm ? (
+            <Alert
+              type="error"
+              title={error}
+              action={
+                entry ? <Button onClick={refresh}>刷新版本</Button> : undefined
+              }
+            />
+          ) : null}
+        </div>
+      </Card>
+      {entry && editable && sample ? (
+        <RunControls
+          key={sample.id}
+          sample={sample}
+          entry={entry}
+          disabled={readOnly || !clean || Boolean(busy) || taskPending}
+          busy={busy === "run"}
+          run={run}
+        />
+      ) : null}
+      {submission ? (
+        <TaskResult
+          label={submission.label}
+          task={task.data}
+          error={task.error}
+          retry={task.reload}
+        />
+      ) : null}
+      <Modal
+        title="删除公式"
+        open={confirm}
+        onCancel={() => {
+          if (!busy) setConfirm(false);
+        }}
+        afterOpenChange={(open) => {
+          if (open) cancelButton.current?.focus();
+        }}
+        footer={[
+          <Button
+            key="cancel"
+            autoInsertSpace={false}
+            ref={cancelButton}
+            disabled={Boolean(busy)}
+            onClick={() => setConfirm(false)}
+          >
+            取消
+          </Button>,
+          <Button
+            key="remove"
+            danger
+            type="primary"
+            loading={busy === "remove"}
+            onClick={remove}
+          >
+            确认删除
+          </Button>,
+        ]}
+      >
+        <p>
+          将「{entry?.name}」移出可选列表。以前保存的版本、回测和评估仍可查看。
+        </p>
+        {error ? <Alert type="error" title={error} /> : null}
+      </Modal>
+    </div>
+  );
+}
+
+function RunControls({
+  sample,
+  entry,
+  disabled,
+  busy,
+  run,
+}: {
+  sample: Snapshot;
+  entry: SavedFormula;
+  disabled: boolean;
+  busy: boolean;
+  run: (start: string, end: string, topk: number) => void;
+}) {
+  const dates = (sample.trading_dates ?? []).slice(entry.lookback + 1);
+  const [start, setStart] = useState(dates[0] ?? "");
+  const [end, setEnd] = useState(dates.at(-1) ?? "");
+  const [topk, setTopk] = useState(Math.min(3, sample.codes.length));
+  return (
+    <Card title="使用已保存公式运行研究" className="formula-surface">
+      {dates.length ? (
+        <div className="formula-run">
+          <label>
+            开始
+            <select
+              value={start}
+              onChange={(event) => setStart(event.target.value)}
+            >
+              {dates
+                .filter((day) => day <= end)
+                .map((day) => (
+                  <option key={day}>{day}</option>
+                ))}
+            </select>
+          </label>
+          <label>
+            结束
+            <select
+              value={end}
+              onChange={(event) => setEnd(event.target.value)}
+            >
+              {dates
+                .filter((day) => day >= start)
+                .map((day) => (
+                  <option key={day}>{day}</option>
+                ))}
+            </select>
+          </label>
+          <label>
+            持股数
+            <input
+              type="number"
+              min={1}
+              max={sample.codes.length}
+              value={topk}
+              onChange={(event) => setTopk(Number(event.target.value))}
+            />
+          </label>
+          <Button
+            loading={busy}
+            disabled={
+              disabled ||
+              !Number.isInteger(topk) ||
+              topk < 1 ||
+              topk > sample.codes.length
+            }
+            onClick={() => run(start, end, topk)}
+          >
+            运行研究
+          </Button>
+        </div>
+      ) : (
+        <p className="formula-muted">当前快照缺少所需的预热和回测交易日。</p>
+      )}
+    </Card>
+  );
+}
+
+function TaskResult({
+  label,
+  task,
+  error,
+  retry,
+}: {
+  label: string;
+  task: ResearchTask | null;
+  error: string | null;
+  retry: () => void;
+}) {
+  const result = task?.result;
+  const preview = result?.formula_preview;
+  return (
+    <Card title={label} className="formula-surface">
+      <div role="status">
+        {task ? <StatusTag status={task.status} /> : "正在读取任务"}
+      </div>
+      {error ? <ErrorState message={error} onRetry={retry} /> : null}
+      {task?.error ? (
+        <Alert
+          type="error"
+          title={task.error}
+          description="可检查行情或参数后重试。"
+        />
+      ) : null}
+      {preview ? (
+        <>
+          <p className="formula-muted">
+            最近五个交易日 · <code>{preview.data_version}</code>
+          </p>
+          <p className="formula-muted formula-preview-id">
+            试算版本 <code>{preview.formula_id}</code>
+          </p>
+          <ul className="formula-preview">
+            {preview.rows.map((row) => (
+              <li key={`${row.date}:${row.instrument}`}>
+                <span>{row.date}</span>
+                <span>{row.instrument}</span>
+                <code>
+                  {row.value === null
+                    ? (REASONS[row.reason ?? ""] ?? "缺失")
+                    : Number(row.value.toPrecision(10)).toString()}
+                </code>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      <Flex gap={12} wrap>
+        {task ? <AppLink to={paths.tasks(task.id)}>查看任务</AppLink> : null}
+        {result?.backtest_run_id ? (
+          <AppLink to={paths.backtest(result.backtest_run_id)}>
+            查看回测
+          </AppLink>
+        ) : null}
+        {result?.evaluation_run_id ? (
+          <AppLink to={paths.evaluation(result.evaluation_run_id)}>
+            查看评估
+          </AppLink>
+        ) : null}
+      </Flex>
+    </Card>
+  );
+}

@@ -19,6 +19,7 @@ from finance_quant.web.comparisons import comparison_router
 from finance_quant.web.evaluations import evaluation_router
 from finance_quant.web.experiments import experiment_router
 from finance_quant.web.factors import factor_router
+from finance_quant.web.formula_library import formula_library_router
 from finance_quant.web.forward_registrations import forward_registration_router
 from finance_quant.web.frontend import mount_frontend
 from finance_quant.web.system import system_router
@@ -57,6 +58,7 @@ def create_app(
     app.include_router(system)
     app.state.invalidate_dashboard_summary = getattr(system, "invalidate_summary_cache")
     app.include_router(factor_router(store))
+    app.include_router(formula_library_router(service, store))
     app.include_router(backtest_router(store))
     app.include_router(comparison_router(store))
     app.include_router(evaluation_router(store, data_root=service.data_root, runs_root=service.runs_root))

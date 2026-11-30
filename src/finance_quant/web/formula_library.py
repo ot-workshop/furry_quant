@@ -1,0 +1,132 @@
+"""Formula library reads, explicit saves and queued use."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.concurrency import run_in_threadpool
+
+from finance_quant.application.formula_library import (
+    PREVIEW,
+    REPLAY,
+    RUN,
+    revision_document,
+    revision_number,
+    submit_formula_task,
+    validate_draft,
+)
+from finance_quant.application.research_requests import _fields
+from finance_quant.persistence.formula_library import active_formulas, formula_history, publish_revision
+from finance_quant.task_contracts import TaskConflict
+from finance_quant.web.write_requests import ResearchMaintenanceRejected, research_json, research_write_gate
+
+
+def formula_library_router(service, result_store) -> APIRouter:
+    router = APIRouter(prefix="/api/v1/formulas")
+    engine = getattr(service.store, "engine", None)
+
+    def require_engine():
+        if engine is None:
+            raise HTTPException(503, "公式库暂不可用")
+        return engine
+
+    @router.get("")
+    def formulas():
+        try:
+            with require_engine().connect() as connection:
+                items = active_formulas(connection)
+        except SQLAlchemyError:
+            raise HTTPException(503, "公式库暂不可读") from None
+        return {"items": items}
+
+    @router.get("/{entry_id}")
+    def history(entry_id: str):
+        try:
+            with require_engine().connect() as connection:
+                return {"versions": formula_history(connection, entry_id)}
+        except FileNotFoundError:
+            raise HTTPException(404, "公式不存在") from None
+        except SQLAlchemyError:
+            raise HTTPException(503, "公式库暂不可读") from None
+
+    @router.post("/validate")
+    async def validate(request: Request):
+        document = await research_json(request)
+        try:
+            _fields(document, ("expression",), label="公式")
+            return validate_draft(document["expression"])
+        except (ValueError, RecursionError) as error:
+            raise HTTPException(422, str(error)) from None
+
+    async def write(request, action):
+        document = await research_json(request)
+        require_engine()
+
+        def perform():
+            with research_write_gate(engine) as connection:
+                return action(connection, document, request.headers.get("idempotency-key", ""))
+
+        try:
+            return await run_in_threadpool(perform)
+        except ResearchMaintenanceRejected as error:
+            return JSONResponse({"code": "maintenance", "detail": error.detail}, status_code=409)
+        except TaskConflict as error:
+            raise HTTPException(409, str(error)) from None
+        except FileNotFoundError:
+            raise HTTPException(404, "所选公式、行情或评估不存在") from None
+        except (ValueError, RecursionError) as error:
+            raise HTTPException(422, str(error)) from None
+        except (SQLAlchemyError, OSError) as error:
+            if getattr(getattr(error, "orig", None), "sqlstate", None) == "25006":
+                raise HTTPException(403, "当前服务为只读") from None
+            raise HTTPException(503, "公式库暂不可写，请稍后重试") from None
+
+    def mutate(connection, document, key, *, entry_id=None, remove=False):
+        if remove:
+            _fields(document, ("revision",), label="删除")
+            payload = None
+        else:
+            _fields(
+                document,
+                ("name", "expression") if entry_id is None else ("name", "expression", "revision"),
+                label="公式",
+            )
+            payload = revision_document(document)
+        expected = None if entry_id is None else revision_number(document["revision"])
+        with connection.begin():
+            return publish_revision(connection, entry_id=entry_id, expected=expected, document=payload, key=key)
+
+    @router.post("", status_code=201)
+    async def save(request: Request):
+        return await write(request, mutate)
+
+    @router.post("/{entry_id}/edit")
+    async def edit(entry_id: str, request: Request):
+        return await write(request, lambda conn, body, key: mutate(conn, body, key, entry_id=entry_id))
+
+    @router.post("/{entry_id}/remove")
+    async def remove(entry_id: str, request: Request):
+        return await write(request, lambda conn, body, key: mutate(conn, body, key, entry_id=entry_id, remove=True))
+
+    async def enqueue(request, mode, entry_id=None):
+        return await write(
+            request,
+            lambda conn, body, key: submit_formula_task(
+                conn, service, result_store, mode, body, key, entry_id=entry_id
+            ),
+        )
+
+    @router.post("/preview", status_code=202)
+    async def preview(request: Request):
+        return await enqueue(request, PREVIEW)
+
+    @router.post("/{entry_id}/run", status_code=202)
+    async def run(entry_id: str, request: Request):
+        return await enqueue(request, RUN, entry_id)
+
+    @router.post("/replay", status_code=202)
+    async def replay(request: Request):
+        return await enqueue(request, REPLAY)
+
+    return router

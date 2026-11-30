@@ -197,7 +197,7 @@ docker compose logs --tail=100 db storage-init migrate api worker
 
 ### 含新迁移的版本
 
-应用启动时会比较库的迁移版本与应用期望值（当前为 `0002_forward_registration`），**必须完全相等**，否则 api 拒绝启动并提示先迁移。因此包含新迁移的版本（例如引入前瞻登记两表的 `0002`）不能沿用只换 API 的兼容更新。
+应用启动时会比较库的迁移版本与应用期望值（当前为 `0003_formula_library`），**必须完全相等**，否则 api 拒绝启动并提示先迁移。引入公式库版本记录的 `0003` 属于需要先迁移的版本。
 
 **推荐主路径：停 api/worker → 迁移 → 起新版**，即先 `docker compose stop -t 90 api worker`，再 `docker compose run --rm migrate`（或 `alembic upgrade head`），读 `alembic_version` 确认为目标头，最后起来候选镜像的服务并做只读冒烟 200。这样在迁移完成的瞬间不会留下一个“一重启就拒启”的旧 worker，也避免了“503 是不是故障”的误判。
 
@@ -205,7 +205,7 @@ docker compose logs --tail=100 db storage-init migrate api worker
 
 迁移完成后，只换 API 的路径仍然可用，但必须显式把更新工具的期望 schema 设为实际新头（不能再用默认的旧头）；更新工具本身不执行迁移，所以“迁移”与“换镜像”始终是两个独立步骤。
 
-使用内部只换 API 的更新脚本（不在本仓库）时，期望 schema 用环境变量传入，例如 `EXPECT_SCHEMA=0002_forward_registration`；它与库里的 `alembic_version` 不一致时，脚本会在改动任何服务之前停住并返回非零（安全，不是故障），这时先补迁移或核对目标版本。
+使用内部只换 API 的更新脚本（不在本仓库）时，通过环境变量传入期望的 schema，例如 `EXPECT_SCHEMA=0003_formula_library`。若它与库里的 `alembic_version` 不一致，脚本会在改动服务前停止并返回非零。这时先补迁移或核对目标版本。
 
 迁移后、换 api 前的窗口里，仍在运行的旧 api 的 `/api/v1/health` 会返回 **503**：这是旧的 schema 断言不再成立，不是故障，业务请求仍可处理、容器也不需要重启。不要据此回滚；依赖 `/health` 的监控或界面对应时段按下线处理，并尽量缩短迁移与替换的间隔。冒烟里把 503 记为“迁移版本与应用声明不一致”，不要当网络或进程故障排查。
 

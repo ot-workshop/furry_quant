@@ -77,6 +77,8 @@ def evaluate_configured(config, *, result_store=None, frozen_snapshot=None, repl
                     "provenance": provenance,
                 }
                 result["metadata"]["factor_definitions"] = factors["metadata"].get("factor_definitions", {})
+                if replay_recipe is not None and "formula_source" in replay_recipe:
+                    result["metadata"]["formula_source"] = replay_recipe["formula_source"]
                 for key in ["neutralization", "industry_data", "temporal_audit", "financial_data"]:
                     if key in factors["metadata"]:
                         result["metadata"][key] = factors["metadata"][key]

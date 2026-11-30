@@ -26,6 +26,19 @@ def timestamp(name, **kwargs):
     return Column(name, DateTime(timezone=True), **kwargs)
 
 
+formula_revision = Table(
+    "formula_revision",
+    metadata,
+    Column("entry_id", String(48), primary_key=True),
+    Column("revision", Integer, primary_key=True),
+    Column("idempotency_key", String(80), unique=True, nullable=False),
+    Column("fingerprint", String(64), nullable=False),
+    Column("document", Text, nullable=False),
+    timestamp("created_at", nullable=False, server_default=func.now()),
+    CheckConstraint("revision >= 1", name="ck_formula_revision_positive"),
+)
+
+
 data_release = Table(
     "data_release",
     metadata,

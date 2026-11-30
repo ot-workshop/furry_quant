@@ -22,6 +22,7 @@ from finance_quant.application.backup_jobs import execute
 from finance_quant.application.evaluation_workflow import evaluate_configured
 from finance_quant.application.experiment_tasks import run_experiment_task
 from finance_quant.application.factor_workflow import publish_factor_run
+from finance_quant.application.formula_library import FORMULA_MODES, execute_formula_task
 from finance_quant.application.forward_score import run_forward_score
 from finance_quant.application.forward_verification import run_forward_verification
 from finance_quant.application.real_workflow import run_configured
@@ -148,6 +149,8 @@ def run_task(
         try:
             if kind == "experiment":
                 result = run_experiment_task(context, task["request"], task["execution"])
+            elif task["execution"]["mode"] in FORMULA_MODES:
+                result = execute_formula_task(context, task["execution"])
             elif task["execution"]["mode"] in {"index_warehouse", "market_warehouse"}:
                 result = _run_historical(context, task["request"], task["execution"])
             else:

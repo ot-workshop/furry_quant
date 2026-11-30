@@ -3,6 +3,7 @@ import { useEffect, useSyncExternalStore } from "react";
 export type Section =
   | "dashboard"
   | "research"
+  | "formulas"
   | "forward-registrations"
   | "tasks"
   | "backtests"
@@ -22,6 +23,7 @@ export interface Route {
 const SECTIONS: Record<string, Section> = {
   "": "dashboard",
   research: "research",
+  formulas: "formulas",
   "forward-registrations": "forward-registrations",
   tasks: "tasks",
   backtests: "backtests",
@@ -138,6 +140,8 @@ export const paths = {
   dashboard: () => "/",
   newResearch: (fromTask?: string) =>
     `/research/new${fromTask ? `?from=${encode(fromTask)}` : ""}`,
+  formulas: (id?: string, revision?: number) =>
+    `/formulas${id ? `/${encode(id)}` : ""}${revision ? `?revision=${revision}` : ""}`,
   forwardRegistrations: () => "/forward-registrations",
   newForwardRegistration: () => "/forward-registrations/new",
   forwardRegistration: (id: string) => `/forward-registrations/${encode(id)}`,

@@ -48,7 +48,7 @@ def execute(arguments, *, input_text=None, check=True, timeout=240):
     return result
 
 
-HEAD_REVISION = "0002_forward_registration"
+HEAD_REVISION = "0003_formula_library"
 
 
 class Stack:
@@ -197,7 +197,7 @@ def upgrade_image(directory, image):
 import sqlalchemy as sa
 
 revision = "startup_probe_v2"
-down_revision = "0002_forward_registration"
+down_revision = "0003_formula_library"
 branch_labels = None
 depends_on = None
 
@@ -214,7 +214,7 @@ def downgrade():
 FROM ${BASE_IMAGE}
 USER root
 COPY 9000_startup_probe.py /app/alembic/versions/
-RUN python -c "from pathlib import Path; p = Path('/app/src/finance_quant/persistence/database.py'); p.write_text(p.read_text().replace('0002_forward_registration', 'startup_probe_v2'))"
+RUN python -c "from pathlib import Path; p = Path('/app/src/finance_quant/persistence/database.py'); p.write_text(p.read_text().replace('0003_formula_library', 'startup_probe_v2'))"
 USER quant
 """,
         encoding="utf-8",

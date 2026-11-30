@@ -247,6 +247,7 @@ export interface ExperimentRequest {
 }
 
 export interface ResearchResult {
+  formula_preview?: import("./formulas").FormulaPreview;
   factor_as_of?: string;
   dataset_id?: string;
   data_version?: string;
@@ -284,12 +285,23 @@ export interface ResearchTask {
   started_at: string | null;
   finished_at: string | null;
   progress: { completed: number; total: number };
-  request: ResearchRequest | ExperimentRequest | ForwardTaskRequest;
+  request:
+    | ResearchRequest
+    | ExperimentRequest
+    | ForwardTaskRequest
+    | FormulaTaskRequest;
   forward_stage?: "score" | "verify";
   forward_attempt_id?: string | null;
   result: ResearchResult | null;
   error: string | null;
   error_details?: TaskErrorDetails | null;
+}
+
+export interface FormulaTaskRequest {
+  name: string;
+  formula_action: "formula_preview" | "formula_research" | "formula_replay";
+  formula_entry: string | null;
+  parameters: { snapshot_id?: string; evaluation_id?: string };
 }
 
 export interface ResearchOptions {
