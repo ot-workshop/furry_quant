@@ -169,6 +169,9 @@ def test_formula_library_primary_paths(engine, library, tmp_path, browser, width
         assert dialog.bounding_box()["width"] <= width
         screen(page, f"remove-confirm-{width}", full_page=False)
         confirm = dialog.get_by_role("button", name="确认删除", exact=True)
+        if mobile:
+            assert confirm.bounding_box()["height"] >= 44
+            assert dialog.get_by_role("button", name="取消", exact=True).bounding_box()["height"] >= 44
         confirm.tap() if mobile else confirm.click()
         expect(page.get_by_text("此公式已移出可选列表", exact=True)).to_be_visible()
         assert client.get(URL).json() == {"items": []}

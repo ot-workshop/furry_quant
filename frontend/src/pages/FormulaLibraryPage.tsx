@@ -66,6 +66,7 @@ export default function FormulaLibraryPage({
         extra={
           id ? (
             <Button
+              className="formula-new-button"
               onClick={() => navigate(paths.formulas(), { focusHeading: true })}
             >
               新建公式
@@ -446,6 +447,7 @@ function FormulaEditor({
       ) : null}
       <Modal
         title="删除公式"
+        className="formula-delete-dialog"
         open={confirm}
         onCancel={() => {
           if (!busy) setConfirm(false);
