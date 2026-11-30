@@ -1,0 +1,127 @@
+from threading import Event
+
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+
+from finance_quant.application.formula_drafts import FormulaDraftInference
+from finance_quant.research.factor_expression import evaluate_expression, parse_expression
+from support.fakes import make_app, make_service
+from support.formula_inference import MEAN_FORMULA, MEAN_IDEA, RETURN_FORMULA, RETURN_IDEA, ModelReply, inference_server
+
+DRAFT_URL = "/api/v1/formulas/draft"
+
+
+def client_for(tmp_path, inference=None):
+    service = make_service(tmp_path / "runs", tmp_path / "data")
+    app = make_app(service.runs_root, service=service, formula_inference=inference)
+    return TestClient(app, base_url="http://127.0.0.1"), service
+
+
+@pytest.mark.parametrize(
+    ("idea", "reply", "manual", "required", "expected"),
+    [
+        (RETURN_IDEA, ModelReply.draft(RETURN_FORMULA), RETURN_FORMULA, ["adj_factor", "close"], 0.5),
+        (MEAN_IDEA, ModelReply.draft("rolling_mean(close, 3)", "lower"), MEAN_FORMULA, ["close"], -37 / 3),
+    ],
+)
+def test_chinese_examples_match_manual_values(tmp_path, idea, reply, manual, required, expected):
+    with inference_server({idea: reply}) as (model, received):
+        client, service = client_for(tmp_path, model)
+        assert client.get(DRAFT_URL + "/status").json() == {"available": True}
+        response = client.post(DRAFT_URL, json={"description": idea})
+    assert response.status_code == 200, response.text
+    draft = response.json()
+    assert draft["kind"] == "draft" and draft["expression"] == manual
+    assert draft["fields"] == required and draft["lookback"] == 2
+    assert draft["windows"] == (
+        [{"operator": "lag", "sessions": 2}] if idea == RETURN_IDEA else [{"operator": "rolling_mean", "sessions": 3}]
+    )
+    validated = client.post("/api/v1/formulas/validate", json={"expression": manual}).json()
+    assert draft["formula_id"] == validated["formula_id"]
+    assert draft["formula_version"] == validated["formula_version"]
+    frame = pd.DataFrame({"instrument": ["SH600000"] * 3, "close": [10, 12, 15], "adj_factor": [1, 1, 1]})
+    value, reason = evaluate_expression(frame, parse_expression(draft["expression"]))
+    manual_value, _ = evaluate_expression(frame, parse_expression(manual))
+    assert value.iloc[-1] == manual_value.iloc[-1]
+    assert value.iloc[-1] == pytest.approx(expected)
+    assert reason.iloc[:2].to_list() == ["warmup", "warmup"]
+    assert service.store.list()["total"] == 0
+    [request] = received
+    assert request["path"] == "/draft" and request["auth"] == "Bearer fixture"
+    assert set(request["body"]) == {"model", "messages", "response_format"}
+    [policy, user] = request["body"]["messages"]
+    assert policy["role"] == "system" and "adjusted_close" in policy["content"]
+    assert user == {"role": "user", "content": idea}
+    for secret in ("Bearer fixture", model.endpoint, "test-model"):
+        assert secret not in response.text
+
+
+@pytest.mark.parametrize(
+    ("reply", "status", "message"),
+    [
+        (ModelReply.clarify("请说明回看几个交易日。"), 200, "回看几个交易日"),
+        (ModelReply.draft("unknown_price"), 200, "未知行情字段"),
+        (ModelReply.draft("lag(close, -1)"), 200, "未来行情"),
+        (ModelReply.draft("cs_rank(close)"), 200, "不符合日频表达式"),
+        (ModelReply("not JSON"), 502, "格式无效"),
+        (ModelReply('{"kind":"clarification","kind":"draft"}'), 502, "格式无效"),
+        (ModelReply.draft("close", finish_reason="length"), 502, "格式无效"),
+        (ModelReply("x" * 17000), 502, "格式无效"),
+        (ModelReply(refusal="hidden provider diagnostic"), 422, "模型拒绝"),
+    ],
+)
+def test_ambiguous_unsupported_and_failed_model_results(tmp_path, reply, status, message):
+    with inference_server({"测试": reply}) as (model, _):
+        client, service = client_for(tmp_path, model)
+        response = client.post(DRAFT_URL, json={"description": "测试"})
+    assert response.status_code == status and message in str(response.json())
+    assert "expression" not in response.json() and "hidden provider diagnostic" not in response.text
+    assert service.store.list()["total"] == 0
+
+
+def test_timeout_and_request_admission(tmp_path, monkeypatch):
+    monkeypatch.delenv("ALLOWED_ORIGINS", raising=False)
+    release = Event()
+    with inference_server({"等待": ModelReply.draft("close", gate=release)}, timeout=1.5) as (model, received):
+        try:
+            client, service = client_for(tmp_path, model)
+            for body in (
+                {},
+                {"description": 1},
+                {"description": " "},
+                {"description": "x" * 1001},
+                {
+                    "description": "等待",
+                    "snapshot": "extra",
+                },
+            ):
+                assert client.post(DRAFT_URL, json=body).status_code == 422
+            refused = client.post(DRAFT_URL, json={"description": "等待"}, headers={"Origin": "https://other.invalid"})
+            assert refused.status_code == 403 and received == []
+            response = client.post(DRAFT_URL, json={"description": "等待"})
+            assert response.status_code == 504 and "响应超时" in response.json()["detail"]
+            assert len(received) == 1 and service.store.list()["total"] == 0
+        finally:
+            release.set()
+
+
+def test_disabled_drafts_keep_manual_validation(tmp_path):
+    client, _ = client_for(tmp_path)
+    assert client.get(DRAFT_URL + "/status").json() == {"available": False}
+    assert client.post(DRAFT_URL, json={"description": RETURN_IDEA}).status_code == 503
+    assert client.post("/api/v1/formulas/validate", json={"expression": RETURN_FORMULA}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "url",
+    (
+        "",
+        "http://remote.invalid/api",
+        "https://bad.invalid:xyz",
+        "https://a:b@host.invalid",
+        "https://host.invalid/draft?key=hidden",
+    ),
+)
+def test_invalid_or_missing_endpoint_is_unavailable(url):
+    assert FormulaDraftInference.from_environment({"FORMULA_DRAFT_URL": url, "FORMULA_DRAFT_MODEL": "model"}) is None

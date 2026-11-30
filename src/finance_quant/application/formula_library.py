@@ -42,14 +42,17 @@ def validate_draft(expression) -> dict:
 
 
 def revision_document(document) -> dict:
-    _fields(document, ("name", "expression"), ("revision",), "公式")
+    _fields(document, ("name", "expression"), ("revision", "source"), "公式")
     name = document["name"]
     if not isinstance(name, str) or not name.strip() or len(name) > 80 or any(ord(c) < 32 for c in name):
         raise ValueError("公式名称须为 1 至 80 个字符，不含换行")
+    source = document.get("source", "manual")
+    if source not in ("manual", "model"):
+        raise ValueError("公式来源无效")
     return {
         "name": name.strip(),
         "expression": document["expression"],
-        "source": "manual",
+        "source": source,
         "removed": False,
         **validate_draft(document["expression"]),
     }

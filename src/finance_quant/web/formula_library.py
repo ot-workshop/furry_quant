@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
+from finance_quant.application.formula_drafts import MAX_DESCRIPTION, DraftError, FormulaDraftInference
 from finance_quant.application.formula_library import (
     PREVIEW,
     REPLAY,
@@ -22,9 +23,30 @@ from finance_quant.task_contracts import TaskConflict
 from finance_quant.web.write_requests import ResearchMaintenanceRejected, research_json, research_write_gate
 
 
-def formula_library_router(service, result_store) -> APIRouter:
+def formula_library_router(service, result_store, inference: FormulaDraftInference | None = None) -> APIRouter:
     router = APIRouter(prefix="/api/v1/formulas")
     engine = getattr(service.store, "engine", None)
+
+    @router.get("/draft/status")
+    def draft_status():
+        return {"available": inference is not None}
+
+    @router.post("/draft")
+    async def generate_draft(request: Request):
+        document = await research_json(request)
+        try:
+            _fields(document, ("description",), label="研究想法")
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        description = document["description"]
+        if not isinstance(description, str) or not description.strip() or len(description) > MAX_DESCRIPTION:
+            raise HTTPException(422, f"请输入 1 至 {MAX_DESCRIPTION} 个字符的研究想法")
+        if inference is None:
+            raise HTTPException(503, "草稿生成尚未配置，可继续手写公式。")
+        try:
+            return await inference.generate(description.strip())
+        except DraftError as error:
+            raise HTTPException(error.status, str(error)) from None
 
     def require_engine():
         if engine is None:
@@ -90,6 +112,7 @@ def formula_library_router(service, result_store) -> APIRouter:
             _fields(
                 document,
                 ("name", "expression") if entry_id is None else ("name", "expression", "revision"),
+                ("source",),
                 label="公式",
             )
             payload = revision_document(document)

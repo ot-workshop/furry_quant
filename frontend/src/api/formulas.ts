@@ -2,6 +2,13 @@ import { request } from "./http";
 import type { ResearchTask } from "./research";
 
 export type FormulaInput = string | unknown[];
+export type FormulaOrigin = "manual" | "model";
+
+type FormulaMutation = {
+  name: string;
+  expression: FormulaInput;
+  source?: FormulaOrigin;
+};
 
 export interface ValidatedFormula {
   formula_id: string;
@@ -12,6 +19,15 @@ export interface ValidatedFormula {
   lookback: number;
   fields: string[];
 }
+
+export type DraftResult =
+  | (ValidatedFormula & {
+      kind: "draft";
+      expression: string;
+      direction: "higher" | "lower";
+      windows: { operator: string; sessions: number }[];
+    })
+  | { kind: "clarification"; question: string };
 
 export interface SavedFormula extends ValidatedFormula {
   id: string;
@@ -62,16 +78,24 @@ export const formulaApi = {
     request<{ versions: SavedFormula[] }>(entry(id), { signal }),
   health: (signal: AbortSignal) =>
     request<{ read_only: boolean }>("/health", { signal }),
+  draftStatus: (signal: AbortSignal) =>
+    request<{ available: boolean }>("/formulas/draft/status", { signal }),
+  generateDraft: (description: string, signal: AbortSignal) =>
+    request<DraftResult>("/formulas/draft", {
+      method: "POST",
+      body: { description },
+      signal,
+    }),
   validate: (expression: FormulaInput) =>
     request<ValidatedFormula>("/formulas/validate", {
       method: "POST",
       body: { expression },
     }),
-  save: (body: { name: string; expression: FormulaInput }, key: string) =>
+  save: (body: FormulaMutation, key: string) =>
     write<SavedFormula>("/formulas", body, key),
   edit: (
     id: string,
-    body: { name: string; expression: FormulaInput; revision: number },
+    body: FormulaMutation & { revision: number },
     key: string,
   ) => write<SavedFormula>(`${entry(id)}/edit`, body, key),
   remove: (id: string, revision: number, key: string) =>
