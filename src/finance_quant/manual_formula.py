@@ -30,7 +30,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs-dir", type=Path, required=True, help="Local formula and research artifact directory")
     commands = parser.add_subparsers(dest="operation", required=True)
-    register = commands.add_parser("register", help="Publish an immutable formula JSON document")
+    register = commands.add_parser("register", help="Publish an immutable price_return or expression JSON document")
     register.add_argument("formula", type=Path)
     run = commands.add_parser("run", help="Evaluate a formula and backtest it on a managed fixed pool")
     run.add_argument("--data-root", type=Path, required=True)
@@ -85,6 +85,8 @@ def main(argv: list[str] | None = None) -> int:
         if isinstance(error, TrialBudgetError):
             record["required"] = error.required
             record["available"] = error.available
+        if error.code in {"invalid_formula", "missing_expression_fields", "insufficient_expression_warmup"}:
+            record["detail"] = str(error)
         for field, pattern in (
             ("formula_id", FORMULA_ID),
             ("evaluation_id", EVALUATION_ID),

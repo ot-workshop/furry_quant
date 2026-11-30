@@ -136,6 +136,10 @@ def plan_rolling(path: Path, *, store: ResultStore, data_root: Path) -> dict:
         if config.evaluation != DIAGNOSTICS:
             raise ValueError("Rolling validation fixes the horizon, groups and minimum cross-section")
     versions = [_registered_formula(store, key) for key in sorted(ids)]
+    if any(not isinstance(version, FormulaVersion) for version in versions):
+        raise ManualFormulaError(
+            "formula", "unsupported_rolling_formula", "Rolling plans require price_return formulas."
+        )
     with formula_stage("snapshot", "snapshot_unavailable", "The selected market leaf is missing, invalid or changed."):
         frozen = freeze_market_snapshot(data_root, config.data.root)
         config = replace(config, data=replace(config.data, root=frozen.root))

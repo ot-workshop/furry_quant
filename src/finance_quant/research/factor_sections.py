@@ -105,7 +105,7 @@ def exclusion_rows(section, eligible, specs, *, day, assigned, neutralization, d
                 reason = "suspended_auxiliary_value"
             if spec.name in FILLABLE_FACTORS:
                 reason = details["factor_details"][key]["reason"]
-            reasons[key] = reason
+            reasons[key] = row.get("expression_reason_" + key, reason)
         if neutralization.mode == "industry" and assigned[row.instrument]["industry_status"] != "known":
             reasons["_industry"] = "industry_" + assigned[row.instrument]["industry_status"]
         if included:

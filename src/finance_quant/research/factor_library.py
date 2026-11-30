@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from finance_quant.research.financial_features import GROSS_MARGIN_VERSION, STANDARD_FACTOR_VERSION
-from finance_quant.research.manual_formula import MANUAL_FORMULA, PRICE_RETURN_VERSION
+from finance_quant.research.manual_formula import MANUAL_FORMULA, PRICE_RETURN_VERSION, ExpressionVersion
 
 FILLABLE_FACTORS = {"value", "gross_margin_ttm"}
 
@@ -364,6 +364,21 @@ def requires_financials(config) -> bool:
 
 def describe_spec(spec):
     definition = FACTOR_LIBRARY[spec.name]
+    if isinstance(version := spec.formula_version, ExpressionVersion):
+        record = version.as_dict()
+        return {
+            **definition.public(),
+            "id": spec.key,
+            "label": "自定义因子表达式",
+            "version": record["operation_version"],
+            "params": spec.parameters,
+            "lookback": spec.lookback,
+            "required_fields": sorted(version.expression.required_fields),
+            "formula": "自定义日频表达式",
+            "description": "在冻结日频行情上按交易日逐股计算，值越高得分越高。",
+            "formula_version": record,
+            "missing_policy": spec.missing_policy,
+        }
     if spec.name == "momentum" and spec.skip == 0:
         formula = f"历史{spec.window}个交易日复权收盘收益率"
     elif spec.name == "volatility":
