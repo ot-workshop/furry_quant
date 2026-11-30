@@ -24,6 +24,12 @@ WINDOW = 126
 MIN_DAYS = 60
 MIN_STOCKS = 8
 MIN_IC_STD = 1e-12
+EVIDENCE_UNAVAILABLE = "evidence_unavailable_at_cutoff"
+SIGNAL_EVIDENCE_EXCLUSIONS = {
+    "unknown_signal_input_availability",
+    "late_signal_input",
+    "unknown_signal_trading_status",
+}
 RULES = {
     "window_sessions": WINDOW,
     "minimum_common_days": MIN_DAYS,
@@ -31,6 +37,7 @@ RULES = {
     "ic_std_floor": MIN_IC_STD,
     "weights": {**FIXED_WEIGHTS, "static_share": 0.5, "momentum_bounds": [0.3, 0.7]},
     "signal_clock": "18:00 Asia/Shanghai",
+    "training_seal": "first_month_cutoff",
     "exit_maturity": "15:00 Asia/Shanghai or later endpoint evidence",
     "holding_sessions": 1,
     "embargo_sessions": 1,
@@ -130,11 +137,7 @@ def score_sections(market, sessions, instruments, evidence) -> tuple[dict, dict,
             instrument = row.instrument
             status = statuses.get((day, instrument))
             reason: str | None
-            if status is None:
-                reason = "unknown_signal_trading_status"
-            elif status:
-                reason = "suspended_signal"
-            elif not valid:
+            if index < 20:
                 reason = "missing_factor_value"
             else:
                 # Momentum needs T-20 and T. Ten daily returns additionally need T-10 through T.
@@ -144,13 +147,17 @@ def score_sections(market, sessions, instruments, evidence) -> tuple[dict, dict,
                     for input_day in input_days
                     for stamp in evidence.get((input_day, instrument), (None, None, None))[1:]
                 ]
-                reason = (
-                    "unknown_signal_input_availability"
-                    if None in stamps
-                    else "late_signal_input"
-                    if max(stamps) > signal_at
-                    else None
-                )
+                # Check the as-of proof before using the final snapshot's value or status.
+                if None in stamps:
+                    reason = "unknown_signal_input_availability"
+                elif max(stamps) > signal_at:
+                    reason = "late_signal_input"
+                elif status is None:
+                    reason = "unknown_signal_trading_status"
+                elif status:
+                    reason = "suspended_signal"
+                else:
+                    reason = None if valid else "missing_factor_value"
             ready.append(reason is None)
             if reason:
                 exclusions[day, instrument] = reason
@@ -169,22 +176,27 @@ def label_receipt(row, evidence, statuses, cutoff, *, boundary: str | None, emba
         reason = "out_of_training_boundary"
     elif embargo is not None and exit_ >= embargo:
         reason = "embargo_exit"
-    elif row.exclusion:
-        reason = row.exclusion
-    elif any(statuses.get((day, row.instrument)) is None for day in (entry, exit_)):
-        reason = "unknown_endpoint_trading_status"
     else:
         stamps = [
             stamp for day in (entry, exit_) for stamp in evidence.get((day, row.instrument), (None, None, None))[::2]
         ]
-        if None in stamps:
+        maturity = (
+            max(pd.Timestamp(daily_label_maturity(pd.Timestamp(exit_).date())), *stamps) if None not in stamps else None
+        )
+        unknown_status = any(statuses.get((day, row.instrument)) is None for day in (entry, exit_))
+        # A sealed training decision cannot distinguish absent evidence from a later arrival.
+        if boundary is not None and (maturity is None or maturity > cutoff or unknown_status):
+            reason = EVIDENCE_UNAVAILABLE
+        elif row.exclusion:
+            reason = row.exclusion
+        elif unknown_status:
+            reason = "unknown_endpoint_trading_status"
+        elif maturity is None:
             reason = "unknown_label_availability"
+        elif maturity > cutoff:
+            reason = "late_label"
         else:
-            maturity = max(pd.Timestamp(daily_label_maturity(pd.Timestamp(exit_).date())), *stamps)
-            if maturity > cutoff:
-                reason = "late_label"
-            else:
-                available = maturity.isoformat()
+            available = maturity.isoformat()
     return {
         "date": row.date,
         "instrument": row.instrument,
@@ -261,20 +273,23 @@ def prepare(market, sessions, instruments, evidence, months):
     labels = forward_open_labels(observed, sessions, 1, sessions[-1].strftime("%Y-%m-%d"), instruments=instruments)
     training = []
     holdout = months[0]["signal_date"]
+    # Both estimates seal together. Only the session windows and exit embargoes advance.
+    cutoff = aware(months[0]["cutoff_at"])
     for month in months:
-        # The second window rolls forward, but neither estimate crosses the first held-out signal.
-        cutoff = min(aware(month["cutoff_at"]), clock(holdout, 0) - pd.Timedelta(nanoseconds=1))
         embargo = month["cutoff_day"]
         rows = []
         for row in labels.loc[labels["date"].isin(month["window_dates"])].itertuples(index=False):
             label = label_receipt(row, evidence, statuses, cutoff, boundary=holdout, embargo=embargo)
             key = (row.date, row.instrument)
-            reason = label["label_exclusion"] or signal_exclusions.get(key)
+            signal_reason = signal_exclusions.get(key)
+            if signal_reason in SIGNAL_EVIDENCE_EXCLUSIONS:
+                signal_reason = EVIDENCE_UNAVAILABLE
+            reason = label["label_exclusion"] or signal_reason
             raw = history[key]["raw"] if reason is None else None
             rows.append(
                 {
                     **label,
-                    "signal_exclusion": signal_exclusions.get(key) if not label["label_exclusion"] else None,
+                    "signal_exclusion": signal_reason if not label["label_exclusion"] else None,
                     "exclusion": reason,
                     "aligned_factors": {
                         name: raw[name] * (-1 if FACTOR_DIRECTIONS[name] == "lower" else 1) for name in FACTORS

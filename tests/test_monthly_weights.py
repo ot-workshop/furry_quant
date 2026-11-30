@@ -108,16 +108,22 @@ def test_label_maturity_boundary_embargo_and_reason():
     evidence[exit_] = evidence[exit_][:2] + (model.clock(row.exit_date, 14),)
     assert receipt()["label_available_at"] == model.clock(row.exit_date, 15).isoformat()
     evidence[exit_] = evidence[exit_][:2] + (cutoff + pd.Timedelta(nanoseconds=1),)
-    assert receipt()["label_exclusion"] == "late_label"
+    assert receipt()["label_exclusion"] == model.EVIDENCE_UNAVAILABLE
+    assert receipt(boundary=None, embargo=None)["label_exclusion"] == "late_label"
     evidence[exit_] = evidence[exit_][:2] + (None,)
-    assert receipt()["label_exclusion"] == "unknown_label_availability"
+    assert receipt()["label_exclusion"] == model.EVIDENCE_UNAVAILABLE
+    assert receipt(boundary=None, embargo=None)["label_exclusion"] == "unknown_label_availability"
     assert receipt(embargo=row.exit_date)["label_exclusion"] == "embargo_exit"
     assert receipt(boundary=row.exit_date)["label_exclusion"] == "out_of_training_boundary"
     row.exclusion = "non_trading_entry_or_exit"
+    assert receipt()["label_exclusion"] == model.EVIDENCE_UNAVAILABLE
+    assert receipt(boundary=None, embargo=None)["label_exclusion"] == "non_trading_entry_or_exit"
+    evidence[exit_] = evidence[exit_][:2] + (cutoff,)
     assert receipt()["label_exclusion"] == "non_trading_entry_or_exit"
     row.exclusion = None
     statuses[entry] = None
-    assert receipt()["label_exclusion"] == "unknown_endpoint_trading_status"
+    assert receipt()["label_exclusion"] == model.EVIDENCE_UNAVAILABLE
+    assert receipt(boundary=None, embargo=None)["label_exclusion"] == "unknown_endpoint_trading_status"
 
 
 def _planned(root, scenario="baseline"):
@@ -165,6 +171,76 @@ def test_two_sealed_windows_and_future_perturbations(tmp_path, baseline):
     matured = _planned(tmp_path / "matured", "mature-perturbation")[-1]
     assert [row["weights"] for row in original["months"]] != [row["weights"] for row in matured["months"]]
     assert original["signal_sha256"]["static"] == matured["signal_sha256"]["static"]
+
+
+def test_both_months_seal_at_first_cutoff(tmp_path, baseline):
+    first, second = baseline[-1]["months"]
+    common_exit_days = sorted(
+        {row["exit_date"] for row in first["observations"] if row["exclusion"] is None}
+        & {row["exit_date"] for row in second["observations"] if row["exclusion"] is None}
+    )
+    delayed_days = set(common_exit_days[:56])
+    plans = []
+    for hour in (18, 19):
+        root = tmp_path / f"arrival-{hour}"
+        data, request = create_fixture(root)
+        evidence_path = data / "availability.json"
+        evidence = json.loads(evidence_path.read_bytes())
+        for row in evidence["rows"]:
+            if row["date"] in delayed_days:
+                row["open_available_at"] = model.clock(first["cutoff_day"], hour).isoformat()
+        atomic_json(evidence_path, evidence)
+        store = ResultStore(root / "runs")
+        identifier = plan_monthly_weights(request, data_root=data, store=store)
+        plan = json.loads((store.root / ".monthly-weights" / identifier / "plan.json").read_bytes())
+        plans.append(plan["months"])
+
+    on_time, late = plans
+    for index, (expected, eligible, excluded) in enumerate(zip((first, second), on_time, late, strict=True)):
+        assert eligible["weights"] == expected["weights"]
+        assert eligible["valid_signal_days"] == expected["valid_signal_days"]
+        assert excluded["window_dates"] == expected["window_dates"]
+        assert excluded["embargo_exit_from"] == expected["embargo_exit_from"]
+        assert excluded["valid_signal_days"] < eligible["valid_signal_days"], index
+        assert excluded["row_exclusions"][model.EVIDENCE_UNAVAILABLE] >= len(delayed_days) * 12
+        assert eligible["training_evidence_cutoff_at"] == excluded["training_evidence_cutoff_at"] == first["cutoff_at"]
+    assert late[1]["fallback_reason"] == "insufficient_common_days"
+    assert late[1]["weights"] == model.STATIC
+
+
+@pytest.mark.parametrize(
+    ("field", "day", "signal_day", "reason_field"),
+    [
+        ("open_available_at", "2025-01-23", "2025-01-21", "label_exclusion"),
+        ("close_available_at", "2025-01-21", "2025-01-21", "signal_exclusion"),
+    ],
+)
+def test_sealed_training_cannot_detect_later_evidence(tmp_path, field, day, signal_day, reason_field):
+    plans = []
+    instrument = "SH600000"
+    for suffix, available in (("missing", None), ("during-holdout", "2025-02-10T16:00:00+08:00")):
+        root = tmp_path / suffix
+        data, request = create_fixture(root)
+        evidence_path = data / "availability.json"
+        document = json.loads(evidence_path.read_bytes())
+        observation = next(row for row in document["rows"] if (row["date"], row["instrument"]) == (day, instrument))
+        observation[field] = available
+        atomic_json(evidence_path, document)
+        store = ResultStore(root / "runs")
+        identifier = plan_monthly_weights(request, data_root=data, store=store)
+        plan = json.loads((store.root / ".monthly-weights" / identifier / "plan.json").read_bytes())
+        plans.append(plan["months"])
+
+    assert canonical_json_sha256(plans[0]) == canonical_json_sha256(plans[1])
+    assert plans[0] == plans[1]
+    for month in plans[0]:
+        row = next(row for row in month["observations"] if (row["date"], row["instrument"]) == (signal_day, instrument))
+        assert row["exclusion"] == row[reason_field] == model.EVIDENCE_UNAVAILABLE
+        assert row["aligned_factors"] is None
+        if reason_field == "signal_exclusion":
+            assert row["label_available_at"] is not None and row["forward_return"] is not None
+        else:
+            assert row["label_available_at"] is None and row["forward_return"] is None
 
 
 def test_signal_inputs_known_at_close_and_labels_are_separate(baseline):
@@ -250,7 +326,7 @@ def test_qlib_month_continuation_weights_replay_and_tamper(baseline, tmp_path):
 def test_all_month_fallback_matches_static_execution(tmp_path):
     data, store, identifier, _, plan = _planned(tmp_path / "fallback", "fallback")
     assert all(month["fallback_reason"] == "insufficient_common_days" for month in plan["months"])
-    assert all(month["row_exclusions"]["unknown_label_availability"] for month in plan["months"])
+    assert all(month["row_exclusions"][model.EVIDENCE_UNAVAILABLE] for month in plan["months"])
     variants = run_monthly_weights(identifier, data_root=data, store=store)["report"]["variants"]
     for field in ("signals", "equity", "positions", "trades", "orders", "months", "account_sha256"):
         assert variants["static"][field] == variants["dynamic"][field]
