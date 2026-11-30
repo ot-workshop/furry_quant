@@ -169,6 +169,17 @@ def test_formula_library_primary_paths(engine, library, tmp_path, browser, width
         assert dialog.bounding_box()["width"] <= width
         screen(page, f"remove-confirm-{width}", full_page=False)
         confirm = dialog.get_by_role("button", name="确认删除", exact=True)
+        contrast = confirm.evaluate(r"""button => {
+            const style = getComputedStyle(button);
+            const luminance = color => color.match(/\d+/g).slice(0, 3)
+                .map(Number).map(value => value / 255)
+                .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+                .reduce((sum, c, index) => sum + c * [0.2126, 0.7152, 0.0722][index], 0);
+            const values = [luminance(style.color), luminance(style.backgroundColor)].sort((a, b) => a - b);
+            return (values[1] + 0.05) / (values[0] + 0.05);
+        }""")
+        assert contrast >= 4.5, contrast
+        print(f"{width}px removal confirmation text contrast {contrast:.2f}:1")
         if mobile:
             assert confirm.bounding_box()["height"] >= 44
             assert dialog.get_by_role("button", name="取消", exact=True).bounding_box()["height"] >= 44

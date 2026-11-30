@@ -467,6 +467,7 @@ function FormulaEditor({
           </Button>,
           <Button
             key="remove"
+            className="formula-delete-confirm"
             danger
             type="primary"
             loading={busy === "remove"}
