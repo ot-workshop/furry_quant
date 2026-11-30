@@ -5,6 +5,7 @@ import { Loading } from "./components/ui";
 
 const DashboardPage = lazy(() => import("./pages/DashboardPage"));
 const ResearchNewPage = lazy(() => import("./pages/ResearchNewPage"));
+const FormulaLibraryPage = lazy(() => import("./pages/FormulaLibraryPage"));
 const ForwardRegistrationNewPage = lazy(
   () => import("./pages/ForwardRegistrationNewPage"),
 );
@@ -37,6 +38,13 @@ function Page({ route }: { route: Route }) {
       );
     case "tasks":
       return <TasksPage focus={route.search.get("focus")} />;
+    case "formulas":
+      return (
+        <FormulaLibraryPage
+          id={first}
+          revision={route.search.get("revision")}
+        />
+      );
     case "forward-registrations":
       if (first === "new") return <ForwardRegistrationNewPage />;
       return (

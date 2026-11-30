@@ -87,6 +87,12 @@ export function TaskProgress({ task }: { task: ResearchTask }) {
 function ResultLinks({ task }: { task: ResearchTask }) {
   const result = task.result;
   if (task.status !== "succeeded" || !result) return null;
+  if (result.formula_preview)
+    return (
+      <Typography.Text type="secondary">
+        已计算 {result.formula_preview.rows.length} 个样本值
+      </Typography.Text>
+    );
   if (result.experiment_run_id)
     return (
       <AppLink to={paths.experiment(result.experiment_run_id)}>
@@ -120,6 +126,26 @@ function ResultLinks({ task }: { task: ResearchTask }) {
 }
 
 function RequestSummary({ task }: { task: ResearchTask }) {
+  if ("formula_action" in task.request) {
+    const { formula_entry, parameters } = task.request;
+    return (
+      <Flex gap={12} wrap>
+        {formula_entry ? (
+          <AppLink to={paths.formulas(formula_entry)}>查看公式</AppLink>
+        ) : (
+          <AppLink to={paths.formulas()}>公式库</AppLink>
+        )}
+        {parameters.snapshot_id ? (
+          <Typography.Text>行情快照 {parameters.snapshot_id}</Typography.Text>
+        ) : null}
+        {parameters.evaluation_id ? (
+          <AppLink to={paths.evaluation(parameters.evaluation_id)}>
+            原始评估
+          </AppLink>
+        ) : null}
+      </Flex>
+    );
+  }
   if (isForwardTask(task)) {
     const request = task.request;
     return (
@@ -265,6 +291,7 @@ export function TaskDetail({ task }: { task: ResearchTask }) {
       </div>
       {!isExperimentTask(task) &&
       !isForwardTask(task) &&
+      !("formula_action" in task.request) &&
       task.status !== "queued" &&
       task.status !== "cancelled" ? (
         <div className="task-detail-steps">
@@ -507,7 +534,8 @@ export function TaskTable({
                     ) : null}
                     {!compact &&
                     !isExperimentTask(task) &&
-                    !isForwardTask(task) ? (
+                    !isForwardTask(task) &&
+                    !("formula_action" in task.request) ? (
                       <Button
                         size="small"
                         type="link"
@@ -521,7 +549,8 @@ export function TaskTable({
                     ) : null}
                     {!compact &&
                     task.kind === "research" &&
-                    !isForwardTask(task) ? (
+                    !isForwardTask(task) &&
+                    !("formula_action" in task.request) ? (
                       <Button
                         size="small"
                         type="link"

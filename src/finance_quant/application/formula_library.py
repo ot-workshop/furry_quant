@@ -1,0 +1,220 @@
+"""Saved formula revisions and fixed-pool formula tasks."""
+
+from __future__ import annotations
+
+import json
+from math import isfinite
+
+from finance_quant.application.manual_formula import (
+    EVALUATION_ID,
+    REPLAY_KEY,
+    _execute,
+    _validate_inputs,
+    replay_formula,
+)
+from finance_quant.application.research_requests import MAX_CODES, _fields, lookup_snapshot_meta
+from finance_quant.application.task_context import TaskContext, attach_outputs, register_snapshot_dataset
+from finance_quant.configuration import BacktestConfig, DataConfig, ResearchConfig
+from finance_quant.data.market import load_frozen_snapshot
+from finance_quant.data.validation_config import CrosscheckConfig
+from finance_quant.persistence.formula_library import active_revision
+from finance_quant.persistence.tasks import lock_submissions
+from finance_quant.research.manual_formula import MANUAL_FORMULA, ExpressionVersion, read_formula_version
+from finance_quant.research.market_factors import calculate_factor_values
+from finance_quant.research.registry import FactorConfig, FactorSpec
+
+PREVIEW = "formula_preview"
+RUN = "formula_research"
+REPLAY = "formula_replay"
+FORMULA_MODES = {PREVIEW, RUN, REPLAY}
+
+
+def validate_draft(expression) -> dict:
+    if len(json.dumps(expression, ensure_ascii=False, allow_nan=False).encode("utf-8")) > 4096:
+        raise ValueError("表达式不能超过 4 KiB")
+    version = ExpressionVersion.from_input({"operator": "expression", "expression": expression})
+    return {
+        "formula_id": version.id,
+        "formula_version": version.as_dict(),
+        "lookback": version.expression.lookback,
+        "fields": sorted(version.expression.required_fields),
+    }
+
+
+def revision_document(document) -> dict:
+    _fields(document, ("name", "expression"), ("revision",), "公式")
+    name = document["name"]
+    if not isinstance(name, str) or not name.strip() or len(name) > 80 or any(ord(c) < 32 for c in name):
+        raise ValueError("公式名称须为 1 至 80 个字符，不含换行")
+    return {
+        "name": name.strip(),
+        "expression": document["expression"],
+        "source": "manual",
+        "removed": False,
+        **validate_draft(document["expression"]),
+    }
+
+
+def revision_number(value) -> int:
+    if type(value) is not int or value < 1:
+        raise ValueError("公式版本序号无效")
+    return value
+
+
+def _snapshot(data_root, identifier) -> tuple[dict, dict]:
+    if not isinstance(identifier, str) or not identifier or len(identifier) > 100:
+        raise ValueError("请选择受管固定股票池")
+    relative, manifest, digest = lookup_snapshot_meta(data_root, identifier)
+    if manifest.get("universe_type", "fixed_user_selection") != "fixed_user_selection":
+        raise ValueError("公式试算和研究使用受管固定股票池")
+    if not 2 <= len(manifest["codes"]) <= MAX_CODES:
+        raise ValueError(f"请选择包含 2 至 {MAX_CODES} 只股票的固定快照")
+    return (
+        {"mode": "snapshot", "snapshot_id": identifier, "codes": sorted(manifest["codes"])},
+        {
+            "snapshot_dir": relative.as_posix(),
+            "data_version": identifier,
+            "manifest_sha256": digest,
+            "files": manifest["files"],
+        },
+    )
+
+
+def _replay_source(store, identifier) -> dict:
+    if not isinstance(identifier, str) or not EVALUATION_ID.fullmatch(identifier):
+        raise ValueError("评估编号无效")
+    metadata = store.get("evaluations", identifier, hydrate=False)["metadata"]
+    source = metadata.get("provenance", {}).get(REPLAY_KEY, {}).get("formula_source")
+    if not source:
+        raise ValueError("该评估没有已保存公式的重放记录")
+    return source
+
+
+def submit_formula_task(connection, service, result_store, mode, document, key, *, entry_id=None):
+    """Freeze the requested inputs and enqueue via the existing research queue."""
+    if mode == PREVIEW:
+        _fields(document, ("expression", "snapshot_id"), label="试算")
+        draft = validate_draft(document["expression"])
+    elif mode == RUN:
+        _fields(document, ("revision", "snapshot_id", "backtest"), label="公式研究")
+        expected = revision_number(document["revision"])
+        _fields(document["backtest"], ("start", "end", "topk"), label="回测")
+        default_backtest = BacktestConfig(**document["backtest"])
+    else:
+        _fields(document, ("evaluation_id",), label="重放")
+
+    # Resolve response-loss retries against the same original request; do not
+    # rebind them to a newer formula revision or a later dataset.
+    name = {PREVIEW: "公式试算", RUN: "已保存公式研究", REPLAY: "公式研究重放"}[mode]
+    receipt_request = {"name": name, "formula_action": mode, "formula_entry": entry_id, "parameters": document}
+    store = service.store
+    with connection.begin():
+        retry = store.find_research_replay(receipt_request, key, connection=connection)
+    if retry is not None:
+        return retry
+    if mode == REPLAY:
+        _replay_source(result_store, document["evaluation_id"])
+        execution = {"mode": mode, "evaluation_id": document["evaluation_id"]}
+    else:
+        data, pin = _snapshot(service.data_root, document["snapshot_id"])
+        execution = {"mode": mode, **pin, "data": data}
+
+    with connection.begin():
+        lock_submissions(connection)
+        retry = store.find_research_replay(receipt_request, key, connection=connection)
+        if retry is not None:
+            return retry
+        if mode == RUN:
+            row = active_revision(connection, entry_id, expected)
+            if default_backtest.topk > len(data["codes"]):
+                raise ValueError("持仓数不能超过股票池大小")
+            source = {
+                "id": row["id"],
+                "revision": row["revision"],
+                "name": row["name"],
+                "source": row["source"],
+                "expression": row["expression"],
+                "formula_id": row["formula_id"],
+            }
+            execution.update(
+                formula_source=json.dumps(source, ensure_ascii=False, allow_nan=False),
+                formula_version=json.dumps(row["formula_version"], allow_nan=False),
+                backtest=document["backtest"],
+            )
+        elif mode == PREVIEW:
+            execution["formula_version"] = json.dumps(draft["formula_version"], allow_nan=False)
+        return store.create(receipt_request, execution, key, connection=connection)
+
+
+def execute_formula_task(context: TaskContext, execution: dict) -> dict:
+    mode = execution["mode"]
+    if mode == REPLAY:
+        identifier = execution["evaluation_id"]
+        result = replay_formula(
+            identifier,
+            store=context.result_store_factory(None),
+            data_root=context.data_root,
+            output=context.runs_root / ".replays" / context.identifier,
+        )
+        if result["evaluation_id"] != identifier:
+            raise ValueError("重放结果与原评估编号不一致")
+        return _result_links(result)
+
+    frozen = load_frozen_snapshot(context.data_root, execution)
+    market, _, calendar, manifest = frozen.inputs
+    version = read_formula_version(json.loads(execution["formula_version"]))
+    if not isinstance(version, ExpressionVersion):
+        raise ValueError("公式表达式版本无效")
+    factors = FactorConfig((FactorSpec(MANUAL_FORMULA, 1, formula_version=version),))
+    if mode == PREVIEW:
+        context.stage("factors", "按交易日计算公式试算值", 1)
+        frame, _, _ = calculate_factor_values(market, factors, exchange_calendar=calendar.loc[calendar.is_open, "date"])
+        dates = sorted(frame.date.unique())[-5:]
+        rows = [
+            {
+                "date": row.date.strftime("%Y-%m-%d"),
+                "instrument": row.instrument,
+                "value": float(row.factor_manual_formula) if isfinite(row.factor_manual_formula) else None,
+                "reason": row.expression_reason_manual_formula
+                if isinstance(row.expression_reason_manual_formula, str)
+                else None,
+            }
+            for row in frame.loc[frame.date.isin(dates)].sort_values(["date", "instrument"]).itertuples()
+        ]
+        return {"formula_preview": {"formula_id": version.id, "data_version": manifest["id"], "rows": rows}}
+
+    data = DataConfig(
+        frozen.root,
+        manifest["start"],
+        manifest["end"],
+        manifest["codes"],
+        manifest.get("benchmark", "000300.SH"),
+        CrosscheckConfig(manifest.get("cross_validation", {}).get("mode", "off")),
+    )
+    config = ResearchConfig(data, BacktestConfig(**execution["backtest"]), context.runs_root, factors)
+    _validate_inputs(config, frozen)
+    dataset = register_snapshot_dataset(frozen.root, execution, context.repository, context.storage_root)
+    store = context.result_store_factory(dataset["id"] if dataset else None)
+    result = _result_links(
+        _execute(
+            config,
+            frozen,
+            version,
+            result_store=store,
+            formula_source=json.loads(execution["formula_source"]),
+            stage=context.stage,
+        )
+    )
+    if dataset:
+        attach_outputs(store, dataset["id"], result)
+    return result
+
+
+def _result_links(result: dict) -> dict:
+    return {
+        "formula_id": result["formula_id"],
+        "data_version": result["data_version"],
+        "factor_run_id": result["factor_run_id"],
+        "backtest_run_id": result["backtest_id"],
+        "evaluation_run_id": result["evaluation_id"],
+    }

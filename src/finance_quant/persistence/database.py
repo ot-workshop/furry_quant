@@ -8,7 +8,7 @@ from functools import lru_cache
 from sqlalchemy import URL, create_engine, text
 from sqlalchemy.engine import Engine
 
-SCHEMA_REVISION = "0002_forward_registration"
+SCHEMA_REVISION = "0003_formula_library"
 
 
 def database_url(environment=None):
@@ -56,4 +56,5 @@ def check_schema(engine: Engine | None = None):
             raise SchemaNotReady(
                 f"Database schema revision {revision!r} differs from application ({SCHEMA_REVISION}). " + MIGRATE_HINT
             )
-    return {"database": "postgresql", "revision": revision}
+        read_only = connection.exec_driver_sql("SHOW transaction_read_only").scalar_one() == "on"
+    return {"database": "postgresql", "revision": revision, "read_only": read_only}

@@ -205,6 +205,7 @@ export interface BacktestList {
 }
 
 export interface BacktestDetail {
+  formula_source?: import("./api/formulas").FormulaSource;
   universe_kind?: "market" | "index" | "custom";
   universe_label?: string;
   st_policy?: string;
@@ -560,6 +561,7 @@ export interface EvaluationConfig {
 }
 
 export interface EvaluationMetadata {
+  formula_source?: import("./api/formulas").FormulaSource;
   temporal_audit?: TemporalAuditData;
   id: string;
   name: string;

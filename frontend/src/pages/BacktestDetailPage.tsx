@@ -13,6 +13,7 @@ import { DownloadOutlined } from "@ant-design/icons";
 import { api } from "../api/client";
 import { navigate, paths } from "../app/routes";
 import { TemporalAuditPanel } from "../components/audit";
+import { FormulaArtifactSource } from "../components/FormulaArtifactSource";
 import { UniversePanel } from "../components/UniversePanel";
 import {
   CostsPanel,
@@ -220,6 +221,9 @@ export default function BacktestDetailPage({
           </Button>
         }
       />
+      {data.formula_source ? (
+        <FormulaArtifactSource source={data.formula_source} />
+      ) : null}
       <Card className="kpi-card">
         <div className="kpi-grid">
           {KPIS.map((key) => {

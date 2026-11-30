@@ -17,6 +17,7 @@ import { DownloadOutlined, FileTextOutlined } from "@ant-design/icons";
 import { api } from "../api/client";
 import { paths } from "../app/routes";
 import { TemporalAuditPanel } from "../components/audit";
+import { FormulaArtifactSource } from "../components/FormulaArtifactSource";
 import { GroupReturnsChart } from "../components/charts";
 import {
   EmptyState,
@@ -138,6 +139,13 @@ function EvaluationView({ result }: { result: EvaluationResult }) {
           </>
         }
       />
+      {metadata.formula_source ? (
+        <FormulaArtifactSource
+          key={metadata.id}
+          source={metadata.formula_source}
+          evaluationId={metadata.id}
+        />
+      ) : null}
       <Card>
         <Flex gap={16} align="center" wrap>
           <Typography.Text type="secondary">持有期</Typography.Text>

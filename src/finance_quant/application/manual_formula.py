@@ -117,24 +117,44 @@ def _validate_inputs(config: ResearchConfig, frozen: FrozenMarketSnapshot) -> No
             )
 
 
-def _recipe(config: ResearchConfig, snapshot: FrozenMarketSnapshot) -> dict:
+def _recipe(config: ResearchConfig, snapshot: FrozenMarketSnapshot, formula_source: dict | None = None) -> dict:
     document = config.as_dict()
     del document["runs_dir"]
     document["data"]["root"] = snapshot.relative_path.as_posix()
-    return {"schema_version": 1, "snapshot": snapshot.binding(), "config": document}
+    return {
+        "schema_version": 1,
+        "snapshot": snapshot.binding(),
+        "config": document,
+        **({"formula_source": formula_source} if formula_source is not None else {}),
+    }
 
 
-def _execute(config: ResearchConfig, frozen: FrozenMarketSnapshot, version: ManualVersion) -> dict:
-    store = ResultStore(config.runs_dir)
+def _execute(
+    config: ResearchConfig,
+    frozen: FrozenMarketSnapshot,
+    version: ManualVersion,
+    *,
+    result_store: ResultStore | None = None,
+    formula_source: dict | None = None,
+    stage=None,
+) -> dict:
+    store = result_store or ResultStore(config.runs_dir)
     # The local recipe uses the frozen market leaf as its only data source.
     execution = replace(config, neutralization=NeutralizationConfig(allow_latest=False))
     with formula_stage(
         "backtest", "backtest_failed", "Backtest failed. Check the frozen range, warm-up and trade inputs."
     ):
-        backtest = run_configured(execution, result_store=store, frozen_snapshot=frozen)
+        if stage:
+            stage("backtest", "正在使用冻结公式进行回测", 2)
+        backtest = run_configured(execution, result_store=store, frozen_snapshot=frozen, formula_source=formula_source)
     with formula_stage("evaluation", "evaluation_failed", "Evaluation failed on the frozen inputs."):
+        if stage:
+            stage("evaluation", "计算因子评估与诊断", 3)
         evaluation = evaluate_configured(
-            execution, result_store=store, frozen_snapshot=frozen, replay_recipe=_recipe(config, frozen)
+            execution,
+            result_store=store,
+            frozen_snapshot=frozen,
+            replay_recipe=_recipe(config, frozen, formula_source),
         )
     return {
         "formula_id": version.id,
@@ -193,6 +213,9 @@ def replay_formula(evaluation_id: str, *, store: ResultStore, data_root: Path, o
         version = spec.formula_version
         if not isinstance(version, (FormulaVersion, ExpressionVersion)):
             raise ValueError("Missing frozen formula version")
+        formula_source = recipe.get("formula_source")
+        if formula_source is not None and formula_source["formula_id"] != version.id:
+            raise ValueError("Saved formula version differs from the replay recipe")
     with formula_stage(
         "runtime",
         "runtime_mismatch",
@@ -203,12 +226,13 @@ def replay_formula(evaluation_id: str, *, store: ResultStore, data_root: Path, o
             provenance.get(key) != value for key, value in current.items()
         ):
             raise ValueError("Replay runtime does not match recorded provenance")
-    _registered_formula(store, version.id)
+    if formula_source is None:
+        _registered_formula(store, version.id)
     with formula_stage("snapshot", "snapshot_unavailable", "The frozen market leaf is missing, invalid or changed."):
         frozen = load_frozen_snapshot(data_root, snapshot)
         _validate_inputs(config, frozen)
-        if _recipe(config, frozen) != recipe:
+        if _recipe(config, frozen, formula_source) != recipe:
             raise ValueError("Replay configuration differs from the canonical recipe")
     with formula_stage("output", "output_unavailable", "Replay requires a new output directory."):
         config.runs_dir.mkdir(parents=True, exist_ok=False)
-    return _execute(config, frozen, version)
+    return _execute(config, frozen, version, formula_source=formula_source)

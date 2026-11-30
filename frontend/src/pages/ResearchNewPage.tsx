@@ -37,7 +37,13 @@ import {
   weightTotal,
   type FormState,
 } from "../research/form";
-import { EmptyState, ErrorState, Loading, PageHeader } from "../components/ui";
+import {
+  AppLink,
+  EmptyState,
+  ErrorState,
+  Loading,
+  PageHeader,
+} from "../components/ui";
 import { useApiResource } from "../hooks/useApiResource";
 
 export default function ResearchNewPage({
@@ -113,7 +119,8 @@ function ResearchForm({
     researchApi
       .task(fromTask, controller.signal)
       .then((task) => {
-        if (task.kind === "experiment") return;
+        if (task.kind === "experiment" || "formula_action" in task.request)
+          return;
         const restored = formFromRequest(
           task.request as ResearchRequest,
           options,
@@ -168,7 +175,10 @@ function ResearchForm({
   )
     return (
       <>
-        <PageHeader title="新建研究" />
+        <PageHeader
+          title="新建研究"
+          extra={<AppLink to={paths.formulas()}>使用已保存公式</AppLink>}
+        />
         <Card>
           <EmptyState
             title="还没有可用于研究的数据集"
@@ -195,16 +205,19 @@ function ResearchForm({
         title="新建研究"
         subtitle="选择数据与股票池，设置因子和回测参数；提交后在后台计算因子、回测与评估"
         extra={
-          <Button
-            icon={<UndoOutlined />}
-            onClick={() => {
-              clearDraft();
-              setForm(defaultForm(options));
-              setNotice([]);
-            }}
-          >
-            恢复默认
-          </Button>
+          <>
+            <AppLink to={paths.formulas()}>使用已保存公式</AppLink>
+            <Button
+              icon={<UndoOutlined />}
+              onClick={() => {
+                clearDraft();
+                setForm(defaultForm(options));
+                setNotice([]);
+              }}
+            >
+              恢复默认
+            </Button>
+          </>
         }
       />
       {notice.map((text) => (

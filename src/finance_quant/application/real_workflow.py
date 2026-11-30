@@ -75,6 +75,7 @@ def _run_real_execution(
     result_store=None,
     financials=None,
     frozen_snapshot: FrozenMarketSnapshot | None = None,
+    formula_source: dict | None = None,
 ) -> dict:
     """Parameters come from a validated :class:`BacktestConfig`; there are no hidden defaults."""
     execution_options = {key: locals_value for key, locals_value in locals().copy().items() if key in EXECUTION_FIELDS}
@@ -128,6 +129,8 @@ def _run_real_execution(
     if frozen_snapshot is not None:
         provenance["frozen_snapshot"] = frozen_snapshot.binding()
         provenance["factors"] = factors["metadata"]["factor_config"]
+    if formula_source is not None:
+        provenance["formula_source"] = formula_source
     fingerprint = sha256_text(json.dumps(provenance, sort_keys=True))[:12]
     run_id, factor_id = f"real-qlib-{fingerprint}", factors["metadata"]["id"]
     store = result_store or ResultStore(runs_dir)
@@ -188,6 +191,8 @@ def _run_real_execution(
             financial_limitation(factors["metadata"]),
         ],
     )
+    if formula_source is not None:
+        result["metadata"]["formula_source"] = formula_source
     if manifest.get("cross_validation"):
         result["metadata"]["cross_validation"] = manifest["cross_validation"]
         result["metadata"]["limitations"] += [
@@ -256,7 +261,13 @@ def run_real(
     }
 
 
-def run_configured(config, *, result_store=None, frozen_snapshot: FrozenMarketSnapshot | None = None) -> dict:
+def run_configured(
+    config,
+    *,
+    result_store=None,
+    frozen_snapshot: FrozenMarketSnapshot | None = None,
+    formula_source: dict | None = None,
+) -> dict:
     """A config must match the frozen data selection, including the scoring universe."""
 
     load_configured_snapshot(config, frozen_snapshot=frozen_snapshot)
@@ -269,4 +280,5 @@ def run_configured(config, *, result_store=None, frozen_snapshot: FrozenMarketSn
         result_store=result_store,
         financials=config.financials,
         frozen_snapshot=frozen_snapshot,
+        formula_source=formula_source,
     )

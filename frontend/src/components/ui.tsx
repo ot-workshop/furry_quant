@@ -31,17 +31,20 @@ export function AppLink({
   children,
   className,
   returnFocusId,
+  "aria-current": current,
 }: {
   to: string;
   children: ReactNode;
   className?: string;
   returnFocusId?: string;
+  "aria-current"?: "page";
 }) {
   return (
     <a
       href={to}
       id={returnFocusId}
       className={className}
+      aria-current={current}
       onClick={(event: MouseEvent<HTMLAnchorElement>) => {
         if (
           event.metaKey ||
