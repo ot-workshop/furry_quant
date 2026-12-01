@@ -1,4 +1,6 @@
 import json
+from pathlib import Path
+from runpy import run_path
 
 import pytest
 
@@ -10,7 +12,10 @@ from finance_quant.manual_formula import main
 from finance_quant.research.formula_templates import enumerate_templates
 from finance_quant.research.rolling_maturity import causal_scores
 from finance_quant.storage import ResultStore
-from scripts.replay_template_search import CODES, DAYS, FOLD_STARTS, write_sample
+
+SAMPLE = run_path(str(Path(__file__).resolve().parents[1] / "scripts" / "replay_template_search.py"))
+CODES, DAYS, FOLD_STARTS = SAMPLE["CODES"], SAMPLE["DAYS"], SAMPLE["FOLD_STARTS"]
+write_sample = SAMPLE["write_sample"]
 
 
 def _json(path):
