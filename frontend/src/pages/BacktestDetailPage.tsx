@@ -11,6 +11,7 @@ import {
 } from "antd";
 import { DownloadOutlined } from "@ant-design/icons";
 import {
+  BACKTEST_STATES,
   loadBacktestLifecycle,
   type BacktestLifecycleReceipt,
 } from "../api/backtestLifecycle";
@@ -80,6 +81,13 @@ export default function BacktestDetailPage({
     current && receipt?.run_id === id && receipt.version > current.version
       ? { ...current, ...receipt, retention_elapsed: false }
       : current;
+  const lifecycleReload = lifecycle.reload;
+  const purging = record?.state === "purging";
+  useEffect(() => {
+    if (!purging) return;
+    const timer = window.setInterval(lifecycleReload, 2000);
+    return () => window.clearInterval(timer);
+  }, [purging, lifecycleReload]);
   const hidden = Boolean(record && record.state !== "active");
   const detail = useApiResource(
     hidden ? null : (signal) => api.backtest(id, signal),
@@ -103,7 +111,7 @@ export default function BacktestDetailPage({
       pendingFocus.current = false;
       heading.current.focus();
     }
-  }, [hidden, detail.data]);
+  }, [record?.state, record?.version, detail.data]);
   function reload() {
     lifecycle.reload();
     detail.reload();
@@ -111,6 +119,7 @@ export default function BacktestDetailPage({
   }
   const management = record ? (
     <BacktestLifecyclePanel
+      key={id}
       record={record}
       refreshing={lifecycle.refreshing}
       reload={reload}
@@ -129,9 +138,7 @@ export default function BacktestDetailPage({
           headingRef={heading}
           title={record.name ?? id}
           back={{ to: paths.backtests("soft_deleted"), label: "已移出回测" }}
-          tags={
-            <Tag>{record.state === "purged" ? "已清理" : "已移出列表"}</Tag>
-          }
+          tags={<Tag>{BACKTEST_STATES[record.state]}</Tag>}
         />
         {management}
       </>

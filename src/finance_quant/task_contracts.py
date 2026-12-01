@@ -6,6 +6,7 @@ from typing import Any, Protocol
 
 from finance_quant.checksums import sha256_text
 
+BACKTEST_PURGE_KIND = "backtest_purge"
 FORWARD_SCORE_MODE = "forward_score"
 FORWARD_VERIFY_MODE = "forward_verify"
 FORWARD_ATTEMPT_KINDS = {FORWARD_SCORE_MODE: "score", FORWARD_VERIFY_MODE: "verify"}

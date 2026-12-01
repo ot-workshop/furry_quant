@@ -1,5 +1,7 @@
 """Full update -> backup -> empty-database restore -> incremental reuse, no live APIs."""
 
+import sys
+
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -8,6 +10,8 @@ from sqlalchemy import text
 from test_backtest_lifecycle_postgres import PATH, RUN, inventory, mutate
 from test_backtest_lifecycle_postgres import document as backtest_document
 from test_backtest_lifecycle_postgres import setup as setup_lifecycle
+from test_backtest_purge_postgres import execute as execute_purge
+from test_backtest_purge_postgres import purge_request
 from test_data_updates import CombinedProvider, spec
 from test_joint_data import Secondary
 
@@ -24,7 +28,7 @@ from finance_quant.application import (
 from finance_quant.application.tasks import TaskService
 from finance_quant.data import benchmarks, industries, postgres_market, shared_market
 from finance_quant.data.financials import FinancialStore
-from finance_quant.persistence import database
+from finance_quant.persistence import database, purge_files
 from finance_quant.persistence.maintenance import write_gate
 from finance_quant.persistence.market import MarketRepository
 from finance_quant.persistence.results import PgResultStore
@@ -217,10 +221,13 @@ def test_full_backup_restores_visibility_from_its_own_snapshot(empty_databases, 
     configure(monkeypatch, source_root, source)
     command.upgrade(Config("alembic.ini"), "0003_formula_library")
     store, _, client = setup_lifecycle(source_root, source)
-    store.publish("backtests", RUN, backtest_document(RUN))
-    original = store.digest("backtests", RUN)
     legacy = RUN + "-legacy-reference"
-    store.publish("backtests", legacy, backtest_document(legacy, positions=False))
+    # The seeded 0003 schema predates lifecycle admission checks.
+    with monkeypatch.context() as legacy_schema:
+        legacy_schema.setattr("finance_quant.persistence.results.require_publishable", lambda *_: None)
+        store.publish("backtests", RUN, backtest_document(RUN))
+        store.publish("backtests", legacy, backtest_document(legacy, positions=False))
+    original = store.digest("backtests", RUN)
     with source.begin() as connection:
         connection.execute(
             research_run.insert().values(
@@ -250,9 +257,104 @@ def test_full_backup_restores_visibility_from_its_own_snapshot(empty_databases, 
     restored_root = tmp_path / "restored"
     backup.restore(directory, root=restored_root, engine=target)
     _, _, restored = setup_lifecycle(restored_root, target)
-    assert database.check_schema(target)["revision"] == "0004_backtest_lifecycle"
+    assert database.check_schema(target)["revision"] == "0005_backtest_purge"
     assert restored.get(PATH + "/lifecycle").json() == snapshot
     assert restored.get(PATH).status_code == (404 if hidden else 200)
     assert PgResultStore(restored_root / "runs", engine=target).digest("backtests", RUN) == original
     assert inventory(restored_root) == original_files
     assert inventory(directory) == expected_files
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux root-relative handles")
+@pytest.mark.parametrize("empty_databases", [3], indirect=True)
+def test_full_backups_restore_each_side_of_backtest_purge(empty_databases, tmp_path, monkeypatch):
+    source, before_db, after_db = empty_databases
+    root = tmp_path / "source"
+    configure(monkeypatch, root, source)
+    command.upgrade(Config("alembic.ini"), "head")
+    store, queue, client = setup_lifecycle(root, source)
+    store.publish("backtests", RUN, backtest_document(RUN))
+    original = store.digest("backtests", RUN)
+    sibling = RUN + "-sibling"
+    store.publish("backtests", sibling, backtest_document(sibling))
+    sibling_digest = store.digest("backtests", sibling)
+    assert mutate(client, "hide", 0).status_code == 200
+    hidden_files = inventory(root)
+    before, after = tmp_path / "backup-before", tmp_path / "backup-after"
+    backup.create(before, root=root, engine=source)
+    before_hashes = inventory(before)
+    admission = purge_request(client, 1)
+    task = execute_purge(store, queue, admission["task_id"])
+    assert task["status"] == "succeeded", task
+    tombstone = client.get(PATH + "/lifecycle").json()
+    assert tombstone["state"] == "purged"
+    backup.create(after, root=root, engine=source)
+    after_hashes = inventory(after)
+    backup.verify(before)
+    backup.verify(after)
+
+    before_root, after_root = tmp_path / "restore-before", tmp_path / "restore-after"
+    backup.restore(before, root=before_root, engine=before_db)
+    backup.restore(after, root=after_root, engine=after_db)
+    pre, _, pre_api = setup_lifecycle(before_root, before_db)
+    post, _, post_api = setup_lifecycle(after_root, after_db)
+    assert inventory(before_root) == hidden_files
+    pre_state = pre_api.get(PATH + "/lifecycle").json()
+    assert pre_state["state"] == "soft_deleted" and not pre_state["purge"]
+    assert pre_api.get(PATH + "/download").status_code == 404
+    assert mutate(pre_api, "restore", pre_state["version"]).status_code == 200
+    assert pre_api.get(PATH + "/download").status_code == 200
+    assert pre.digest("backtests", RUN) == original
+    assert post_api.get(PATH + "/lifecycle").json() == tombstone
+    assert post_api.get(PATH + "/download").status_code == 404
+    assert mutate(post_api, "purge", 1).json()["idempotent"] is True
+    assert mutate(post_api, "purge", 1, "never-existed").status_code == 404
+    assert not (after_root / "runs" / "backtests" / RUN / "positions.parquet").exists()
+    assert post.digest("backtests", sibling) == pre.digest("backtests", sibling) == sibling_digest
+    assert inventory(before) == before_hashes and inventory(after) == after_hashes
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux root-relative handles")
+def test_backup_restore_pauses_a_partially_applied_purge(empty_databases, tmp_path, monkeypatch):
+    source, target = empty_databases
+    root = tmp_path / "source"
+    configure(monkeypatch, root, source)
+    command.upgrade(Config("alembic.ini"), "head")
+    store, queue, client = setup_lifecycle(root, source)
+    store.publish("backtests", RUN, backtest_document(RUN))
+    assert mutate(client, "hide", 0).status_code == 200
+    admission = purge_request(client, 1)
+
+    class StopChild(BaseException):
+        pass
+
+    unlink = purge_files._RunDirectory.unlink
+
+    def stop_after_unlink(*args):
+        unlink(*args)
+        raise StopChild
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(purge_files._RunDirectory, "unlink", stop_after_unlink)
+        with pytest.raises(StopChild):
+            execute_purge(store, queue, admission["task_id"])
+    assert queue.get(admission["task_id"])["status"] == "running"
+    assert client.get(PATH + "/lifecycle").json()["purge"]["items"][0]["state"] == "removing"
+    assert not (root / "runs" / "backtests" / RUN / "positions.parquet").exists()
+    archive = tmp_path / "snapshot"
+    backup.create(archive, root=root, engine=source)
+    archive_hashes = inventory(archive)
+    target_root = tmp_path / "restore"
+    backup.restore(archive, root=target_root, engine=target)
+    restored, restored_queue, restored_api = setup_lifecycle(target_root, target)
+    state = restored_api.get(PATH + "/lifecycle").json()
+    assert state["state"] == "purge_failed" and state["purge"]["items"][0]["state"] == "removing"
+    assert restored_queue.get(admission["task_id"])["status"] == "interrupted"
+    assert restored_queue.claim() is None
+    retry = purge_request(restored_api, state["version"])
+    assert retry["purge_id"] == admission["purge_id"] and retry["attempt"] == 2
+    task = execute_purge(restored, restored_queue, retry["task_id"])
+    assert task["status"] == "succeeded", task
+    final = restored_api.get(PATH + "/lifecycle").json()
+    assert final["state"] == "purged" and final["purge"]["items"][0]["outcome"] == "recovered_absent"
+    assert inventory(archive) == archive_hashes

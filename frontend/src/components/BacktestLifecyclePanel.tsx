@@ -1,7 +1,9 @@
 import { useRef, useState, type ComponentRef } from "react";
-import { Alert, Button, Flex, Modal, Typography } from "antd";
+import { Alert, Button, Flex, Input, Modal, Typography } from "antd";
 import {
   changeBacktestLifecycle,
+  loadBacktestLifecycle,
+  type BacktestAction,
   type BacktestLifecycle,
   type BacktestLifecycleReceipt,
 } from "../api/backtestLifecycle";
@@ -25,6 +27,35 @@ function referencesFrom(error: unknown): Reference[] {
   );
 }
 
+const ACTIONS: Record<string, string> = {
+  hide: "移出列表",
+  restore: "恢复",
+  purge: "彻底删除",
+  purge_seal: "封存工件清单",
+  purge_intent: "记录删除意图",
+  purge_file: "处理工件",
+  purge_failed: "删除失败可重试",
+  purge_complete: "已彻底删除",
+};
+
+const OUTCOMES: Record<string, string> = {
+  idempotent: "重复请求",
+  referenced: "有引用",
+  stale_state: "版本已变化",
+  ownership_conflict: "工件归属冲突",
+  publication_busy: "同编号仍在处理",
+  invalid_state: "状态不允许",
+  queue_rejected: "未入队",
+  purge_unavailable: "环境不支持",
+  purge_in_progress: "已进入删除流程",
+  failed: "失败",
+  interrupted: "中断",
+  cancelled: "已取消",
+  paused: "已暂停",
+  deleted: "已删除",
+  recovered_absent: "恢复时已缺失",
+};
+
 export function BacktestLifecyclePanel({
   record,
   onChanged,
@@ -37,10 +68,18 @@ export function BacktestLifecyclePanel({
   refreshing: boolean;
 }) {
   const [confirmation, setConfirmation] = useState<{
-    action: "hide" | "restore";
+    action: BacktestAction;
     version: number;
   } | null>(null);
   const [pending, setPending] = useState(false);
+  const [confirmedId, setConfirmedId] = useState("");
+  const submitted = useRef(false);
+  const [older, setOlder] = useState<{
+    audit: BacktestLifecycle["audit"];
+    next: number | null;
+  } | null>(null);
+  const [loadingAudit, setLoadingAudit] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
   const [problem, setProblem] = useState<{
     message: string;
     stale: boolean;
@@ -49,14 +88,55 @@ export function BacktestLifecyclePanel({
   const cancelRef = useRef<ComponentRef<typeof Button>>(null);
   const errorRef = useRef<HTMLDivElement>(null);
   const removed = record.state === "soft_deleted";
-  const action = removed ? "restore" : "hide";
-  const label = action === "hide" ? "移出列表" : "恢复";
-  const confirmationLabel =
-    confirmation?.action === "restore" ? "恢复" : "移出列表";
-  const history = record.audit.filter((entry) => entry.outcome === "applied");
+  const failed = record.state === "purge_failed";
+  const purge = record.purge;
+  const permanent = confirmation?.action === "purge";
+  const confirmationLabel = confirmation ? ACTIONS[confirmation.action] : "";
+  const nextAudit = older ? older.next : record.next_audit_before;
+  const history = Array.from(
+    new Map(
+      [...record.audit, ...(older?.audit ?? [])].map((entry) => [
+        entry.request_id,
+        entry,
+      ]),
+    ).values(),
+  );
+
+  function confirm(action: BacktestAction) {
+    submitted.current = false;
+    setProblem(null);
+    setConfirmedId("");
+    setConfirmation({ action, version: record.version });
+  }
+
+  async function loadOlder() {
+    if (!nextAudit || loadingAudit) return;
+    setLoadingAudit(true);
+    setAuditError(null);
+    try {
+      const page = await loadBacktestLifecycle(
+        record.run_id,
+        undefined,
+        nextAudit,
+      );
+      setOlder({
+        audit: [...(older?.audit ?? []), ...page.audit],
+        next: page.next_audit_before ?? null,
+      });
+    } catch (error) {
+      setAuditError(describeError(error));
+    } finally {
+      setLoadingAudit(false);
+    }
+  }
 
   async function submit() {
-    if (!confirmation || pending) return;
+    if (
+      !confirmation ||
+      pending ||
+      (permanent && confirmedId !== record.run_id)
+    )
+      return;
     setPending(true);
     setProblem(null);
     try {
@@ -65,6 +145,7 @@ export function BacktestLifecyclePanel({
         confirmation.version,
         confirmation.action,
       );
+      submitted.current = true;
       setConfirmation(null);
       onChanged(receipt);
     } catch (error) {
@@ -83,20 +164,62 @@ export function BacktestLifecyclePanel({
     <Section title="回测管理">
       <Flex vertical gap={12} align="start">
         {record.state === "purged" ? (
-          <Typography.Text>此回测已清理。</Typography.Text>
-        ) : (
+          <Typography.Text>
+            此回测已彻底删除。
+            {purge?.purged_at ? formatDateTime(purge.purged_at) : ""}
+          </Typography.Text>
+        ) : null}
+        {record.state === "active" || removed ? (
           <Button
             autoInsertSpace={false}
             disabled={refreshing}
             style={{ minHeight: 44 }}
-            onClick={() => {
-              setProblem(null);
-              setConfirmation({ action, version: record.version });
-            }}
+            onClick={() => confirm(removed ? "restore" : "hide")}
           >
-            {label}
+            {removed ? "恢复" : "移出列表"}
           </Button>
-        )}
+        ) : null}
+        {(removed || failed) && record.purge_available ? (
+          <Button
+            danger
+            autoInsertSpace={false}
+            disabled={refreshing}
+            style={{ minHeight: 44 }}
+            onClick={() => confirm("purge")}
+          >
+            {failed ? "重试彻底删除" : "彻底删除"}
+          </Button>
+        ) : null}
+        {(removed || failed) && record.purge_available === false ? (
+          <Typography.Text type="secondary">
+            当前环境无法彻底删除回测。
+          </Typography.Text>
+        ) : null}
+        {failed && purge?.error ? (
+          <Alert type="error" title={purge.error} showIcon />
+        ) : null}
+        {purge ? (
+          <Flex vertical gap={8}>
+            {record.state !== "purged" ? (
+              <Typography.Text role="status">
+                第 {purge.attempt} 次尝试 · 工件已处理{" "}
+                {purge.items.filter((item) => item.state === "done").length}/
+                {purge.total}
+              </Typography.Text>
+            ) : null}
+            <AppLink to={paths.tasks(purge.task_id)}>查看删除任务</AppLink>
+            {record.state === "purging" ? (
+              <Button
+                autoInsertSpace={false}
+                style={{ minHeight: 44 }}
+                loading={refreshing}
+                onClick={reload}
+              >
+                刷新状态
+              </Button>
+            ) : null}
+          </Flex>
+        ) : null}
         {removed && record.retain_until ? (
           <div role="status">
             <div>保留至 {formatDateTime(record.retain_until)}</div>
@@ -110,13 +233,30 @@ export function BacktestLifecyclePanel({
               {history.map((entry) => (
                 <li key={entry.request_id}>
                   {formatDateTime(entry.occurred_at)} ·{" "}
-                  {entry.action === "hide" ? "移出列表" : "恢复"} ·{" "}
+                  {ACTIONS[entry.action] ?? entry.action} ·{" "}
                   {entry.actor === "unauthenticated"
                     ? "未认证操作者"
-                    : entry.actor}
+                    : entry.actor === "system"
+                      ? "系统"
+                      : entry.actor}
+                  {OUTCOMES[entry.outcome]
+                    ? ` · ${OUTCOMES[entry.outcome]}`
+                    : ""}
+                  {entry.details?.relative_path ? (
+                    <MonoId value={entry.details.relative_path} />
+                  ) : null}
+                  {entry.details?.detail ? (
+                    <div>{entry.details.detail}</div>
+                  ) : null}
                 </li>
               ))}
             </ul>
+            {nextAudit ? (
+              <Button loading={loadingAudit} onClick={loadOlder}>
+                查看更早记录
+              </Button>
+            ) : null}
+            {auditError ? <Alert type="error" title={auditError} /> : null}
           </details>
         ) : null}
       </Flex>
@@ -125,6 +265,7 @@ export function BacktestLifecyclePanel({
         title={confirmationLabel}
         destroyOnHidden
         centered
+        focusable={{ focusTriggerAfterClose: !submitted.current }}
         mask={{ closable: false }}
         keyboard={!pending}
         closable={!pending}
@@ -160,10 +301,15 @@ export function BacktestLifecyclePanel({
             </Button>
             <Button
               type="primary"
+              danger={permanent}
               autoInsertSpace={false}
               loading={pending}
               aria-busy={pending || undefined}
-              disabled={problem?.stale || Boolean(problem?.references.length)}
+              disabled={
+                problem?.stale ||
+                Boolean(problem?.references.length) ||
+                (permanent && confirmedId !== record.run_id)
+              }
               style={{ minHeight: 44 }}
               onClick={submit}
             >
@@ -178,10 +324,24 @@ export function BacktestLifecyclePanel({
           </Typography.Text>
           <MonoId value={record.run_id} />
           <Typography.Text>
-            {confirmation?.action === "restore"
-              ? "此回测会重新出现在活动列表，可再次打开原结果。"
-              : "此回测将从活动列表和比较候选中移出，结果文件会保留。你可以在已移出列表中恢复它。从备份恢复时，回测按备份时的状态显示。"}
+            {permanent
+              ? "此操作会永久删除该次回测的结果、净值、持仓和成交，下载入口也将失效。此操作不可恢复。旧备份按备份时的状态恢复，删除前的备份仍含原结果。"
+              : confirmation?.action === "restore"
+                ? "此回测会重新出现在活动列表，可再次打开原结果。"
+                : "此回测将从活动列表和比较候选中移出，结果文件会保留。你可以在已移出列表中恢复它。从备份恢复时，回测按备份时的状态显示。"}
           </Typography.Text>
+          {permanent ? (
+            <Flex vertical gap={4}>
+              <label htmlFor="backtest-purge-id">输入完整回测编号确认</label>
+              <Input
+                id="backtest-purge-id"
+                value={confirmedId}
+                disabled={pending}
+                autoComplete="off"
+                onChange={(event) => setConfirmedId(event.target.value)}
+              />
+            </Flex>
+          ) : null}
           {problem ? (
             <div ref={errorRef} tabIndex={-1}>
               <Alert

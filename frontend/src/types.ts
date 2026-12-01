@@ -189,6 +189,7 @@ export interface BacktestMetrics {
 
 export interface BacktestSummary {
   id: string;
+  lifecycle_state?: import("./api/backtestLifecycle").BacktestState;
   name: string;
   status: BacktestStatus;
   strategy: string;

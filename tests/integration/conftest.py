@@ -10,7 +10,7 @@ from finance_quant.persistence.database import database_url
 
 
 @pytest.fixture
-def empty_databases():
+def empty_databases(request):
     if os.environ.get("FINANCE_QUANT_TEST_POSTGRES") != "1":
         pytest.skip("requires an isolated PostgreSQL test server")
     url = database_url()
@@ -19,7 +19,7 @@ def empty_databases():
     admin = create_engine(url, isolation_level="AUTOCOMMIT", hide_parameters=True)
     with admin.connect() as connection:
         assert connection.execute(text("SELECT current_database()")).scalar_one() == url.database
-    names = ["fq_backup_" + uuid.uuid4().hex for _ in range(2)]
+    names = ["fq_backup_" + uuid.uuid4().hex for _ in range(getattr(request, "param", 2))]
     engines = []
     created = []
     try:

@@ -304,7 +304,7 @@ backtest_lifecycle = Table(
     CheckConstraint("version > 0", name="ck_backtest_lifecycle_version"),
     CheckConstraint(
         "(state = 'active' AND hidden_at IS NULL AND retain_until IS NULL) OR "
-        "(state = 'soft_deleted' AND hidden_at IS NOT NULL AND retain_until >= hidden_at AND retain_until IS NOT NULL) OR "
+        "(state IN ('soft_deleted', 'purging', 'purge_failed') AND hidden_at IS NOT NULL AND retain_until >= hidden_at AND retain_until IS NOT NULL) OR "
         "state = 'purged'",
         name="ck_backtest_lifecycle_state",
     ),
@@ -314,8 +314,9 @@ backtest_lifecycle_audit = Table(
     metadata,
     Column("id", BigInteger, Identity(), primary_key=True),
     Column("run_id", String(100), nullable=False),
-    Column("action", String(8), nullable=False),
-    Column("outcome", String(16), nullable=False),
+    Column("action", String(16), nullable=False),
+    Column("outcome", String(24), nullable=False),
+    Column("details", JSONB),
     Column("requested_version", Integer, nullable=False),
     Column("version", Integer),
     Column("request_id", String(32), nullable=False, unique=True),
@@ -323,6 +324,36 @@ backtest_lifecycle_audit = Table(
     timestamp("occurred_at", nullable=False),
 )
 Index("ix_backtest_lifecycle_audit_run", backtest_lifecycle_audit.c.run_id, backtest_lifecycle_audit.c.id)
+
+
+backtest_purge = Table(
+    "backtest_purge",
+    metadata,
+    Column("run_id", String(100), ForeignKey("backtest_lifecycle.run_id"), primary_key=True),
+    Column("purge_id", String(32), nullable=False, unique=True),
+    Column("document_sha256", String(64), nullable=False),
+    Column("binding", JSONB, nullable=False),
+    Column("task_id", String(40), ForeignKey("research_task.id"), nullable=False, unique=True),
+    Column("attempt", Integer, nullable=False),
+    Column("requested_version", Integer, nullable=False),
+    Column("error", Text),
+    timestamp("sealed_at"),
+    timestamp("purged_at"),
+    CheckConstraint("attempt > 0", name="ck_backtest_purge_attempt"),
+)
+backtest_purge_item = Table(
+    "backtest_purge_item",
+    metadata,
+    Column("purge_id", String(32), ForeignKey("backtest_purge.purge_id"), primary_key=True),
+    Column("name", String(80), primary_key=True),
+    Column("relative_path", Text, nullable=False),
+    Column("size", BigInteger, nullable=False),
+    Column("sha256", String(64), nullable=False),
+    Column("state", String(12), nullable=False),
+    Column("outcome", String(20)),
+    timestamp("updated_at", nullable=False),
+    CheckConstraint("state IN ('pending', 'removing', 'done')", name="ck_backtest_purge_item_state"),
+)
 
 run_metrics = Table(
     "run_metrics",
@@ -375,6 +406,8 @@ run_artifact = Table(
     Column("sha256", String(64), nullable=False),
     Column("format", String(20), nullable=False),
 )
+
+Index("ix_run_artifact_relative_path", run_artifact.c.relative_path)
 
 
 # ---------------------------------------------------------------- forward registration

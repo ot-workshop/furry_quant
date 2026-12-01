@@ -41,7 +41,7 @@ jobs:
       - name: Test shipped image and complete backup restore in isolated services
         run: docker compose -f docker-compose.test.yaml up --build --abort-on-container-exit --exit-code-from test
 
-      - name: Verify all four PostgreSQL backup integration cases executed without skipping
+      - name: Verify all six PostgreSQL backup integration cases executed without skipping
         run: |
           docker compose -f docker-compose.test.yaml run --rm -T test python - <<'PY'
           import subprocess, sys, xml.etree.ElementTree as ET
@@ -65,7 +65,7 @@ jobs:
               tname = case.attrib.get("name")
               print(f"  [{status}] {cname}::{tname}")
           print(f"PostgreSQL backup integration summary: tests={tests}, skipped={skipped}, failures={failures}, errors={errors}")
-          assert tests == 4, f"Expected 4 backup integration cases, got {tests}"
+          assert tests == 6, f"Expected 6 backup integration cases, got {tests}"
           assert skipped == 0, f"Required backup integration tests were skipped ({skipped})"
           assert failures == 0 and errors == 0
           PY
@@ -150,7 +150,7 @@ jobs:
           -o cache_dir=/tmp/finance-quant-pytest-cache
 
       # Backup integration cases need the database's PostgreSQL client major version.
-      # Run all four in the backup-restore Compose job.
+      # Run these in the backup-restore Compose job.
       - name: Run PostgreSQL integration tests (fail if any skipped)
         env:
           POSTGRES_HOST: 127.0.0.1

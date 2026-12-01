@@ -12,7 +12,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from finance_quant.persistence.backtest_lifecycle import change_lifecycle, read_lifecycle
+from finance_quant.persistence.backtest_purge import enqueue_purge
+from finance_quant.persistence.purge_files import supported
 from finance_quant.persistence.results import PgResultStore
+from finance_quant.persistence.tasks import PgTaskStore
 from finance_quant.research.performance import enrich_backtest
 from finance_quant.storage import ID_PATTERN
 from finance_quant.storage_tables import read_rows
@@ -24,6 +27,7 @@ def backtest_router(store, *, retention_days: int = 7) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
     artifacts = ArtifactReader(store)
     engine = store.engine if isinstance(store, PgResultStore) else None
+    tasks = PgTaskStore(store.root, engine=engine) if engine is not None else None
 
     @router.get("/backtests")
     def backtests(state: Literal["active", "soft_deleted"] = "active"):
@@ -62,7 +66,7 @@ def backtest_router(store, *, retention_days: int = 7) -> APIRouter:
             raise HTTPException(503, "回测状态暂不可读") from None
         if current is None:
             raise HTTPException(404, "回测结果不存在")
-        return current
+        return {**current, "purge_available": supported()}
 
     async def mutate(run_id: str, request: Request, action: str):
         document = await research_json(request)
@@ -78,6 +82,8 @@ def backtest_router(store, *, retention_days: int = 7) -> APIRouter:
 
         def perform():
             with research_write_gate(database) as connection, connection.begin():
+                if action == "purge":
+                    return enqueue_purge(connection, store, tasks, run_id, document["version"])
                 return change_lifecycle(connection, run_id, action, document["version"], retention_days)
 
         try:
@@ -97,6 +103,10 @@ def backtest_router(store, *, retention_days: int = 7) -> APIRouter:
     @router.post("/backtests/{run_id}/restore")
     async def restore(run_id: str, request: Request):
         return await mutate(run_id, request, "restore")
+
+    @router.post("/backtests/{run_id}/purge")
+    async def purge(run_id: str, request: Request):
+        return await mutate(run_id, request, "purge")
 
     @router.get("/backtests/{run_id}")
     def backtest(run_id: str):

@@ -119,7 +119,11 @@ function ResearchForm({
     researchApi
       .task(fromTask, controller.signal)
       .then((task) => {
-        if (task.kind === "experiment" || "formula_action" in task.request)
+        if (
+          task.kind === "experiment" ||
+          task.kind === "backtest_purge" ||
+          "formula_action" in task.request
+        )
           return;
         const restored = formFromRequest(
           task.request as ResearchRequest,

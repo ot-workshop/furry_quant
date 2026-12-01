@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Flex, Input, Radio, Table, Tag } from "antd";
 import { SearchOutlined } from "@ant-design/icons";
 import { api } from "../api/client";
+import { BACKTEST_STATES } from "../api/backtestLifecycle";
 import { navigate, paths } from "../app/routes";
 import { useMediaQuery } from "../app/useMediaQuery";
 import {
@@ -62,7 +63,7 @@ export default function BacktestListPage({
         title="回测"
         subtitle={
           removed
-            ? "选择回测查看移出记录或恢复"
+            ? "选择回测查看状态、恢复或彻底删除"
             : "点击任一行查看净值、持仓、成交与费用"
         }
       />
@@ -125,7 +126,14 @@ export default function BacktestListPage({
                   return {
                     key: row.id,
                     title: row.name,
-                    subBadges: <Tag>{strategyLabel}</Tag>,
+                    subBadges: (
+                      <>
+                        <Tag>{strategyLabel}</Tag>
+                        {row.lifecycle_state ? (
+                          <Tag>{BACKTEST_STATES[row.lifecycle_state]}</Tag>
+                        ) : null}
+                      </>
+                    ),
                     meta: [
                       <span key="ret">
                         总收益{" "}
@@ -190,6 +198,11 @@ export default function BacktestListPage({
                                   >
                                     {strategyLabel}
                                   </span>
+                                ) : null}
+                                {row.lifecycle_state ? (
+                                  <Tag>
+                                    {BACKTEST_STATES[row.lifecycle_state]}
+                                  </Tag>
                                 ) : null}
                                 <span className="result-list-id" title={row.id}>
                                   {row.id}
