@@ -11,6 +11,7 @@ import { ApiError, describeError } from "../api/http";
 import { paths } from "../app/routes";
 import { formatDateTime } from "../utils/format";
 import { AppLink, MonoId, Section } from "./ui";
+import "./backtestLifecycle.css";
 
 interface Reference {
   id: string;
@@ -48,6 +49,8 @@ const OUTCOMES: Record<string, string> = {
   queue_rejected: "未入队",
   purge_unavailable: "环境不支持",
   purge_in_progress: "已进入删除流程",
+  already_purged: "已彻底删除",
+  not_found: "记录不存在",
   failed: "失败",
   interrupted: "中断",
   cancelled: "已取消",
@@ -182,6 +185,7 @@ export function BacktestLifecyclePanel({
         {(removed || failed) && record.purge_available ? (
           <Button
             danger
+            className="backtest-purge-action"
             autoInsertSpace={false}
             disabled={refreshing}
             style={{ minHeight: 44 }}
@@ -202,9 +206,10 @@ export function BacktestLifecyclePanel({
           <Flex vertical gap={8}>
             {record.state !== "purged" ? (
               <Typography.Text role="status">
-                第 {purge.attempt} 次尝试 · 工件已处理{" "}
-                {purge.items.filter((item) => item.state === "done").length}/
-                {purge.total}
+                第 {purge.attempt} 次尝试
+                {purge.total > 0
+                  ? ` · 工件已处理 ${purge.items.filter((item) => item.state === "done").length}/${purge.total}`
+                  : " · 无持仓文件"}
               </Typography.Text>
             ) : null}
             <AppLink to={paths.tasks(purge.task_id)}>查看删除任务</AppLink>
@@ -302,6 +307,7 @@ export function BacktestLifecyclePanel({
             <Button
               type="primary"
               danger={permanent}
+              className={permanent ? "backtest-purge-confirm" : undefined}
               autoInsertSpace={false}
               loading={pending}
               aria-busy={pending || undefined}
@@ -319,9 +325,9 @@ export function BacktestLifecyclePanel({
         }
       >
         <Flex vertical gap={12}>
-          <Typography.Text strong>
-            {record.name ?? record.run_id}
-          </Typography.Text>
+          {record.name && record.name !== record.run_id ? (
+            <Typography.Text strong>{record.name}</Typography.Text>
+          ) : null}
           <MonoId value={record.run_id} />
           <Typography.Text>
             {permanent

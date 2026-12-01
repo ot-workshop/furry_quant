@@ -350,7 +350,7 @@ def _process_files(connection, task, plan, folder):
             current, _ = _current_attempt(connection, task)
             if initial:
                 connection.execute(
-                    item_table.insert(), [{**item, "updated_at": func.clock_timestamp()} for item in initial]
+                    item_table.insert().values([{**item, "updated_at": func.clock_timestamp()} for item in initial])
                 )
             connection.execute(
                 plan_table.update()

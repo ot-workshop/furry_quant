@@ -191,6 +191,11 @@ class _FakeResult:
         return 0
 
 
+class _EmptyScalars:
+    def all(self):
+        return []
+
+
 class _FakeConnection:
     def __enter__(self):
         return self
@@ -200,6 +205,9 @@ class _FakeConnection:
 
     def execute(self, *args, **kwargs):
         return _FakeResult()
+
+    def scalars(self, statement):
+        return _EmptyScalars()
 
 
 class _FakeEngine:

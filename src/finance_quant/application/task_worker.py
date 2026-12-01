@@ -141,7 +141,8 @@ def run_task(
                     if isinstance(error, (PurgeRejected, MaintenanceBusy))
                     else "彻底删除未能完成，已保留处理进度，可确认后重试。"
                 )
-                LOGGER.error("Purge task %s failed (%s)", identifier, type(error).__name__)
+                sqlstate = getattr(getattr(error, "orig", None), "sqlstate", None)
+                LOGGER.error("Purge task %s failed (%s, SQLSTATE=%s)", identifier, type(error).__name__, sqlstate)
                 _finish_or_log(store, identifier, "failed", error=reason)
             return
         if kind == "maintenance":

@@ -5,6 +5,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -76,6 +77,43 @@ def test_purge_platform_capability_and_request_validation(engine, tmp_path, monk
     assert versions["state"] == "soft_deleted" and versions["version"] == 1 and queue.list()["total"] == 0
     assert mutate(client, "restore", 1).status_code == 200
     assert mutate(client, "purge", 2).json()["code"] == "invalid_state"
+
+
+def test_purge_commits_manifest_and_intent_before_the_file_operation(engine, tmp_path, monkeypatch):
+    store, queue, client = seed(tmp_path, engine)
+    file = store.root / "backtests" / RUN / "positions.parquet"
+    original = file_sha256(file)
+
+    class FileOperationProbe:
+        def __init__(self, *_):
+            pass
+
+        @contextmanager
+        def open(self):
+            yield self
+
+        def entries(self):
+            return {file.name}
+
+        def verify(self, name, sha256, size=None):
+            assert name == file.name and sha256 == original
+            if size is not None:
+                assert size == file.stat().st_size
+            return (0, 0, file.stat().st_size)
+
+        def unlink(self, name, identity):
+            with engine.connect() as observer:
+                receipt = purge_progress(observer, RUN)["items"][0]
+            assert receipt["state"] == "removing" and receipt["updated_at"] is not None
+            raise PurgeRejected("把文件操作替换为测试探针。")
+
+    monkeypatch.setattr(backtest_purge, "supported", lambda: True)
+    monkeypatch.setattr(backtest_purge, "PurgeDirectory", FileOperationProbe)
+    accepted = purge_request(client, 1)
+    task = execute(store, queue, accepted["task_id"])
+    assert task["status"] == "failed" and task["error"] == "把文件操作替换为测试探针。"
+    assert file_sha256(file) == original
+    assert client.get(PATH + "/lifecycle").json()["purge"]["items"][0]["state"] == "removing"
 
 
 @linux_only
@@ -208,6 +246,29 @@ def test_purge_rejects_unproven_ownership_without_deleting(engine, tmp_path, cha
         assert state["state"] == "purge_failed"
         assert state["purge"]["error"] and not state["purge"]["items"]
     assert {path: digest for path, digest in inventory(tmp_path).items() if path.parts[1:2] != ("tasks",)} == before
+    assert store.exists("backtests", RUN)
+
+
+@linux_only
+def test_replacement_after_durable_intent_is_rejected(engine, tmp_path, monkeypatch):
+    store, queue, client = seed(tmp_path, engine)
+    leaf = store.root / "backtests" / RUN / "positions.parquet"
+    saved_leaf = tmp_path / "original-positions"
+    original = file_sha256(leaf)
+    unlink = _RunDirectory.unlink
+
+    def replace_leaf(self, name, expected):
+        leaf.rename(saved_leaf)
+        leaf.write_bytes(b"a different file at the original leaf")
+        unlink(self, name, expected)
+
+    monkeypatch.setattr(_RunDirectory, "unlink", replace_leaf)
+    admission = purge_request(client, 1)
+    failed = execute(store, queue, admission["task_id"])
+    assert failed["status"] == "failed" and "身份" in failed["error"]
+    assert file_sha256(saved_leaf) == original and leaf.read_bytes() == b"a different file at the original leaf"
+    state = client.get(PATH + "/lifecycle").json()
+    assert state["state"] == "purge_failed" and state["purge"]["items"][0]["state"] == "removing"
     assert store.exists("backtests", RUN)
 
 
@@ -424,7 +485,7 @@ def test_item_progress_does_not_repeat_completed_file_in_multi_item_adapter(engi
             )
             for file in sorted(directory.iterdir())
         ]
-        connection.execute(items.insert(), frozen)
+        connection.execute(items.insert().values(frozen))
         connection.execute(plans.update().where(plans.c.run_id == RUN).values(sealed_at=func.now()))
 
     def continue_items(identifier):

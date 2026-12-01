@@ -43,8 +43,11 @@ jobs:
 
       - name: Verify all six PostgreSQL backup integration cases executed without skipping
         run: |
-          docker compose -f docker-compose.test.yaml run --rm -T test python - <<'PY'
-          import subprocess, sys, xml.etree.ElementTree as ET
+          PROOF="$RUNNER_TEMP/fq-purge-backup-proof"
+          install -d -m 0777 "$PROOF"
+          docker compose -f docker-compose.test.yaml run --rm -T -v "$PROOF:/purge-proof" test python - <<'PY'
+          import shutil, subprocess, sys, xml.etree.ElementTree as ET
+          from pathlib import Path
           res = subprocess.run([
               "python", "-m", "pytest", "-v", "-ra",
               "tests/integration/test_backup_updates.py",
@@ -68,7 +71,23 @@ jobs:
           assert tests == 6, f"Expected 6 backup integration cases, got {tests}"
           assert skipped == 0, f"Required backup integration tests were skipped ({skipped})"
           assert failures == 0 and errors == 0
+          evidence = Path("/purge-proof")
+          shutil.copyfile("/tmp/backup-integration.xml", evidence / "backup-integration.xml")
+          fixtures = Path("/tmp/fq-backup-tests")
+          for name in ("backup-before", "backup-after", "snapshot"):
+              matches = list(fixtures.glob(f"test_*/{name}"))
+              assert len(matches) == 1, (name, matches)
+              label = "backup-interrupted" if name == "snapshot" else name
+              shutil.copytree(matches[0], evidence / label)
           PY
+
+      - name: Preserve synthetic purge backups and restore test report
+        uses: actions/upload-artifact@v4
+        with:
+          name: backtest-purge-backup-proof
+          path: ${{ runner.temp }}/fq-purge-backup-proof
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Remove test services
         if: always()
@@ -180,6 +199,15 @@ jobs:
           assert skipped == 0, f"Required PostgreSQL integration tests were skipped ({skipped})"
           assert failures == 0 and errors == 0
           PY
+
+      - name: Preserve PostgreSQL integration test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postgres-integration-report
+          path: /tmp/pg-integration.xml
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Set up Node.js
         uses: actions/setup-node@v6
