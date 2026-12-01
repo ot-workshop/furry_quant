@@ -1,4 +1,4 @@
-"""Freeze, execute and replay a two-fold local manual-formula validation."""
+"""Freeze, execute and replay local rolling validation and template search."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ from finance_quant.configuration import parse_config, unique_json_fields
 from finance_quant.data.market import freeze_market_snapshot, load_frozen_snapshot
 from finance_quant.data.symbols import to_qlib
 from finance_quant.provenance import source_provenance
+from finance_quant.research.formula_templates import SEARCH_RULES, enumerate_templates
 from finance_quant.research.manual_formula import FormulaVersion
 from finance_quant.research.registry import FactorConfig
 from finance_quant.research.rolling_maturity import (
@@ -51,6 +52,13 @@ from finance_quant.research.rolling_maturity import (
 from finance_quant.storage import ResultStore
 
 ROLLING_ID = re.compile(r"rolling-[0-9a-f]{64}")
+TEMPLATE_SCHEMA = 3
+
+
+class EmptyTemplateSearch(ManualFormulaError):
+    def __init__(self, enumeration):
+        super().__init__("plan", "no_eligible_templates", "None of the requested templates are eligible.")
+        self.enumeration = enumeration
 
 
 def _identity(plan) -> str:
@@ -112,31 +120,65 @@ def _window_plan(raw_folds, sessions, backtest):
     return folds
 
 
-def plan_rolling(path: Path, *, store: ResultStore, data_root: Path) -> dict:
-    with formula_stage(
-        "plan", "invalid_rolling_plan", "Use a fixed-pool plan with two formulas and two ordered folds."
+def _decision_limits(fold, session_days):
+    limits = {}
+    for name, next_name in zip(SEGMENTS[:-1], SEGMENTS[1:], strict=True):
+        next_start = fold[next_name]["start_index"]
+        limits[name] = {
+            "next_start": session_days[next_start],
+            "previous_day": session_days[next_start - 1],
+            "cutoff": f"{session_days[next_start - 1]}T18:00:00+08:00",
+        }
+    return limits
+
+
+def _template_inputs(frozen, evidence, folds, cutoff):
+    if (
+        frozen.inputs[3].get("is_synthetic") is not True
+        or evidence["certification"] != "synthetic"
+        or aware(cutoff) < aware(f"{folds[-1]['test']['days'][-1]}T18:00:00+08:00")
     ):
+        raise ValueError("Template search requires synthetic inputs and a report cutoff covering the final signal")
+
+
+def plan_rolling(path: Path, *, store: ResultStore, data_root: Path, templates: bool = False) -> dict:
+    candidate_field = "templates" if templates else "formula_ids"
+    hint = (
+        "Use synthetic inputs, ordered template requests and an explicit trial budget."
+        if templates
+        else "Use a fixed-pool plan with two formulas and two ordered folds."
+    )
+    with formula_stage("plan", "invalid_rolling_plan", hint):
         raw = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_json_fields)
-        fields = {"research", "formula_ids", "folds", "report_cutoff", "evidence"}
+        fields = {"research", candidate_field, "folds", "report_cutoff", "evidence"}
+        if templates:
+            fields.add("trial_budget")
         if not isinstance(raw, dict) or not fields <= raw.keys() <= fields | {"trial_budget"}:
             raise ValueError("Unknown or missing plan fields")
-        ids = raw["formula_ids"]
-        if (
-            not isinstance(ids, list)
-            or len(ids) != 2
-            or any(not isinstance(key, str) or not FORMULA_ID.fullmatch(key) for key in ids)
-            or ids[0] == ids[1]
-        ):
-            raise ValueError("Choose two distinct registered formula versions")
-        budget = trial_budget(raw.get("trial_budget", 4), sorted(ids), 2)
+        if templates:
+            enumeration, generated = enumerate_templates(raw[candidate_field])
+            if not generated:
+                raise EmptyTemplateSearch(enumeration)
+            budget = trial_budget(raw["trial_budget"], generated, 2, enumeration=enumeration)
+        else:
+            ids = raw[candidate_field]
+            if (
+                not isinstance(ids, list)
+                or len(ids) != 2
+                or any(not isinstance(key, str) or not FORMULA_ID.fullmatch(key) for key in ids)
+                or ids[0] == ids[1]
+            ):
+                raise ValueError("Choose two distinct registered formula versions")
+            ids = sorted(ids)
+            budget = trial_budget(raw.get("trial_budget", 4), ids, 2)
         cutoff = aware(raw["report_cutoff"]).isoformat()
         research = {"evaluation": DIAGNOSTICS.as_dict(), **raw["research"], "runs_dir": str(store.root)}
         config = parse_config(research, path.parent.resolve())
         _validate_price_only(config)
         if config.evaluation != DIAGNOSTICS:
             raise ValueError("Rolling validation fixes the horizon, groups and minimum cross-section")
-    versions = [_registered_formula(store, key) for key in sorted(ids)]
-    if any(not isinstance(version, FormulaVersion) for version in versions):
+    versions = list(generated.values()) if templates else [_registered_formula(store, key) for key in ids]
+    if not templates and any(not isinstance(version, FormulaVersion) for version in versions):
         raise ManualFormulaError(
             "formula", "unsupported_rolling_formula", "Rolling plans require price_return formulas."
         )
@@ -157,8 +199,9 @@ def plan_rolling(path: Path, *, store: ResultStore, data_root: Path) -> dict:
         research = config.as_dict()
         del research["runs_dir"]
         research["data"]["root"] = frozen.relative_path.as_posix()
+        session_days = sessions.strftime("%Y-%m-%d").tolist()
         plan = {
-            "schema_version": 2,
+            "schema_version": TEMPLATE_SCHEMA if templates else 2,
             "rules": RULES,
             "trial_budget": budget,
             "runtime": runtime,
@@ -168,9 +211,18 @@ def plan_rolling(path: Path, *, store: ResultStore, data_root: Path) -> dict:
             "report_cutoff": cutoff,
             "formulas": {version.id: version.as_dict() for version in versions},
             "folds": [{name: [fold[name]["days"][0], fold[name]["days"][-1]] for name in SEGMENTS} for fold in folds],
-            "sessions": sessions.strftime("%Y-%m-%d").tolist(),
+            "sessions": session_days,
             "point_in_time_certified": False,
         }
+        if templates:
+            _template_inputs(frozen, evidence, folds, cutoff)
+            plan["template_search"] = {
+                "rules": SEARCH_RULES,
+                "enumeration": enumeration,
+                "decision_limits": [_decision_limits(fold, session_days) for fold in folds],
+            }
+            for version in versions:
+                store.publish("formulas", version.id, version.as_dict())
         identifier = _identity(plan)
         store.publish_experiment_record(identifier, "plan", plan)
     return {"rolling_id": identifier}
@@ -181,11 +233,29 @@ def _read_plan(identifier, store):
         if not ROLLING_ID.fullmatch(identifier):
             raise ValueError("Invalid rolling ID")
         plan = store.read_experiment_record(identifier, "plan")
-        if _identity(plan) != identifier or plan["schema_version"] not in (1, 2) or plan["rules"] != RULES:
+        if (
+            _identity(plan) != identifier
+            or plan["schema_version"] not in (1, 2, TEMPLATE_SCHEMA)
+            or plan["rules"] != RULES
+        ):
             raise ValueError("Plan recipe or rules do not match the rolling ID")
-        if plan["schema_version"] == 2:
+        if plan["schema_version"] > 1:
+            ids = sorted(plan["formulas"])
+            if plan["schema_version"] == TEMPLATE_SCHEMA:
+                search = plan["template_search"]
+                entries = search["enumeration"]
+                requests = [{key: row[key] for key in ("template", "window")} for row in entries]
+                enumeration, versions = enumerate_templates(requests)
+                if (
+                    entries != enumeration
+                    or search["rules"] != SEARCH_RULES
+                    or plan["formulas"] != {key: version.as_dict() for key, version in versions.items()}
+                    or not versions
+                ):
+                    raise ValueError("Template enumeration differs from the allowlisted catalog")
+                ids = list(versions)
             budget = plan["trial_budget"]
-            if budget != trial_budget(budget["available"], sorted(plan["formulas"]), len(plan["folds"])):
+            if budget != trial_budget(budget["available"], ids, len(plan["folds"])):
                 raise ValueError("Reserved slots do not match the plan")
     return plan
 
@@ -209,10 +279,10 @@ def read_rolling_trials(identifier: str, *, store: ResultStore) -> dict:
                 journal = TrialJournal(store, identifier, plan["trial_budget"])
                 if store.exists("experiments", identifier):
                     result = store.get("experiments", identifier)
-                    _, trials = _sealed_records(identifier, store, journal, result)
+                    _, trials = _sealed_records(identifier, store, journal, result, plan)
                 else:
-                    trials = journal.summary()
-                return {"rolling_id": identifier, "schema_version": 2, **trials}
+                    trials = _trial_summary(journal, plan)
+                return {"rolling_id": identifier, "schema_version": plan["schema_version"], **trials}
         except Timeout as error:
             raise ManualFormulaError(
                 "selection", "rolling_plan_busy", "This rolling plan is already running."
@@ -227,10 +297,18 @@ def _load_plan(identifier, store, data_root, output):
         current = source_provenance()
         if current["dependency_lock_sha256"] is None or current != plan["runtime"]:
             raise ValueError("Runtime provenance changed")
-    versions = {key: _registered_formula(store, key) for key in sorted(plan["formulas"])}
+    template_search = plan["template_search"] if plan["schema_version"] == TEMPLATE_SCHEMA else None
+    ids = (
+        [row["formula_id"] for row in template_search["enumeration"] if row["status"] == "accepted"]
+        if template_search
+        else sorted(plan["formulas"])
+    )
+    versions = {key: _registered_formula(store, key) for key in ids}
     with formula_stage("formula", "formula_version_unavailable", "A frozen formula is invalid or changed."):
-        if len(versions) != 2 or any(
-            version != FormulaVersion.from_record(plan["formulas"][key]) for key, version in versions.items()
+        if (not template_search and len(versions) != 2) or any(
+            version.as_dict() != plan["formulas"][key]
+            or (not template_search and not isinstance(version, FormulaVersion))
+            for key, version in versions.items()
         ):
             raise ValueError("Formula versions changed")
     with formula_stage("snapshot", "snapshot_unavailable", "The frozen market leaf is missing, invalid or changed."):
@@ -247,6 +325,10 @@ def _load_plan(identifier, store, data_root, output):
         evidence, rows = _evidence(data_root, plan["evidence"]["path"], frozen, sessions, plan["evidence"]["sha256"])
         if evidence != plan["evidence"]:
             raise ValueError("Evidence binding changed")
+        if template_search:
+            _template_inputs(frozen, evidence, folds, plan["report_cutoff"])
+            if template_search["decision_limits"] != [_decision_limits(fold, plan["sessions"]) for fold in folds]:
+                raise ValueError("Template decision cutoffs changed")
     return plan, config, frozen, sessions, folds, versions, rows
 
 
@@ -287,18 +369,16 @@ def _select(folds, market, sessions, instruments, versions, evidence, journal=No
                 scores[key] = {}
                 candidate_failed = True
         phases = {}
-        for name, next_name in zip(SEGMENTS[:-1], SEGMENTS[1:], strict=True):
-            next_start = fold[next_name]["start_index"]
-            previous = session_days[next_start - 1]
-            cutoff = aware(f"{previous}T18:00:00+08:00")
+        for name, limits in _decision_limits(fold, session_days).items():
+            cutoff = aware(limits["cutoff"])
             rows = with_scores(
                 gated_labels(
                     labels,
                     fold[name]["days"],
                     evidence,
                     cutoff,
-                    next_start=session_days[next_start],
-                    previous_day=previous,
+                    next_start=limits["next_start"],
+                    previous_day=limits["previous_day"],
                 ),
                 scores,
             )
@@ -381,16 +461,23 @@ def _check_result(document, identifier, selection_sha):
         raise ValueError("Rolling result and selection do not agree")
 
 
-def _sealed_records(identifier, store, journal, document):
+def _trial_summary(journal, plan):
+    summary = journal.summary()
+    if plan["schema_version"] == TEMPLATE_SCHEMA:
+        summary["enumeration"] = plan["template_search"]["enumeration"]
+    return summary
+
+
+def _sealed_records(identifier, store, journal, document, plan):
     selected = store.read_experiment_record(identifier, "selection")
     _check_result(document, identifier, canonical_json_sha256(selected))
     trials = None
     if journal is not None:
         trials = store.read_experiment_record(identifier, "trials")
-        folds = [journal.read(f"selection-{index}") for index in range(1, 3)]
+        folds = [journal.read(f"selection-{index}") for index in range(1, len(plan["folds"]) + 1)]
         if (
             [_fold_seal(fold) for fold in selected["folds"]] != folds
-            or trials != journal.summary()
+            or trials != _trial_summary(journal, plan)
             or any(row["checkpoint_sha256"] is None for row in trials["candidates"])
             or document["trials_sha256"] != canonical_json_sha256(trials)
         ):
@@ -414,7 +501,7 @@ def _run_locked(identifier, store, data_root, output):
     target = ResultStore(output) if output is not None else store
     plan, config, frozen, sessions, folds, versions, evidence = _load_plan(identifier, store, data_root, target.root)
     instruments = set(frozen.inputs[0]["instrument"])
-    budget = plan.get("trial_budget") if plan["schema_version"] == 2 else None
+    budget = plan.get("trial_budget") if plan["schema_version"] > 1 else None
     original = TrialJournal(store, identifier, budget) if budget is not None else None
     expected = original_selection = original_trials = None
     if output is not None or store.exists("experiments", identifier):
@@ -422,7 +509,7 @@ def _run_locked(identifier, store, data_root, output):
             "replay", "invalid_rolling_result", "The original rolling result or its records are invalid."
         ):
             expected = store.get("experiments", identifier)
-            original_selection, original_trials = _sealed_records(identifier, store, original, expected)
+            original_selection, original_trials = _sealed_records(identifier, store, original, expected, plan)
         if output is None:
             return expected
 
@@ -430,8 +517,11 @@ def _run_locked(identifier, store, data_root, output):
         journal = TrialJournal(destination, identifier, budget) if budget is not None else None
         with formula_stage("selection", "selection_failed", "Unable to seal the mature validation candidates."):
             destination.publish_experiment_record(identifier, "plan", plan)
+            if plan["schema_version"] == TEMPLATE_SCHEMA and output is not None:
+                for version in versions.values():
+                    destination.publish("formulas", version.id, version.as_dict())
             if journal is not None:
-                summary = journal.summary()
+                summary = _trial_summary(journal, plan)
                 sealed = journal.read("trials")
                 if sealed is not None and sealed != summary:
                     raise ValueError("Stored trial summary differs from candidate checkpoints")
@@ -452,7 +542,7 @@ def _run_locked(identifier, store, data_root, output):
             destination.publish_experiment_record(identifier, "selection", selected)
             trials_sha = None
             if journal is not None:
-                trials = journal.summary()
+                trials = _trial_summary(journal, plan)
                 if original_trials is not None and original_trials != trials:
                     raise ValueError("Replay trial summary differs from the original")
                 journal.publish("trials", trials)

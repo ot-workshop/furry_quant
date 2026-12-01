@@ -127,6 +127,26 @@ uv run --locked python -m finance_quant.manual_formula --runs-dir ./runs rolling
 
 结果在 `runs/experiments/ROLLING_ID/`，包含 `plan.json`、候选检查点、`trials.json`、`selection.json` 和 `result.json`，测试工件引用指向评分、回测及使用报告截止时点的评估。保留原行情叶、证据文件、公式仓库、计划和运行环境。重放沿用已封存的失败和中断记录，在临时目录复算其余候选及赢家测试，核对候选、选优和结果摘要后发布完整工件。已有旧版结果可按原入口读取，重放仍使用其冻结的代码和依赖。
 
+### 固定预算模板搜索
+
+下面的命令生成四只合成股票、40 个交易日、两折验证及可得时刻证据。它固定计划、运行搜索，再到新目录复算并核对结果。请使用一个尚未创建的目录。
+
+```sh
+uv run --locked python scripts/replay_template_search.py ./template-search-example
+```
+
+在自己的合成行情上，使用 `template-plan` 代替 `rolling-plan`。沿用滚动验证的其余字段，把 `formula_ids` 换成有序的 `templates` 数组，例如 `[{"template":"momentum","window":2},{"template":"low_volatility","window":3}]`，并显式提供 `trial_budget`。可用模板为 `momentum`（收盘价相对滞后收盘价的收益）、`mean_reversion`（滚动收盘均价相对当前收盘价的偏离）和 `low_volatility`（日收益滚动样本波动率的负值），每个模板支持 2 和 3 两个窗口。行情清单和可得时刻证据均须声明为合成数据。计划假设合成收盘和停牌状态在每个交易日 18:00（北京时间）已经可知。标签继续使用独立的开盘和复权证据。
+
+```sh
+uv run --locked python -m finance_quant.manual_formula --runs-dir ./runs template-plan --data-root ./storage/data --plan ./storage/data/plan.json
+```
+
+首个出现的公式版本按请求顺序登记，每折各占一个名额。重复项及目录外的模板或窗口保留逐项拒绝理由。预算不足时退出，回执包含所需名额和枚举记录。预算充足时，同一计划 ID 可接续未开始的名额，无须重新枚举。使用 `rolling-trials` 查看各折名额、入选与未入选、失败、中断及未执行的原因。
+
+每天按池内有效表达式值计算百分位。训练和验证行须具有成熟标签及所有候选的分数才进入共同样本，缺失的股日保留排除原因。选优沿用滚动验证的每日 Rank IC 均值、最少样本和同分规则。各折的选优记录全部封存后，`rolling-run` 才调用 A 股撮合测试每折赢家。`rolling-replay` 用相同计划重算，核对候选检查点、选择及赢家结果。
+
+示例中的 `data/` 包含冻结行情叶、原始计划请求和证据。候选检查点及其摘要位于 `runs/experiments/ROLLING_ID/`。示例外层的 `timings.json` 按候选、赢家和共享工作记录各阶段的独占墙钟时间，以纳秒为单位。计时使用新的运行目录，涵盖数据准备、含滚动窗口的表达式计算、截面评分、选优、原生撮合和文件写入。结果摘要只绑定可复算的数值和记录。
+
 ## 时间边界
 
 - 因子只读取信号日及此前数据。

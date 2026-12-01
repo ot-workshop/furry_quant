@@ -9,8 +9,8 @@ import pandas as pd
 
 from finance_quant.data.point_in_time import EXCHANGE_TZ, daily_label_maturity
 from finance_quant.research.evaluation import _diagnostics, _sessions, forward_open_labels
-from finance_quant.research.factor_sections import section_eligibility
-from finance_quant.research.manual_formula import MANUAL_FORMULA, FormulaVersion
+from finance_quant.research.factor_sections import rank_section, section_eligibility
+from finance_quant.research.manual_formula import MANUAL_FORMULA, ExpressionVersion, ManualVersion
 from finance_quant.research.market_factors import calculate_factor_values
 from finance_quant.research.neutralization import NeutralizationConfig
 from finance_quant.research.registry import EvaluationConfig, FactorConfig, FactorSpec
@@ -163,34 +163,49 @@ def gated_labels(labels, days, evidence, cutoff, *, next_start=None, previous_da
     return rows
 
 
-def formula_config(version: FormulaVersion) -> FactorConfig:
+def formula_config(version: ManualVersion) -> FactorConfig:
     return FactorConfig((FactorSpec(MANUAL_FORMULA, 1, formula_version=version),))
 
 
-def causal_scores(market, sessions, instruments, through, version) -> dict:
+def _causal_quotes(market, sessions, instruments, through):
     days = pd.DatetimeIndex(sessions)
     days = days[days <= pd.Timestamp(through)]
     keys = pd.MultiIndex.from_product([sorted(instruments), days], names=["instrument", "date"])
     # Empty source sessions remain NaN on the fixed calendar and never shorten a lookback.
     quotes = market.loc[market["date"].le(pd.Timestamp(through))]
-    quotes = quotes.set_index(["instrument", "date"]).reindex(keys).reset_index()
+    return quotes.set_index(["instrument", "date"]).reindex(keys).reset_index(), days
+
+
+def causal_scores(market, sessions, instruments, through, version) -> dict:
+    quotes, days = _causal_quotes(market, sessions, instruments, through)
     config = formula_config(version)
     frame, calendar, _ = calculate_factor_values(quotes, config, exchange_calendar=days)
+    # Existing price-return plans record raw values. Template expressions use the daily scorer.
+    return _score_sections(frame, calendar, config, len(instruments), percentile=isinstance(version, ExpressionVersion))
+
+
+def _score_sections(frame, calendar, config, universe, *, percentile):
     specs = {MANUAL_FORMULA: config.specs[0]}
     scores = {}
     for day, section in frame.groupby("date", sort=True):
-        eligible, *_ = section_eligibility(
+        eligible, assigned, *_ = section_eligibility(
             section,
             day,
             specs,
-            len(instruments),
+            universe,
             dynamic=False,
             industry_history=None,
             actual_calendar=calendar,
             neutralization=PRICE_ONLY,
         )
-        for row in section.loc[eligible].itertuples(index=False):
-            scores[day.strftime("%Y-%m-%d"), row.instrument] = float(row.factor_manual_formula)
+        section = section.loc[eligible]
+        if percentile:
+            if len(section) >= 2:
+                ranking = rank_section(section, day, specs, assigned=assigned, neutralization=PRICE_ONLY)
+                scores.update({(row["date"], row["instrument"]): row["composite"] for row in ranking.rows})
+        else:
+            for row in section.itertuples(index=False):
+                scores[day.strftime("%Y-%m-%d"), row.instrument] = float(row.factor_manual_formula)
     return scores
 
 

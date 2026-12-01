@@ -16,7 +16,7 @@ from finance_quant.research.performance import enrich_backtest
 from finance_quant.storage_tables import hydrate_tables
 
 ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
-EXPERIMENT_RECORD = re.compile(r"plan|selection(?:-[12])?|trials|trial-run|trial-[12]-[12](?:-started)?")
+EXPERIMENT_RECORD = re.compile(r"plan|selection(?:-[12])?|trials|trial-run|trial-[12]-[1-9][0-9]?(?:-started)?")
 
 
 @lru_cache(maxsize=256)
