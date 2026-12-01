@@ -298,7 +298,7 @@ docker compose exec api python -m finance_quant.server check
 
 首次研究至少需要已发布、覆盖研究区间和因子预热的行情版本，以及在线的 worker。财务因子、行业筛选/中性化和基准对照还分别依赖对应数据；“已下载”不等于每个信号日都可用，应先核验覆盖。固定池、历史沪深300与全市场条件池的入口及限制见[动态股票池教程](docs/dynamic-universe.md)。
 
-盈利收益率等允许缺失赋分的因子可能在没有财务版本时仍能提交，但缺失评分不是财务原始观测，也不会进入单因子 IC、分组收益或相关性。评估中的空值表示统计不可用，不能改成 0，也不能据此认定策略回测总收益消失。财务依赖与版本状态见[财务绑定说明](docs/financial-data.md#研究绑定)，结果与比较的排查顺序见[因子分析](docs/factor-analysis.md#先分清比较的指标)。
+没有财务版本时，不能新启用依赖财务数据的因子；旧草稿会保留原因子选项和权重，但仍选择财务因子就不能提交。绑定有效财务版本后，个股在特定日期的因子缺值按该因子的缺失规则处理；填补评分不是原始观测，也不会进入单因子 IC、分组收益或相关性。评估中的空值表示统计不可用，不能改成 0，也不能据此认定策略回测总收益消失。财务依赖与版本状态见[财务绑定说明](docs/financial-data.md#研究绑定)，结果与比较的排查顺序见[因子分析](docs/factor-analysis.md#先分清比较的指标)。
 
 在因子评估的“时序分析”中，可以选择因子、持有期、滚动窗口、最少有效日期和信号日范围；“因子相关性”提供固定 −1～1 色阶的热图及因子对历史曲线。收益标签结束前无法知道对应 IC，统计仅用于历史诊断。详细口径与操作见[因子分析与方案比较](docs/factor-analysis.md)。
 
@@ -388,6 +388,11 @@ CI 的 `full-tests.yml` 配置 PR、`master` push 与手动触发；`docker.yml`
 - [行业中性化](docs/industry-neutralization.md)
 - [全收益基准](docs/total-return-benchmark.md)
 - [回测差异对照](docs/backtest-comparison.md)
+- [Tushare 与 BaoStock 数据核验](docs/joint-data-validation.md)
+- [未来函数审计](docs/lookahead-audit.md)
+- [本地三档资金容量试验](docs/capacity-experiment.md)
+- [本地月度因子权重试验](docs/monthly-weights.md)
+- [Tushare 适配器契约](docs/tushare-adapter-contract.md)
 
 ## 安全边界
 
