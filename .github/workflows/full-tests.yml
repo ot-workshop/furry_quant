@@ -75,7 +75,7 @@ jobs:
           shutil.copyfile("/tmp/backup-integration.xml", evidence / "backup-integration.xml")
           fixtures = Path("/tmp/fq-backup-tests")
           for name in ("backup-before", "backup-after", "snapshot"):
-              matches = list(fixtures.glob(f"test_*/{name}"))
+              matches = list(fixtures.glob(f"test_*[0-9]/{name}"))
               assert len(matches) == 1, (name, matches)
               label = "backup-interrupted" if name == "snapshot" else name
               shutil.copytree(matches[0], evidence / label)
