@@ -410,7 +410,7 @@ verify_fault_target() {
   test "$actual_system_id" = "$(cat "$release_state/postgres-system-id.before")" || return 1
   actual_database_oid="$(saved_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT oid FROM pg_database WHERE datname=current_database()"')" || return $?
   test "$actual_database_oid" = "$(cat "$release_state/database-oid.before")" || return 1
-  maintenance_locks="$(saved_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT count(*) FROM pg_locks WHERE locktype = '\''advisory'\'' AND classid = 0 AND objid = 663420121 AND objsubid = 1 AND granted"')" || return $?
+  maintenance_locks="$(saved_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT count(*) FROM pg_locks WHERE locktype = '\''advisory'\'' AND database = (SELECT oid FROM pg_database WHERE datname=current_database()) AND classid = 0 AND objid = 663420121 AND objsubid = 1 AND granted"')" || return $?
   test "$maintenance_locks" = 0 || return 1
   schema_now="$(saved_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT version_num FROM alembic_version"')" || return $?
   test -n "$schema_now"
@@ -421,7 +421,7 @@ verify_stopped_apps() {
     app_ids="$(dkr ps -q --filter "label=com.docker.compose.project=$prod_project" --filter "label=com.docker.compose.service=$service")" || return $?
     test -z "$app_ids" || return 1
   done
-  active_locks="$(saved_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT count(*) FROM pg_locks WHERE locktype = '\''advisory'\'' AND classid = 0 AND objid IN (663420119, 663420121) AND objsubid = 1 AND granted"')" || return $?
+  active_locks="$(saved_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT count(*) FROM pg_locks WHERE locktype = '\''advisory'\'' AND database = (SELECT oid FROM pg_database WHERE datname=current_database()) AND classid = 0 AND objid IN (663420119, 663420121) AND objsubid = 1 AND granted"')" || return $?
   test "$active_locks" = 0 || return 1
 }
 saved_compose config --quiet
