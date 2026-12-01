@@ -147,6 +147,21 @@ uv run --locked python -m finance_quant.manual_formula --runs-dir ./runs templat
 
 示例中的 `data/` 包含冻结行情叶、原始计划请求和证据。候选检查点及其摘要位于 `runs/experiments/ROLLING_ID/`。示例外层的 `timings.json` 按候选、赢家和共享工作记录各阶段的独占墙钟时间，以纳秒为单位。计时使用新的运行目录，涵盖数据准备、含滚动窗口的表达式计算、截面评分、选优、原生撮合和文件写入。结果摘要只绑定可复算的数值和记录。
 
+### 单进程与多进程基准
+
+在自有测试机上使用上述合成样例。第一条命令会生成一份新的串行参考，第二条复用这份冻结输入运行三轮 1、2、4 进程对照，并另行验证异常后接续。两个输出目录都需为新目录。可通过 `--workers 1 2` 只测机器支持的档位。
+
+```sh
+uv run --locked python scripts/replay_template_search.py ./template-search-example
+uv run --locked python scripts/benchmark_template_processes.py ./template-search-example/data ./template-processes --reference ./template-search-example/runs --repeats 3 --check-recovery
+```
+
+每轮轮换档位顺序，各次测量从新 Python 进程和新工作目录开始。进程按完整候选计算各日截面，或按完整回测执行各日撮合。协调进程按冻结的名额记录结果，并等全部选择封存后才分派赢家回测。每轮核对候选检查点、共同样本与选优摘要，以及赢家评分、成交、持仓、净值和评估摘要。
+
+`summary.json` 给出每档中位耗时、候选吞吐和采样峰值。各次 `measurement.json` 保留窗口内墙钟时间、包含 Python 启动的端到端时间，以及数据准备、滚动因子、截面评分、撮合和落盘的分段记录。各进程的分段耗时可以重叠，合计用于解释工作量。内存峰值按进程树的工作集求和，临时磁盘按各回测工作目录和临时目录中的文件大小采样。异常复验保留原名额和已经写入的检查点，接续未执行的名额。
+
+若测量过程中断，可对该轮的 `runs` 目录用原计划 ID 执行 `rolling-trials` 查看记录，再用 `rolling-run` 接续。采集新一轮性能数据时使用新目录。
+
 ## 时间边界
 
 - 因子只读取信号日及此前数据。
