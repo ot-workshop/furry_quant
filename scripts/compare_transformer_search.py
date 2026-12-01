@@ -369,7 +369,6 @@ def _recipe(plan):
 
 
 def _test(workspace, sealed, plan, config, frozen, sessions, folds, instruments, evidence, timings, stage):
-    store = ResultStore(workspace / "holdout")
     versions = (describe(tokens)[1] for tokens in LEGAL)
     keys = {version.id: version for version in versions}
     results = {}
@@ -377,6 +376,8 @@ def _test(workspace, sealed, plan, config, frozen, sessions, folds, instruments,
     if read_json(workspace / "sealed.json") != sealed:
         raise ValueError("Holdout selection seal changed")
     for arm in ARMS:
+        # Independently match both arms even when they select the same formula.
+        store = ResultStore(workspace / "holdout" / arm)
         execution = replace(config, runs_dir=store.root)
         identifier = "rolling-" + canonical_json_sha256({"seal": sealed, "arm": arm})
         results[arm] = []
