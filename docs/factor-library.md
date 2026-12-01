@@ -162,6 +162,26 @@ uv run --locked python scripts/benchmark_template_processes.py ./template-search
 
 若测量过程中断，可对该轮的 `runs` 目录用原计划 ID 执行 `rolling-trials` 查看记录，再用 `rolling-run` 接续。采集新一轮性能数据时使用新目录。
 
+### 离线 Transformer 对照
+
+这个本地实验复用固定的四股、40 日合成样例与串行撮合。两组共享 12 个白名单版本，每折各有六次提议和 30 秒搜索时段。固定模板组使用预定顺序，覆盖三个模板、两个窗口和两个方向。Transformer 组逐步以合法 token 掩码生成模板、窗口和方向。独立 CPU 模型进程按训练段已成熟标签的 Rank IC 更新，重复或拒绝占用一次提议。
+
+验证阶段在各组完成计算的候选之间按共同样本选优。两组两折的候选账本、选优和模型权重封存后，才用相同的持仓、撮合和费用设置评估留出。固定模板组和模型组分别记录实际完成量、重复、拒绝、失败与预算截止。原六个模板的已归档结果可单独核对。
+
+本实验沿用滚动验证的逐折时间边界。后一折的窗口可以预热于该折截止前已发布的历史行情，包括前一折信号区间内的历史条目。模型奖励使用本折训练段已经成熟的标签，留出诊断和撮合结果都在最终封存后生成。
+
+在试验固定提交上，用同一版 Python 3.12.11 和 LF 文件检出。先准备独立 PyTorch CPU 环境，下载完成后即可离线运行。将 `EVIDENCE` 换为解包后的证据目录，`MODEL_PYTHON` 指向独立环境的 Python。在 Windows 下该解释器默认位于 `scripts/transformer_cpu/.venv/Scripts/python.exe`，Linux 下位于 `scripts/transformer_cpu/.venv/bin/python`。
+
+```sh
+uv sync --project scripts/transformer_cpu --locked
+uv run --locked --offline python scripts/compare_transformer_search.py EVIDENCE/data EVIDENCE/reference ./transformer-search --model-python MODEL_PYTHON
+uv run --locked --offline python scripts/compare_transformer_search.py EVIDENCE/data EVIDENCE/reference ./transformer-replay --model-python MODEL_PYTHON --replay-reference ./transformer-search/report.json
+```
+
+输出包括冻结输入和规则的 `recipe.json`、逐次提议记录、共同样本行、封存权重和 `sealed.json`、测试结果 `report.json`，以及独立的分段墙钟和峰值内存记录 `timings.json`。使用新目录重跑时，复算断言核对账本、选优、模型权重和扣费后留出结果。不同机器的时间和资源采样独立测量。
+
+合法 token 约束和按分数加权的策略梯度参考了 [AlphaGPT](https://github.com/imbue-bit/AlphaGPT/tree/d851f2221dcaf4d53a707344f68ae6801e3e5af5)。
+
 ## 时间边界
 
 - 因子只读取信号日及此前数据。
