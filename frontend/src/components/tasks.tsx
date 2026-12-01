@@ -85,6 +85,11 @@ export function TaskProgress({ task }: { task: ResearchTask }) {
 }
 
 function ResultLinks({ task }: { task: ResearchTask }) {
+  if (task.kind === "backtest_purge" && "run_id" in task.request) {
+    return (
+      <AppLink to={paths.backtest(task.request.run_id)}>查看删除记录</AppLink>
+    );
+  }
   const result = task.result;
   if (task.status !== "succeeded" || !result) return null;
   if (result.formula_preview)
@@ -126,6 +131,13 @@ function ResultLinks({ task }: { task: ResearchTask }) {
 }
 
 function RequestSummary({ task }: { task: ResearchTask }) {
+  if (task.kind === "backtest_purge" && "run_id" in task.request) {
+    return (
+      <AppLink to={paths.backtest(task.request.run_id)}>
+        查看回测删除状态
+      </AppLink>
+    );
+  }
   if ("formula_action" in task.request) {
     const { formula_entry, parameters } = task.request;
     return (
@@ -289,7 +301,8 @@ export function TaskDetail({ task }: { task: ResearchTask }) {
           {task.name}
         </Typography.Text>
       </div>
-      {!isExperimentTask(task) &&
+      {task.kind !== "backtest_purge" &&
+      !isExperimentTask(task) &&
       !isForwardTask(task) &&
       !("formula_action" in task.request) &&
       task.status !== "queued" &&
@@ -533,6 +546,7 @@ export function TaskTable({
                       </Popconfirm>
                     ) : null}
                     {!compact &&
+                    task.kind !== "backtest_purge" &&
                     !isExperimentTask(task) &&
                     !isForwardTask(task) &&
                     !("formula_action" in task.request) ? (

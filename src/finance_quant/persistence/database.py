@@ -8,7 +8,7 @@ from functools import lru_cache
 from sqlalchemy import URL, create_engine, text
 from sqlalchemy.engine import Engine
 
-SCHEMA_REVISION = "0004_backtest_lifecycle"
+SCHEMA_REVISION = "0005_backtest_purge"
 
 
 def database_url(environment=None):

@@ -14,10 +14,10 @@ from finance_quant.application.market_download import shared_root, status
 from finance_quant.application.research_requests import research_options
 from finance_quant.data.financials import financial_root
 from finance_quant.data.industries import industry_root
-from finance_quant.task_contracts import TaskConflict
+from finance_quant.task_contracts import BACKTEST_PURGE_KIND, TaskConflict
 from finance_quant.web.write_requests import research_json, research_write_gate
 
-RESULT_TASK_KINDS = {"research", "experiment"}
+RESULT_TASK_KINDS = {"research", "experiment", BACKTEST_PURGE_KIND}
 
 
 def research_router(service, *, result_store=None):

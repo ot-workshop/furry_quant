@@ -4,7 +4,7 @@ import { request } from "./http";
 export type ValidationMode = "off" | "verify" | "fallback";
 export type SourceMode = "snapshot" | "index_warehouse" | "market_warehouse";
 export type MissingPolicy = "zero" | "neutral" | "exclude";
-export type TaskKind = "research" | "experiment";
+export type TaskKind = "research" | "experiment" | "backtest_purge";
 export type TaskStatus =
   | "queued"
   | "running"
@@ -289,7 +289,8 @@ export interface ResearchTask {
     | ResearchRequest
     | ExperimentRequest
     | ForwardTaskRequest
-    | FormulaTaskRequest;
+    | FormulaTaskRequest
+    | { name: string; run_id: string };
   forward_stage?: "score" | "verify";
   forward_attempt_id?: string | null;
   result: ResearchResult | null;

@@ -10,9 +10,15 @@ from datetime import datetime, timezone
 
 from sqlalchemy import func, select, text, update
 
-from finance_quant.task_contracts import FORWARD_ATTEMPT_KINDS, TaskConflict, submission_fingerprint
+from finance_quant.task_contracts import (
+    BACKTEST_PURGE_KIND,
+    FORWARD_ATTEMPT_KINDS,
+    TaskConflict,
+    submission_fingerprint,
+)
 
 from .backtest_lifecycle import require_active_backtests
+from .backtest_purge import record_purge_failure
 from .database import check_schema, make_engine
 from .schema import forward_attempt
 from .schema import research_task as task
@@ -157,6 +163,9 @@ class PgTaskStore:
             raise ValueError("Unsupported download task kind")
         return self._create(kind, request, execution, key, total, connection=connection)
 
+    def create_backtest_purge(self, request, execution, key, *, connection):
+        return self._create(BACKTEST_PURGE_KIND, request, execution, key, 1, connection=connection)
+
     def _create(self, kind, request, execution, key, total, *, connection=None):
         fingerprint = submission_fingerprint(kind, request, key)
         json.dumps(execution, allow_nan=False)
@@ -255,6 +264,8 @@ class PgTaskStore:
             kind = FORWARD_ATTEMPT_KINDS.get(current["execution"].get("mode"))
             if kind is not None:
                 self._close_forward_attempt(connection, identifier, kind, "cancelled", "task-cancelled")
+            if current["kind"] == BACKTEST_PURGE_KIND:
+                record_purge_failure(connection, identifier, "cancelled", "删除任务在执行前已取消。")
             changed = connection.execute(
                 update(task)
                 .where(task.c.id == identifier, task.c.status == "queued")
@@ -327,6 +338,8 @@ class PgTaskStore:
         )
         if status == "succeeded":
             values["completed"] = task.c.total
+            if result and result.get("purge_id"):
+                values["message"] = "已彻底删除"
         statement = update(task).where(task.c.id == identifier, task.c.status == "running").values(**values)
 
         def finish_in(connection):
@@ -334,8 +347,12 @@ class PgTaskStore:
                 if result and (run_id := result.get("backtest_run_id")):
                     require_active_backtests(connection, [run_id])
             else:
-                mode = connection.scalar(select(task.c.execution["mode"].astext).where(task.c.id == identifier))
-                kind = FORWARD_ATTEMPT_KINDS.get(mode)
+                queue_kind, mode = connection.execute(
+                    select(task.c.kind, task.c.execution["mode"].astext).where(task.c.id == identifier)
+                ).one_or_none() or (None, None)
+                if queue_kind == BACKTEST_PURGE_KIND:
+                    record_purge_failure(connection, identifier, status, error)
+                kind = FORWARD_ATTEMPT_KINDS.get(mode) if isinstance(mode, str) else None
                 if kind is not None:
                     attempt_status = "failed" if status == "failed" else "interrupted"
                     self._close_forward_attempt(connection, identifier, kind, attempt_status, error or f"task-{status}")
@@ -350,13 +367,17 @@ class PgTaskStore:
     def recover(self):
         """Caller must hold worker_lock; no recovery based solely on heartbeat age."""
         with self.engine.begin() as connection:
-            forward_tasks = connection.scalars(
-                select(task.c.id).where(
-                    task.c.status == "running", task.c.execution["mode"].astext.in_(FORWARD_ATTEMPT_KINDS)
+            recoverable = connection.execute(
+                select(task.c.id, task.c.kind)
+                .where(
+                    task.c.status == "running",
+                    (task.c.kind == BACKTEST_PURGE_KIND) | task.c.execution["mode"].astext.in_(FORWARD_ATTEMPT_KINDS),
                 )
+                .order_by(task.c.id)
             ).all()
-            for identifier in forward_tasks:
-                self.finish(identifier, "interrupted", error="worker-restarted", connection=connection)
+            for identifier, kind in recoverable:
+                error = "删除进程已中断，可确认后继续。" if kind == BACKTEST_PURGE_KIND else "worker-restarted"
+                self.finish(identifier, "interrupted", error=error, connection=connection)
             connection.execute(
                 update(task)
                 .where(task.c.status == "running")

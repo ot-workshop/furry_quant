@@ -4,12 +4,33 @@ from datetime import timedelta
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import func, literal_column, select
+from sqlalchemy import func, literal_column, select, text
 from sqlalchemy.dialects.postgresql import JSONB, insert
 
 from .schema import backtest_lifecycle as lifecycle
 from .schema import backtest_lifecycle_audit as audit
-from .schema import research_run
+from .schema import backtest_purge, backtest_purge_item, research_run
+
+# The two-int namespaces are independent of existing bigint locks.
+PUBLICATION_NAMESPACE = 663420123
+PURGE_STATES = ("purging", "purge_failed", "purged")
+
+
+def lock_publication(connection, run_id: str, *, wait: bool = True) -> bool:
+    function = "pg_advisory_xact_lock" if wait else "pg_try_advisory_xact_lock"
+    result = connection.scalar(
+        text(f"SELECT {function}(:namespace, hashtext(:run_id))"),
+        {"namespace": PUBLICATION_NAMESPACE, "run_id": run_id},
+    )
+    return wait or bool(result)
+
+
+def require_publishable(connection, run_id: str) -> None:
+    blocking = connection.scalar(
+        select(lifecycle.c.state).where(lifecycle.c.run_id == run_id, lifecycle.c.state.in_(PURGE_STATES))
+    )
+    if blocking is not None:
+        raise ValueError("此回测编号已进入彻底删除流程，无法再发布同编号研究工件。")
 
 
 def backtest_is_hidden():
@@ -63,7 +84,7 @@ def check_experiment_backtests(connection, document):
                 raise ValueError(f"回测 {run_id} 的存档摘要已变化，无法发布方案比较。")
 
 
-def _state(connection, run_id: str) -> dict[str, Any]:
+def lifecycle_state(connection, run_id: str) -> dict[str, Any]:
     row = connection.execute(select(lifecycle).where(lifecycle.c.run_id == run_id)).mappings().one_or_none()
     if row is not None:
         return dict(row)
@@ -73,7 +94,7 @@ def _state(connection, run_id: str) -> dict[str, Any]:
 def read_lifecycle(
     connection, run_id: str, *, audit_before: int | None = None, audit_actions_only: bool = False
 ) -> dict[str, Any] | None:
-    state = _state(connection, run_id)
+    state = lifecycle_state(connection, run_id)
     name = connection.scalar(
         select(research_run.c.name).where(research_run.c.id == run_id, research_run.c.category == "backtests")
     )
@@ -85,17 +106,20 @@ def read_lifecycle(
     if audit_actions_only:
         history = history.where(audit.c.outcome == "applied")
     audit_rows = connection.execute(history).mappings().all()
+
+    purge = purge_progress(connection, run_id)
     deadline = state["retain_until"]
     return {
         **state,
         "name": name,
+        "purge": purge,
         "retention_elapsed": deadline is not None and deadline <= connection.scalar(select(func.clock_timestamp())),
         "audit": [dict(row) for row in audit_rows[:50]],
         "next_audit_before": audit_rows[49]["id"] if len(audit_rows) > 50 else None,
     }
 
 
-def _experiment_references(connection, run_id: str) -> list[dict[str, Any]]:
+def experiment_references(connection, run_id: str) -> list[dict[str, Any]]:
     rows = research_run.c.payload.op("->", return_type=JSONB)(literal_column("'rows'"))
     matches = connection.execute(
         select(research_run.c.id, research_run.c.name, research_run.c.metadata["validation_kind"].astext)
@@ -111,11 +135,57 @@ def _experiment_references(connection, run_id: str) -> list[dict[str, Any]]:
     ]
 
 
+def purge_plan(connection, run_id: str):
+    return connection.execute(select(backtest_purge).where(backtest_purge.c.run_id == run_id)).mappings().one_or_none()
+
+
+def purge_progress(connection, run_id: str, *, plan=None):
+    if plan is None:
+        plan = purge_plan(connection, run_id)
+    if plan is None:
+        return None
+    items = (
+        connection.execute(
+            select(backtest_purge_item)
+            .where(backtest_purge_item.c.purge_id == plan["purge_id"])
+            .order_by(backtest_purge_item.c.name)
+        )
+        .mappings()
+        .all()
+    )
+    return {
+        **{
+            key: plan[key]
+            for key in ("purge_id", "task_id", "attempt", "error", "sealed_at", "purged_at", "document_sha256")
+        },
+        "total": int(plan["binding"]["positions"] is not None),
+        "items": [dict(item) for item in items],
+    }
+
+
+def record_lifecycle_action(
+    connection, run_id, action, outcome, requested_version, version, *, details=None, actor="unauthenticated"
+):
+    connection.execute(
+        audit.insert().values(
+            run_id=run_id,
+            action=action,
+            outcome=outcome,
+            requested_version=requested_version,
+            version=version,
+            request_id=uuid4().hex,
+            actor=actor,
+            occurred_at=func.clock_timestamp(),
+            details=details,
+        )
+    )
+
+
 def change_lifecycle(
     connection, run_id: str, action: str, version: int, retention_days: int
 ) -> tuple[int, dict[str, Any]]:
     found = lock_backtests(connection, [run_id])
-    current = _state(connection, run_id)
+    current = lifecycle_state(connection, run_id)
     now = connection.scalar(select(func.clock_timestamp()))
     target = "soft_deleted" if action == "hide" else "active"
     state = current["state"]
@@ -123,6 +193,12 @@ def change_lifecycle(
     body: dict[str, Any]
     if not found and state != "purged":
         outcome, status, body = "not_found", 404, {"detail": "回测结果不存在"}
+    elif state == "purged" and action == "restore":
+        outcome, status, body = (
+            "already_purged",
+            409,
+            {"code": "already_purged", "detail": "此回测已彻底删除，无法恢复。"},
+        )
     elif state == "purged" or (state == target and version in (current_version, current_version - 1)):
         outcome, status, body = "idempotent", 200, {**current, "idempotent": True}
     elif version != current_version:
@@ -134,7 +210,14 @@ def change_lifecycle(
                 "detail": "回测状态已变化，请刷新后重试。",
             },
         )
-    elif action == "hide" and (references := _experiment_references(connection, run_id)):
+
+    elif state in {"purging", "purge_failed"}:
+        outcome, status, body = (
+            "purge_in_progress",
+            409,
+            {"code": "purge_in_progress", "detail": "此回测已进入彻底删除流程，无法恢复。"},
+        )
+    elif action == "hide" and (references := experiment_references(connection, run_id)):
         outcome, status, body = (
             "referenced",
             409,
@@ -161,16 +244,14 @@ def change_lifecycle(
             )
         )
         outcome, status, body = "applied", 200, {**current, "idempotent": False}
-    connection.execute(
-        audit.insert().values(
-            run_id=run_id,
-            action=action,
-            outcome=outcome,
-            requested_version=version,
-            version=current_version if status != 404 else None,
-            request_id=uuid4().hex,
-            actor="unauthenticated",
-            occurred_at=now,
-        )
+
+    record_lifecycle_action(
+        connection,
+        run_id,
+        action,
+        outcome,
+        version,
+        current_version if status != 404 else None,
+        details={"references": body["references"]} if outcome == "referenced" else None,
     )
     return status, body

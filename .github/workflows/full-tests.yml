@@ -41,10 +41,13 @@ jobs:
       - name: Test shipped image and complete backup restore in isolated services
         run: docker compose -f docker-compose.test.yaml up --build --abort-on-container-exit --exit-code-from test
 
-      - name: Verify all four PostgreSQL backup integration cases executed without skipping
+      - name: Verify all six PostgreSQL backup integration cases executed without skipping
         run: |
-          docker compose -f docker-compose.test.yaml run --rm -T test python - <<'PY'
-          import subprocess, sys, xml.etree.ElementTree as ET
+          PROOF="$RUNNER_TEMP/fq-purge-backup-proof"
+          install -d -m 0777 "$PROOF"
+          docker compose -f docker-compose.test.yaml run --rm -T -v "$PROOF:/purge-proof" test python - <<'PY'
+          import shutil, subprocess, sys, xml.etree.ElementTree as ET
+          from pathlib import Path
           res = subprocess.run([
               "python", "-m", "pytest", "-v", "-ra",
               "tests/integration/test_backup_updates.py",
@@ -65,10 +68,26 @@ jobs:
               tname = case.attrib.get("name")
               print(f"  [{status}] {cname}::{tname}")
           print(f"PostgreSQL backup integration summary: tests={tests}, skipped={skipped}, failures={failures}, errors={errors}")
-          assert tests == 4, f"Expected 4 backup integration cases, got {tests}"
+          assert tests == 6, f"Expected 6 backup integration cases, got {tests}"
           assert skipped == 0, f"Required backup integration tests were skipped ({skipped})"
           assert failures == 0 and errors == 0
+          evidence = Path("/purge-proof")
+          shutil.copyfile("/tmp/backup-integration.xml", evidence / "backup-integration.xml")
+          fixtures = Path("/tmp/fq-backup-tests")
+          for name in ("backup-before", "backup-after", "snapshot"):
+              matches = list(fixtures.glob(f"test_*[0-9]/{name}"))
+              assert len(matches) == 1, (name, matches)
+              label = "backup-interrupted" if name == "snapshot" else name
+              shutil.copytree(matches[0], evidence / label)
           PY
+
+      - name: Preserve synthetic purge backups and restore test report
+        uses: actions/upload-artifact@v4
+        with:
+          name: backtest-purge-backup-proof
+          path: ${{ runner.temp }}/fq-purge-backup-proof
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Remove test services
         if: always()
@@ -150,7 +169,7 @@ jobs:
           -o cache_dir=/tmp/finance-quant-pytest-cache
 
       # Backup integration cases need the database's PostgreSQL client major version.
-      # Run all four in the backup-restore Compose job.
+      # Run these in the backup-restore Compose job.
       - name: Run PostgreSQL integration tests (fail if any skipped)
         env:
           POSTGRES_HOST: 127.0.0.1
@@ -180,6 +199,15 @@ jobs:
           assert skipped == 0, f"Required PostgreSQL integration tests were skipped ({skipped})"
           assert failures == 0 and errors == 0
           PY
+
+      - name: Preserve PostgreSQL integration test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postgres-integration-report
+          path: /tmp/pg-integration.xml
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Set up Node.js
         uses: actions/setup-node@v6

@@ -13,15 +13,17 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, text, update
+from sqlalchemy import create_engine, select, text, update
 
 from finance_quant.checksums import file_sha256, stream_sha256
 from finance_quant.data.benchmarks import benchmark_root
 from finance_quant.data.industries import industry_root
 from finance_quant.paths import data_root, quota_database, runs_root, storage_root
+from finance_quant.persistence.backtest_purge import record_purge_failure
 from finance_quant.persistence.database import database_url
 from finance_quant.persistence.maintenance import offline_lock, write_gate
 from finance_quant.persistence.schema import research_task
+from finance_quant.task_contracts import BACKTEST_PURGE_KIND
 
 FORMAT = "finance-quant-backup-v2"
 
@@ -296,6 +298,15 @@ def restore(directory, *, root, engine):
 
             with engine.begin() as connection:
                 # Restoring must not unexpectedly execute a preserved queue on worker startup.
+                # Older snapshots predate both the purge kind and its tables.
+                pending = connection.scalars(
+                    select(research_task.c.id).where(
+                        research_task.c.kind == BACKTEST_PURGE_KIND,
+                        research_task.c.status.in_(("queued", "running")),
+                    )
+                ).all()
+                for identifier in pending:
+                    record_purge_failure(connection, identifier, "interrupted", "备份恢复后已暂停删除，确认后可继续。")
                 connection.execute(
                     update(research_task)
                     .where(research_task.c.status.in_(["running", "queued"]))

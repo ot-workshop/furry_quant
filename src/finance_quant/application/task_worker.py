@@ -39,10 +39,13 @@ from finance_quant.data.managed import DatasetDownloadError
 from finance_quant.data.network_budget import DownloadPaused
 from finance_quant.data.postgres_market import PostgresMarketStore
 from finance_quant.data.shared_market import configure_store
+from finance_quant.persistence.backtest_purge import execute_purge
+from finance_quant.persistence.maintenance import MaintenanceBusy, write_gate
 from finance_quant.persistence.market import MarketRepository
+from finance_quant.persistence.purge_files import PurgeRejected
 from finance_quant.persistence.results import PgResultStore
 from finance_quant.persistence.tasks import PgTaskStore
-from finance_quant.task_contracts import FORWARD_SCORE_MODE, FORWARD_VERIFY_MODE, TaskConflict
+from finance_quant.task_contracts import BACKTEST_PURGE_KIND, FORWARD_SCORE_MODE, FORWARD_VERIFY_MODE, TaskConflict
 
 LOGGER = logging.getLogger(__name__)
 
@@ -128,6 +131,20 @@ def run_task(
             return run_forward_score(store, task, data_root)
         if kind == "research" and task["execution"].get("mode") == FORWARD_VERIFY_MODE:
             return run_forward_verification(store, task, data_root)
+        if kind == BACKTEST_PURGE_KIND:
+            try:
+                with write_gate(store.engine) as connection:
+                    execute_purge(connection, store, task, result_store_factory())
+            except Exception as error:
+                reason = (
+                    str(error)
+                    if isinstance(error, (PurgeRejected, MaintenanceBusy))
+                    else "彻底删除未能完成，已保留处理进度，可确认后重试。"
+                )
+                sqlstate = getattr(getattr(error, "orig", None), "sqlstate", None)
+                LOGGER.error("Purge task %s failed (%s, SQLSTATE=%s)", identifier, type(error).__name__, sqlstate)
+                _finish_or_log(store, identifier, "failed", error=reason)
+            return
         if kind == "maintenance":
             try:
                 return execute(store, task, root=storage_root)
