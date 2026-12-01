@@ -3,30 +3,100 @@
 from __future__ import annotations
 
 from datetime import date as Date
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.concurrency import run_in_threadpool
 
+from finance_quant.persistence.backtest_lifecycle import change_lifecycle, read_lifecycle
+from finance_quant.persistence.results import PgResultStore
 from finance_quant.research.performance import enrich_backtest
+from finance_quant.storage import ID_PATTERN
 from finance_quant.storage_tables import read_rows
 from finance_quant.web.artifacts import ArtifactReader, page
+from finance_quant.web.write_requests import research_json, research_write_gate
 
 
-def backtest_router(store) -> APIRouter:
+def backtest_router(store, *, retention_days: int = 7) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
     artifacts = ArtifactReader(store)
+    engine = store.engine if isinstance(store, PgResultStore) else None
 
     @router.get("/backtests")
-    def backtests():
-        records, unavailable = store.list_metadata("backtests")
+    def backtests(state: Literal["active", "soft_deleted"] = "active"):
+        if engine is not None:
+            records, unavailable = store.list_metadata("backtests", state=state)
+        elif state == "active":
+            records, unavailable = store.list_metadata("backtests")
+        else:
+            records, unavailable = [], []
         items = [result["summary"] for result in records]
         items.sort(key=lambda item: item["created_at"], reverse=True)
         return {
             "items": items,
             "total": len(items),
+            **({"lifecycle_available": True} if engine is not None else {}),
             **({"unavailable": unavailable} if unavailable else {}),
         }
+
+    def require_lifecycle(run_id: str):
+        if engine is None or not ID_PATTERN.fullmatch(run_id):
+            raise HTTPException(404, "回测结果不存在或管理不可用")
+        return engine
+
+    @router.get("/backtests/{run_id}/lifecycle")
+    def lifecycle(
+        run_id: str,
+        audit_before: Annotated[int | None, Query(gt=0, le=9_223_372_036_854_775_807)] = None,
+        audit_actions_only: bool = False,
+    ):
+        try:
+            with require_lifecycle(run_id).connect().execution_options(isolation_level="REPEATABLE READ") as connection:
+                current = read_lifecycle(
+                    connection, run_id, audit_before=audit_before, audit_actions_only=audit_actions_only
+                )
+        except SQLAlchemyError:
+            raise HTTPException(503, "回测状态暂不可读") from None
+        if current is None:
+            raise HTTPException(404, "回测结果不存在")
+        return current
+
+    async def mutate(run_id: str, request: Request, action: str):
+        document = await research_json(request)
+        database = require_lifecycle(run_id)
+        if (
+            not isinstance(document, dict)
+            or document.keys() != {"run_id", "version"}
+            or document["run_id"] != run_id
+            or type(document["version"]) is not int
+            or not 0 <= document["version"] <= 2_147_483_647
+        ):
+            raise HTTPException(422, "请确认回测编号和当前状态版本")
+
+        def perform():
+            with research_write_gate(database) as connection, connection.begin():
+                return change_lifecycle(connection, run_id, action, document["version"], retention_days)
+
+        try:
+            status, body = await run_in_threadpool(perform)
+        except SQLAlchemyError as error:
+            if getattr(getattr(error, "orig", None), "sqlstate", None) == "25006":
+                raise HTTPException(403, "当前服务为只读") from None
+            raise HTTPException(503, "暂时无法更新回测状态，请稍后重试") from None
+        if status == 200 and not body["idempotent"]:
+            request.app.state.invalidate_dashboard_summary()
+        return JSONResponse(jsonable_encoder(body), status_code=status)
+
+    @router.post("/backtests/{run_id}/hide")
+    async def hide(run_id: str, request: Request):
+        return await mutate(run_id, request, "hide")
+
+    @router.post("/backtests/{run_id}/restore")
+    async def restore(run_id: str, request: Request):
+        return await mutate(run_id, request, "restore")
 
     @router.get("/backtests/{run_id}")
     def backtest(run_id: str):

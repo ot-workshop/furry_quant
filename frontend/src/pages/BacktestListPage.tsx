@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Input, Table, Tag } from "antd";
+import { Flex, Input, Radio, Table, Tag } from "antd";
 import { SearchOutlined } from "@ant-design/icons";
 import { api } from "../api/client";
 import { navigate, paths } from "../app/routes";
@@ -29,13 +29,22 @@ const STRATEGIES: Record<string, string> = {
   DynamicUniverseTopkStrategy: "动态条件股票池",
 };
 
-export default function BacktestListPage() {
+export default function BacktestListPage({
+  removed = false,
+}: {
+  removed?: boolean;
+}) {
   const isMobile = useMediaQuery("(max-width: 767px)");
   const narrowDesktop = useMediaQuery(
     "(min-width: 1024px) and (max-width: 1199px)",
   );
-  const list = useApiResource((signal) => api.backtests(signal), []);
+  const list = useApiResource(
+    (signal) => api.backtests(signal, removed ? "soft_deleted" : undefined),
+    [removed],
+  );
+  const [supportsLifecycle, setSupportsLifecycle] = useState(false);
   const [query, setQuery] = useState("");
+  const available = list.data?.lifecycle_available ?? supportsLifecycle;
   const items = useMemo(
     () =>
       (list.data?.items ?? [])
@@ -51,19 +60,46 @@ export default function BacktestListPage() {
     <>
       <PageHeader
         title="回测"
-        subtitle="点击任一行查看净值、持仓、成交与费用"
+        subtitle={
+          removed
+            ? "选择回测查看移出记录或恢复"
+            : "点击任一行查看净值、持仓、成交与费用"
+        }
       />
       <Section
-        title={`全部回测${list.data ? `（${list.data.total}）` : ""}`}
+        title={`${removed ? "已移出回测" : "全部回测"}${list.data ? `（${list.data.total}）` : ""}`}
         extra={
-          <Input
-            allowClear
-            prefix={<SearchOutlined />}
-            placeholder="按名称、编号或日期筛选"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            style={{ width: "min(260px, 100%)", maxWidth: "100%" }}
-          />
+          <Flex gap={8} vertical={isMobile}>
+            {available ? (
+              <Radio.Group
+                aria-label="回测状态"
+                optionType="button"
+                options={[
+                  { label: "活动", value: "active" },
+                  { label: "已移出", value: "soft_deleted" },
+                ]}
+                value={removed ? "soft_deleted" : "active"}
+                onChange={(event) => {
+                  setSupportsLifecycle(true);
+                  navigate(
+                    paths.backtests(
+                      event.target.value === "soft_deleted"
+                        ? "soft_deleted"
+                        : undefined,
+                    ),
+                  );
+                }}
+              />
+            ) : null}
+            <Input
+              allowClear
+              prefix={<SearchOutlined />}
+              placeholder="按名称、编号或日期筛选"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              style={{ width: "min(260px, 100%)", maxWidth: "100%" }}
+            />
+          </Flex>
         }
       >
         <Resource
@@ -71,8 +107,10 @@ export default function BacktestListPage() {
           empty={(data) =>
             data.items.length ? null : (
               <EmptyState
-                title="暂无回测"
-                description="提交研究后，回测结果会出现在这里。"
+                title={removed ? "没有已移出的回测" : "暂无活动回测"}
+                description={
+                  removed ? undefined : "提交研究后，回测结果会出现在这里。"
+                }
               />
             )
           }
@@ -80,7 +118,7 @@ export default function BacktestListPage() {
           {() =>
             isMobile ? (
               <MobileCardList
-                resetKey={query}
+                resetKey={`${removed}-${query}`}
                 items={items.map((row) => {
                   const strategyLabel =
                     STRATEGIES[row.strategy] ?? row.strategy;

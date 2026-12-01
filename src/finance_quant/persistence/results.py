@@ -14,9 +14,10 @@ from finance_quant.checksums import sha256_text
 from finance_quant.storage import ResultStore as FileResultStore
 from finance_quant.storage_tables import StreamingTables, hydrate_tables
 
+from .backtest_lifecycle import backtest_is_hidden, check_experiment_backtests
 from .database import make_engine
 from .market import chunks, file_digest
-from .schema import dataset, research_run, run_artifact, run_equity, run_metrics, run_trade
+from .schema import backtest_lifecycle, dataset, research_run, run_artifact, run_equity, run_metrics, run_trade
 
 _FORMULA_METADATA = "_formula_metadata_json"
 
@@ -79,15 +80,12 @@ class PgResultStore(FileResultStore):
             elif current != dataset_id:
                 raise ValueError("Result is already linked to a different research dataset")
 
-    def _record(self, category, run_id, connection):
+    def _record(self, category, run_id, connection, *, public=False):
         self.path(category, run_id)  # Validate identifiers before file access.
-        row = (
-            connection.execute(
-                select(research_run).where(research_run.c.id == run_id, research_run.c.category == category)
-            )
-            .mappings()
-            .first()
-        )
+        statement = select(research_run).where(research_run.c.id == run_id, research_run.c.category == category)
+        if public and category == "backtests":
+            statement = statement.where(~backtest_is_hidden())
+        row = connection.execute(statement).mappings().first()
         if row is None:
             raise FileNotFoundError("结果不存在")
         return row
@@ -105,9 +103,9 @@ class PgResultStore(FileResultStore):
                 is not None
             )
 
-    def get(self, category, run_id, *, hydrate=True):
+    def get(self, category, run_id, *, hydrate=True, public=False):
         with self.engine.connect() as connection:
-            row = self._record(category, run_id, connection)
+            row = self._record(category, run_id, connection, public=public)
             result = copy.deepcopy(row["payload"])
             result["metadata"] = _unpack_metadata(row["metadata"])
             if row["dataset_id"]:
@@ -132,7 +130,7 @@ class PgResultStore(FileResultStore):
             hydrate_tables(self, category, run_id, result)
         return result
 
-    def project(self, category, run_id):
+    def project(self, category, run_id, *, public=False):
         """Narrow read: explicit columns, no detail tables, no full payload.
 
         Only the summary, metadata, dataset binding and the stored performance
@@ -146,6 +144,8 @@ class PgResultStore(FileResultStore):
             research_run.c.dataset_id,
             research_run.c.payload.op("->")("performance").op("->>")("version").label("performance_version"),
         ).where(research_run.c.id == run_id, research_run.c.category == category)
+        if public and category == "backtests":
+            statement = statement.where(~backtest_is_hidden())
         with self.engine.connect() as connection:
             row = connection.execute(statement).mappings().first()
         if row is None:
@@ -174,20 +174,22 @@ class PgResultStore(FileResultStore):
             )
         return [self.get(category, identifier, hydrate=False) for identifier in ids]
 
-    def list_metadata(self, category):
+    def list_metadata(self, category, *, state="active"):
         self.path(category, "listing-validation")
-        with self.engine.connect() as connection:
-            rows = (
-                connection.execute(
-                    select(
-                        research_run.c.id, research_run.c.summary, research_run.c.metadata, research_run.c.dataset_id
-                    )
-                    .where(research_run.c.category == category)
-                    .order_by(research_run.c.created_at.desc(), research_run.c.id)
+        statement = (
+            select(research_run.c.id, research_run.c.summary, research_run.c.metadata, research_run.c.dataset_id)
+            .where(research_run.c.category == category)
+            .order_by(research_run.c.created_at.desc(), research_run.c.id)
+        )
+        if category == "backtests":
+            if state == "soft_deleted":
+                statement = statement.join(backtest_lifecycle, backtest_lifecycle.c.run_id == research_run.c.id).where(
+                    backtest_lifecycle.c.state == "soft_deleted"
                 )
-                .mappings()
-                .all()
-            )
+            else:
+                statement = statement.where(~backtest_is_hidden())
+        with self.engine.connect() as connection:
+            rows = connection.execute(statement).mappings().all()
         records = []
         for row in rows:
             record = {"metadata": {**_unpack_metadata(row["metadata"]), "id": row["id"]}}
@@ -286,6 +288,8 @@ class PgResultStore(FileResultStore):
                         .values(dataset_id=dataset_id)
                     )
                 return destination
+            if category == "experiments":
+                check_experiment_backtests(connection, compact)
             connection.execute(
                 research_run.insert().values(
                     id=run_id,

@@ -1,4 +1,4 @@
-import { useState, type FocusEvent } from "react";
+import { useEffect, useRef, useState, type FocusEvent } from "react";
 import {
   Button,
   Card,
@@ -10,10 +10,15 @@ import {
   Typography,
 } from "antd";
 import { DownloadOutlined } from "@ant-design/icons";
+import {
+  loadBacktestLifecycle,
+  type BacktestLifecycleReceipt,
+} from "../api/backtestLifecycle";
 import { api } from "../api/client";
 import { navigate, paths } from "../app/routes";
 import { TemporalAuditPanel } from "../components/audit";
 import { FormulaArtifactSource } from "../components/FormulaArtifactSource";
+import { BacktestLifecyclePanel } from "../components/BacktestLifecyclePanel";
 import { UniversePanel } from "../components/UniversePanel";
 import {
   CostsPanel,
@@ -62,18 +67,84 @@ export default function BacktestDetailPage({
   id: string;
   tab: string;
 }) {
-  const detail = useApiResource((signal) => api.backtest(id, signal), [id]);
-  const equity = useApiResource((signal) => api.equity(id, signal), [id]);
+  const lifecycle = useApiResource(
+    (signal) => loadBacktestLifecycle(id, signal),
+    [id],
+    {
+      discardUnavailableData: true,
+    },
+  );
+  const [receipt, setReceipt] = useState<BacktestLifecycleReceipt | null>(null);
+  const current = lifecycle.data;
+  const record =
+    current && receipt?.run_id === id && receipt.version > current.version
+      ? { ...current, ...receipt, retention_elapsed: false }
+      : current;
+  const hidden = Boolean(record && record.state !== "active");
+  const detail = useApiResource(
+    hidden ? null : (signal) => api.backtest(id, signal),
+    [id, hidden],
+    {
+      discardUnavailableData: true,
+    },
+  );
+  const equity = useApiResource(
+    hidden ? null : (signal) => api.equity(id, signal),
+    [id, hidden],
+    {
+      discardUnavailableData: true,
+    },
+  );
   const [positionDate, setPositionDate] = useState<string | null>(null);
+  const heading = useRef<HTMLElement>(null);
+  const pendingFocus = useRef(false);
+  useEffect(() => {
+    if (pendingFocus.current && heading.current) {
+      pendingFocus.current = false;
+      heading.current.focus();
+    }
+  }, [hidden, detail.data]);
+  function reload() {
+    lifecycle.reload();
+    detail.reload();
+    equity.reload();
+  }
+  const management = record ? (
+    <BacktestLifecyclePanel
+      record={record}
+      refreshing={lifecycle.refreshing}
+      reload={reload}
+      onChanged={(next) => {
+        pendingFocus.current = true;
+        setReceipt(next);
+        reload();
+      }}
+    />
+  ) : null;
+
+  if (hidden && record)
+    return (
+      <>
+        <PageHeader
+          headingRef={heading}
+          title={record.name ?? id}
+          back={{ to: paths.backtests("soft_deleted"), label: "已移出回测" }}
+          tags={
+            <Tag>{record.state === "purged" ? "已清理" : "已移出列表"}</Tag>
+          }
+        />
+        {management}
+      </>
+    );
 
   if (detail.data === null)
-    return detail.error ? (
+    return detail.error && !lifecycle.loading ? (
       <>
         <PageHeader
           title="回测"
           back={{ to: paths.backtests(), label: "全部回测" }}
         />
-        <ErrorState message={detail.error} onRetry={detail.reload} />
+        <ErrorState message={detail.error} onRetry={reload} />
       </>
     ) : (
       <Loading rows={10} />
@@ -195,6 +266,7 @@ export default function BacktestDetailPage({
   return (
     <>
       <PageHeader
+        headingRef={heading}
         back={{ to: paths.backtests(), label: "全部回测" }}
         title={data.name}
         tags={
@@ -277,6 +349,7 @@ export default function BacktestDetailPage({
           items={items}
         />
       </div>
+      {management}
     </>
   );
 }

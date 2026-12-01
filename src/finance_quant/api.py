@@ -35,6 +35,7 @@ def create_app(
     market_status: Callable[[], dict[str, Any]] | None = None,
     market_summary: Callable[[], dict[str, Any]] | None = None,
     formula_inference: FormulaDraftInference | None = None,
+    backtest_retention_days: int = 7,
 ) -> FastAPI:
     """Build the app from injected services; nothing is selected from environment state."""
     store, service = result_store, task_service
@@ -61,7 +62,7 @@ def create_app(
     app.state.invalidate_dashboard_summary = getattr(system, "invalidate_summary_cache")
     app.include_router(factor_router(store))
     app.include_router(formula_library_router(service, store, formula_inference))
-    app.include_router(backtest_router(store))
+    app.include_router(backtest_router(store, retention_days=backtest_retention_days))
     app.include_router(comparison_router(store))
     app.include_router(evaluation_router(store, data_root=service.data_root, runs_root=service.runs_root))
     app.include_router(experiment_router(store))

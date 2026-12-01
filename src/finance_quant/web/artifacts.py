@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 
+from finance_quant.persistence.results import PgResultStore
+
 
 class ArtifactReader:
     """Validate stored artifacts once before route-specific projection."""
@@ -13,7 +15,10 @@ class ArtifactReader:
 
     def get(self, category: str, identifier: str) -> dict:
         try:
-            result = self.store.get(category, identifier, hydrate=False)
+            if isinstance(self.store, PgResultStore):
+                result = self.store.get(category, identifier, hydrate=False, public=True)
+            else:
+                result = self.store.get(category, identifier, hydrate=False)
             if not isinstance(result, dict) or not isinstance(result.get("metadata"), dict):
                 raise ValueError("Invalid artifact")
             if category == "backtests" and not isinstance(result.get("summary"), dict):
