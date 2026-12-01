@@ -165,11 +165,39 @@ class Stack:
             assert environment["POSTGRES_PASSWORD"] == self.password, service + " changed the literal password"
             if service in {"api", "worker"}:
                 assert container["RestartCount"] == 0, service + " restarted during startup"
-        endpoint = self.run("port", "api", "8000").stdout.strip()
-        with urllib.request.urlopen("http://" + endpoint + "/api/v1/health", timeout=5) as response:
-            health = json.load(response)
+        health = self.get_json("/api/v1/health")
         assert health["status"] == "ok" and health["revision"] == revision, health
         assert self.sql("SELECT version_num FROM alembic_version;") == revision
+
+    def get_json(self, path):
+        endpoint = self.run("port", "api", "8000").stdout.strip()
+        with urllib.request.urlopen("http://" + endpoint + path, timeout=5) as response:
+            return json.load(response)
+
+    def check_build_identity(self, version, revision):
+        image = json.loads(execute(["docker", "image", "inspect", self.image]).stdout)[0]
+        labels = image["Config"]["Labels"]
+        assert labels["org.opencontainers.image.version"] == version
+        assert labels["org.opencontainers.image.revision"] == revision
+        for service in ("api", "worker"):
+            container = self.run("ps", "-q", service).stdout.strip()
+            image_id = execute(["docker", "inspect", "--format", "{{.Image}}", container]).stdout.strip()
+            assert image_id == image["Id"], f"{service} is running a different image"
+        expected = {
+            "build_kind": "development" if version == "development" else "release",
+            "release_version": None if version == "development" else version,
+            "source_revision": revision,
+        }
+        identity = self.get_json("/api/v1/version")
+        assert identity == expected, identity
+        schema = self.get_json("/openapi.json")
+        assert schema["info"]["version"] == "v1", schema["info"]
+        assert schema["openapi"].startswith("3."), schema["openapi"]
+        print(
+            "Verified build identity: "
+            + json.dumps({"image_id": image["Id"], "oci_version": version, "oci_revision": revision, "http": identity}),
+            flush=True,
+        )
 
     def sql(self, query):
         command = 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -X -w -v ON_ERROR_STOP=1 -At -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
@@ -267,7 +295,7 @@ def _report_service_failure(stack, service):
         print(f"(inspect unavailable: {error})", flush=True)
 
 
-def startup_and_upgrade(stack, directory):
+def startup_and_upgrade(stack, directory, build_identity=None):
     print("Checking fresh startup, password literals and writable volumes...", flush=True)
     try:
         stack.run("up", "-d")
@@ -276,6 +304,8 @@ def startup_and_upgrade(stack, directory):
         _report_service_failure(stack, "api")
         raise
     stack.ready()
+    if build_identity:
+        stack.check_build_identity(*build_identity)
     stack.sql(
         "CREATE TABLE compose_startup_probe (value text NOT NULL); INSERT INTO compose_startup_probe VALUES ('kept');"
     )
@@ -342,16 +372,25 @@ def changed_password(stack):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True, help="Locally available application image to test")
+    parser.add_argument("--build-identity", nargs=2, metavar=("VERSION", "REVISION"))
+    parser.add_argument("--identity-only", action="store_true", help="Check identity on a fresh Compose project")
     options = parser.parse_args()
     if sys.platform != "linux":
         parser.error("Run Compose startup checks on Linux")
+    if options.identity_only and not options.build_identity:
+        parser.error("--identity-only requires --build-identity")
     stacks = []
     with tempfile.TemporaryDirectory(prefix="finance-quant-compose-") as temporary:
         directory = Path(temporary)
         try:
             startup = Stack(directory, options.image, "startup")
             stacks.append(startup)
-            startup_and_upgrade(startup, directory)
+            if options.identity_only:
+                startup.run("up", "-d")
+                startup.ready()
+                startup.check_build_identity(*options.build_identity)
+                return
+            startup_and_upgrade(startup, directory, options.build_identity)
             failure = Stack(directory, options.image, "migration-failure")
             stacks.append(failure)
             migration_failure(failure)

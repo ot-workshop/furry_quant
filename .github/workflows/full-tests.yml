@@ -93,11 +93,22 @@ jobs:
         if: always()
         run: docker compose -f docker-compose.test.yaml down --volumes
 
-      - name: Build application image for Compose checks
-        run: docker build --target application -t finance-quant:startup-check .
-
-      - name: Verify automatic initialization and migrations in isolated projects
-        run: python3 scripts/check_compose_startup.py --image finance-quant:startup-check
+      - name: Verify development and simulated release identity in isolated Compose projects
+        run: |
+          check_image() {
+            local ref="$1" image="$2" expected_version="$3" resolved version revision
+            shift 3
+            resolved="$(python3 scripts/resolve_build_identity.py --event push --ref "$ref")"
+            version="$(sed -n 's/^version=//p' <<< "$resolved")"
+            revision="$(sed -n 's/^checked_sha=//p' <<< "$resolved")"
+            test "$version" = "$expected_version"
+            test "$revision" = "$(git rev-parse HEAD)"
+            docker build --target application -t "$image" \
+              --build-arg "APP_BUILD_VERSION=$version" --build-arg "APP_SOURCE_REVISION=$revision" .
+            python3 scripts/check_compose_startup.py --image "$image" --build-identity "$version" "$revision" "$@"
+          }
+          check_image refs/heads/master finance-quant:startup-check development
+          check_image refs/tags/v99.0.0 finance-quant:release-check v99.0.0 --identity-only
 
   test:
     name: test
