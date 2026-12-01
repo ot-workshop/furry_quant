@@ -129,7 +129,16 @@ export function BacktestLifecyclePanel({
         keyboard={!pending}
         closable={!pending}
         onCancel={() => !pending && setConfirmation(null)}
-        afterOpenChange={(open) => open && cancelRef.current?.focus()}
+        afterOpenChange={(open) => {
+          if (!open) return;
+          const cancel = cancelRef.current;
+          const dialog = cancel?.closest('[role="dialog"]');
+          const active = document.activeElement;
+          // A response or keyboard navigation can move focus before opening finishes.
+          if (dialog && (active === dialog || !dialog.contains(active))) {
+            cancel?.focus();
+          }
+        }}
         styles={{
           body: {
             maxHeight: "min(50dvh, 360px)",

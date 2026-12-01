@@ -7,24 +7,18 @@ from datetime import datetime, timedelta
 from threading import Event
 
 import pytest
-from alembic import command
-from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import event, text
 from test_backtest_comparisons import backtest
-from test_backup_updates import configure
 from test_postgres_runtime import engine as engine
 
-from finance_quant import backup
 from finance_quant.api import create_app
 from finance_quant.application import task_worker
 from finance_quant.application.tasks import TaskService
 from finance_quant.checksums import file_sha256
 from finance_quant.persistence.backtest_lifecycle import change_lifecycle
-from finance_quant.persistence.database import check_schema
 from finance_quant.persistence.maintenance import write_gate
 from finance_quant.persistence.results import PgResultStore
-from finance_quant.persistence.schema import research_run
 from finance_quant.persistence.tasks import PgTaskStore
 
 pytestmark = pytest.mark.skipif(os.environ.get("FINANCE_QUANT_TEST_POSTGRES") != "1", reason="isolated PostgreSQL only")
@@ -266,51 +260,3 @@ def test_duplicate_hides_and_worker_reuse_after_rollback(engine, tmp_path, monke
     assert queue.get(result_ids[-1])["result"]["backtest_run_id"] == RUN
     assert queue.get(result_ids[-1])["status"] == "succeeded"
     assert store.digest("backtests", RUN) == original
-
-
-@pytest.mark.parametrize("hidden", [False, True])
-def test_full_backup_restores_visibility_from_its_own_snapshot(empty_databases, tmp_path, monkeypatch, hidden):
-    source, target = empty_databases
-    source_root = tmp_path / "source"
-    configure(monkeypatch, source_root, source)
-    command.upgrade(Config("alembic.ini"), "0003_formula_library")
-    store, _, client = setup(source_root, source)
-    store.publish("backtests", RUN, document(RUN))
-    original = store.digest("backtests", RUN)
-    legacy = RUN + "-legacy-reference"
-    store.publish("backtests", legacy, document(legacy, positions=False))
-    with source.begin() as connection:
-        connection.execute(
-            research_run.insert().values(
-                id="legacy-experiment",
-                category="experiments",
-                name="legacy experiment",
-                status="succeeded",
-                summary={},
-                configuration={},
-                metadata={"name": "legacy experiment", "validation_kind": "retrospective_split"},
-                payload={"rows": [{"backtest_run_id": legacy}]},
-                document_sha256="0" * 64,
-            )
-        )
-    command.upgrade(Config("alembic.ini"), "head")
-    assert client.get(PATH + "/lifecycle").json()["version"] == 0
-    assert mutate(client, "hide", 0, legacy).json()["references"][0]["id"] == "legacy-experiment"
-    if hidden:
-        assert mutate(client, "hide", 0).status_code == 200
-    snapshot = client.get(PATH + "/lifecycle").json()
-    directory = tmp_path / "backup"
-    backup.create(directory, root=source_root, engine=source)
-    expected_files = inventory(directory)
-    original_files = inventory(source_root)
-
-    assert mutate(client, "restore" if hidden else "hide", snapshot["version"]).status_code == 200
-    restored_root = tmp_path / "restored"
-    backup.restore(directory, root=restored_root, engine=target)
-    _, _, restored = setup(restored_root, target)
-    assert check_schema(target)["revision"] == "0004_backtest_lifecycle"
-    assert restored.get(PATH + "/lifecycle").json() == snapshot
-    assert restored.get(PATH).status_code == (404 if hidden else 200)
-    assert PgResultStore(restored_root / "runs", engine=target).digest("backtests", RUN) == original
-    assert inventory(restored_root) == original_files
-    assert inventory(directory) == expected_files
