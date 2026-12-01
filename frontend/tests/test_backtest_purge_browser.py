@@ -7,6 +7,7 @@ on Windows too; Linux file semantics are covered by PostgreSQL integration.
 
 # ruff: noqa: E402
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -54,6 +55,13 @@ def assert_dialog_fits(page, dialog, mobile):
         [...node.getAnimations({subtree: true}), ...(node.parentElement?.getAnimations() ?? [])]
             .map(animation => animation.finished.catch(() => undefined))
     )""")
+    if mobile:
+        # The dialog entrance transform can temporarily scale the footer below 44 CSS pixels.
+        page.wait_for_function("""() => {
+            const buttons = document.querySelectorAll('[role="dialog"] .ant-modal-footer button');
+            return buttons.length === 2 &&
+                [...buttons].every(button => button.getBoundingClientRect().height >= 44);
+        }""")
     assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
     bounds = dialog.bounding_box()
     viewport = page.viewport_size
@@ -211,3 +219,61 @@ def test_referenced_purge_keeps_navigable_inline_reason(engine, removed, tmp_pat
         link.click()
         expect(page).to_have_url(origin + "/experiments/linked-experiment")
         assert queue.list()["total"] == 0
+
+
+@pytest.mark.parametrize("width", [1440, 1366, 1024, 390, 320])
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_keyboard_refresh_moves_focus_to_failed_retry(engine, removed, tmp_path, browser, width, scheme):
+    _, queue = removed
+    _, _, client = setup(tmp_path, engine)
+    task = mutate(client, "purge", 1, RUN).json()["purge"]["task_id"]
+    assert queue.claim() == task
+    with (
+        serve(engine, tmp_path) as origin,
+        browser.new_context(viewport={"width": width, "height": 800}, color_scheme=scheme) as context,
+    ):
+        page = context.new_page()
+        page.clock.install()
+        page.goto(origin + DETAIL)
+        refresh = page.get_by_role("button", name="刷新状态")
+        expect(refresh).to_be_visible()
+        page.clock.pause_at(page.evaluate("Date.now()") + 500)
+        refresh.focus()
+        queue.finish(task, "failed", error="回测工件摘要与登记不一致。")
+        with page.expect_response(lambda value: value.url.endswith(API + "/lifecycle")):
+            refresh.press("Enter")
+        expect(page.get_by_text("删除失败可重试", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="重试彻底删除")).to_be_focused()
+        warning = page.get_by_role("alert").filter(has_text="回测工件摘要与登记不一致。")
+        expect(warning).to_have_class(re.compile(r"\bant-alert-warning\b"))
+        screen(page, f"purge-refresh-focus-{width}-{scheme}")
+
+
+@pytest.mark.parametrize("move_after_refresh", [False, True])
+def test_update_preserves_focus_on_surviving_control(engine, removed, tmp_path, browser, move_after_refresh):
+    _, queue = removed
+    _, _, client = setup(tmp_path, engine)
+    task = mutate(client, "purge", 1, RUN).json()["purge"]["task_id"]
+    assert queue.claim() == task
+    with serve(engine, tmp_path) as origin, browser.new_page() as page:
+        page.clock.install()
+        page.goto(origin + DETAIL)
+        task_link = page.get_by_role("link", name="查看删除任务")
+        expect(task_link).to_be_visible()
+        page.clock.pause_at(page.evaluate("Date.now()") + 500)
+        task_link.focus()
+        queue.finish(task, "failed", error="回测工件摘要与登记不一致。")
+        if move_after_refresh:
+
+            def focus_elsewhere(route):
+                task_link.focus()
+                route.continue_()
+
+            page.route("**/lifecycle", focus_elsewhere)
+            refresh = page.get_by_role("button", name="刷新状态")
+            refresh.focus()
+            refresh.press("Enter")
+        else:
+            page.clock.run_for(2000)
+        expect(page.get_by_text("删除失败可重试", exact=True)).to_be_visible()
+        expect(task_link).to_be_focused()

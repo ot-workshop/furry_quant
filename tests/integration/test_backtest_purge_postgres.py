@@ -26,7 +26,7 @@ from finance_quant.application.task_worker import run_task
 from finance_quant.checksums import file_sha256
 from finance_quant.persistence import backtest_purge
 from finance_quant.persistence.backtest_lifecycle import lock_publication, purge_plan, purge_progress
-from finance_quant.persistence.maintenance import MaintenanceBusy, write_gate
+from finance_quant.persistence.maintenance import MAINTENANCE_LOCK, MaintenanceBusy, write_gate
 from finance_quant.persistence.purge_files import PurgeDirectory, PurgeRejected, _RunDirectory
 from finance_quant.persistence.schema import backtest_purge as plans
 from finance_quant.persistence.schema import backtest_purge_item as items
@@ -114,6 +114,47 @@ def test_purge_commits_manifest_and_intent_before_the_file_operation(engine, tmp
     assert task["status"] == "failed" and task["error"] == "把文件操作替换为测试探针。"
     assert file_sha256(file) == original
     assert client.get(PATH + "/lifecycle").json()["purge"]["items"][0]["state"] == "removing"
+
+
+def test_purge_read_failure_releases_both_session_locks(engine, tmp_path, monkeypatch, caplog):
+    store, queue, client = seed(tmp_path, engine, positions=False)
+
+    class EmptyDirectory:
+        def __init__(self, *_):
+            pass
+
+        @contextmanager
+        def open(self):
+            yield None
+
+    monkeypatch.setattr(backtest_purge, "supported", lambda: True)
+    monkeypatch.setattr(backtest_purge, "PurgeDirectory", EmptyDirectory)
+    accepted = purge_request(client, 1)
+    holder = None
+
+    def fail_read(connection, *_args, **_kwargs):
+        nonlocal holder
+        holder = connection.scalar(text("SELECT pg_backend_pid()"))
+        connection.exec_driver_sql("SELECT * FROM purge_regression_missing_relation")
+
+    monkeypatch.setattr(backtest_purge, "purge_progress", fail_read)
+    task = execute(store, queue, accepted["task_id"])
+    assert task["status"] == "failed"
+    assert client.get(PATH + "/lifecycle").json()["state"] == "purge_failed"
+    assert holder is not None
+
+    # Keep two distinct sessions checked out so lock checks cannot re-enter the
+    # worker's session: PostgreSQL allows the same session to reacquire its locks.
+    with engine.connect() as first, engine.connect() as second:
+        witness = second if first.scalar(text("SELECT pg_backend_pid()")) == holder else first
+        assert witness.scalar(text("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid = :pid)"), {"pid": holder})
+        publication_available = lock_publication(witness, RUN, wait=False)
+        maintenance_available = witness.scalar(
+            text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": MAINTENANCE_LOCK}
+        )
+        assert (publication_available, maintenance_available) == (True, True)
+    assert "SQLSTATE=42P01" in caplog.text
+    assert "SQLSTATE=25P02" not in caplog.text
 
 
 @linux_only

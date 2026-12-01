@@ -1,4 +1,10 @@
-import { useRef, useState, type ComponentRef } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentRef,
+} from "react";
 import { Alert, Button, Flex, Input, Modal, Typography } from "antd";
 import {
   changeBacktestLifecycle,
@@ -90,8 +96,30 @@ export function BacktestLifecyclePanel({
   } | null>(null);
   const cancelRef = useRef<ComponentRef<typeof Button>>(null);
   const errorRef = useRef<HTMLDivElement>(null);
+  const refreshRef = useRef<ComponentRef<typeof Button>>(null);
+  const retryRef = useRef<ComponentRef<typeof Button>>(null);
+  const settledStatusRef = useRef<HTMLDivElement>(null);
+  const removedFocusedRefresh = useRef(false);
+  const bindRefresh = useCallback(
+    (button: ComponentRef<typeof Button> | null) => {
+      // The ref detaches before React removes the DOM node.
+      if (!button && refreshRef.current === document.activeElement) {
+        removedFocusedRefresh.current = true;
+      }
+      refreshRef.current = button;
+    },
+    [],
+  );
   const removed = record.state === "soft_deleted";
   const failed = record.state === "purge_failed";
+  useLayoutEffect(() => {
+    if (!removedFocusedRefresh.current) return;
+    removedFocusedRefresh.current = false;
+    if (document.activeElement !== document.body) return;
+
+    const retry = failed && !refreshing ? retryRef.current : null;
+    (retry ?? settledStatusRef.current)?.focus();
+  }, [record.state, failed, refreshing]);
   const purge = record.purge;
   const permanent = confirmation?.action === "purge";
   const confirmationLabel = confirmation ? ACTIONS[confirmation.action] : "";
@@ -167,10 +195,12 @@ export function BacktestLifecyclePanel({
     <Section title="回测管理">
       <Flex vertical gap={12} align="start">
         {record.state === "purged" ? (
-          <Typography.Text>
-            此回测已彻底删除。
-            {purge?.purged_at ? formatDateTime(purge.purged_at) : ""}
-          </Typography.Text>
+          <div ref={settledStatusRef} tabIndex={-1}>
+            <Typography.Text>
+              此回测已彻底删除。
+              {purge?.purged_at ? formatDateTime(purge.purged_at) : ""}
+            </Typography.Text>
+          </div>
         ) : null}
         {record.state === "active" || removed ? (
           <Button
@@ -184,6 +214,7 @@ export function BacktestLifecyclePanel({
         ) : null}
         {(removed || failed) && record.purge_available ? (
           <Button
+            ref={failed ? retryRef : undefined}
             danger
             className="backtest-purge-action"
             autoInsertSpace={false}
@@ -200,7 +231,9 @@ export function BacktestLifecyclePanel({
           </Typography.Text>
         ) : null}
         {failed && purge?.error ? (
-          <Alert type="error" title={purge.error} showIcon />
+          <div ref={settledStatusRef} tabIndex={-1}>
+            <Alert type="warning" title={purge.error} showIcon />
+          </div>
         ) : null}
         {purge ? (
           <Flex vertical gap={8}>
@@ -215,6 +248,7 @@ export function BacktestLifecyclePanel({
             <AppLink to={paths.tasks(purge.task_id)}>查看删除任务</AppLink>
             {record.state === "purging" ? (
               <Button
+                ref={bindRefresh}
                 autoInsertSpace={false}
                 style={{ minHeight: 44 }}
                 loading={refreshing}

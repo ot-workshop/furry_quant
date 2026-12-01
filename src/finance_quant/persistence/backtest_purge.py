@@ -320,8 +320,8 @@ def _assert_entries(folder, allowed):
 
 
 def _process_files(connection, task, plan, folder):
-    items = purge_progress(connection, plan["run_id"], plan=plan)["items"]
-    connection.commit()
+    with connection.begin():
+        items = purge_progress(connection, plan["run_id"], plan=plan)["items"]
     expected = plan["binding"]["positions"]
     if (plan["sealed_at"] is not None) and (
         len(items) != int(expected is not None)
