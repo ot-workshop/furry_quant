@@ -1,0 +1,20 @@
+[project]
+name = "furry-quant-transformer-cpu"
+version = "0.1.0"
+requires-python = "==3.12.11"
+dependencies = ["torch==2.7.1+cpu"]
+
+[tool.uv]
+package = false
+environments = [
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
