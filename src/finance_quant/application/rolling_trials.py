@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+
 from finance_quant.application.manual_formula import ManualFormulaError
 from finance_quant.checksums import canonical_json_sha256
 
 
 class TrialBudgetError(ManualFormulaError):
-    def __init__(self, required: int, available: int):
+    def __init__(self, required: int, available: int, *, enumeration=None):
         super().__init__(
             "budget",
             "insufficient_trial_budget",
@@ -15,14 +17,15 @@ class TrialBudgetError(ManualFormulaError):
         )
         self.required = required
         self.available = available
+        self.enumeration = enumeration
 
 
-def trial_budget(available, formula_ids, fold_count):
+def trial_budget(available, formula_ids, fold_count, *, enumeration=None):
     if type(available) is not int or available < 0:
         raise ValueError("Trial budget must be a nonnegative integer")
     slots = [{"fold": index, "formula_id": key} for index in range(1, fold_count + 1) for key in formula_ids]
     if available < len(slots):
-        raise TrialBudgetError(len(slots), available)
+        raise TrialBudgetError(len(slots), available, enumeration=enumeration)
     return {
         "unit": "formula_version_per_validation_fold",
         "available": available,
@@ -38,6 +41,9 @@ class TrialJournal:
         self.store = store
         self.identifier = identifier
         self.budget = budget
+        self.slots = defaultdict(list)
+        for slot in budget["slots"]:
+            self.slots[slot["fold"]].append(slot)
 
     def read(self, name):
         try:
@@ -53,7 +59,7 @@ class TrialJournal:
 
     def _slot(self, index, candidate):
         name = f"trial-{index}-{candidate}"
-        slot = self.budget["slots"][(index - 1) * 2 + candidate - 1]
+        slot = self.slots[index][candidate - 1]
         return name, {"rolling_id": self.identifier, **slot}
 
     def state(self, index, candidate):
@@ -120,42 +126,45 @@ class TrialJournal:
         }:
             raise ValueError("Candidate run marker does not match the plan budget")
         rows = []
-        for offset, slot in enumerate(self.budget["slots"]):
-            index, candidate = slot["fold"], offset % 2 + 1
-            started, outcome = self.state(index, candidate)
+        for index, slots in self.slots.items():
             fold = self.read(f"selection-{index}")
-            if run is None and (started or fold is not None):
-                raise ValueError("Candidate records lack a run marker")
-            row = {**slot, "checkpoint_sha256": None, "mean_rank_ic": None, "common_valid_dates": None}
-            if outcome is None:
-                if fold is not None:
-                    raise ValueError("A sealed choice is missing a candidate checkpoint")
-                status = "interrupted" if started else "not_executed"
-                reason = (
-                    "candidate_execution_interrupted"
-                    if started
-                    else "run_interrupted_before_candidate"
-                    if run is not None
-                    else "awaiting_execution"
-                )
-            else:
-                row["checkpoint_sha256"] = outcome["sha256"]
-                status, reason = outcome["record"]["status"], outcome["record"]["reason"]
-                if status == "evaluated":
-                    if fold is None:
-                        reason = "awaiting_common_selection"
-                    else:
-                        choice = fold["choice"]
-                        key = slot["formula_id"]
-                        row["mean_rank_ic"] = choice["mean_rank_ic"][key]
-                        row["common_valid_dates"] = len(choice["valid_dates"])
-                        if choice["winner"] == key:
-                            status, reason = "selected", "highest_common_rank_ic_then_formula_id"
-                        elif choice["winner"] is not None:
-                            status, reason = "not_selected", "ranked_behind_winner"
-                        elif choice["reason"] == "insufficient_common_rank_ic_dates":
-                            status, reason = "insufficient_samples", choice["reason"]
-                        else:
-                            status, reason = "not_selected", choice["reason"]
-            rows.append({**row, "status": status, "reason": reason})
+            for candidate, slot in enumerate(slots, 1):
+                rows.append(self._summarize_slot(run, fold, index, candidate, slot))
         return {"budget": self.budget, "candidates": rows}
+
+    def _summarize_slot(self, run, fold, index, candidate, slot):
+        started, outcome = self.state(index, candidate)
+        if run is None and (started or fold is not None):
+            raise ValueError("Candidate records lack a run marker")
+        row = {**slot, "checkpoint_sha256": None, "mean_rank_ic": None, "common_valid_dates": None}
+        if outcome is None:
+            if fold is not None:
+                raise ValueError("A sealed choice is missing a candidate checkpoint")
+            status = "interrupted" if started else "not_executed"
+            reason = (
+                "candidate_execution_interrupted"
+                if started
+                else "run_interrupted_before_candidate"
+                if run is not None
+                else "awaiting_execution"
+            )
+        else:
+            row["checkpoint_sha256"] = outcome["sha256"]
+            status, reason = outcome["record"]["status"], outcome["record"]["reason"]
+            if status == "evaluated":
+                if fold is None:
+                    reason = "awaiting_common_selection"
+                else:
+                    choice = fold["choice"]
+                    key = slot["formula_id"]
+                    row["mean_rank_ic"] = choice["mean_rank_ic"][key]
+                    row["common_valid_dates"] = len(choice["valid_dates"])
+                    if choice["winner"] == key:
+                        status, reason = "selected", "highest_common_rank_ic_then_formula_id"
+                    elif choice["winner"] is not None:
+                        status, reason = "not_selected", "ranked_behind_winner"
+                    elif choice["reason"] == "insufficient_common_rank_ic_dates":
+                        status, reason = "insufficient_samples", choice["reason"]
+                    else:
+                        status, reason = "not_selected", choice["reason"]
+        return {**row, "status": status, "reason": reason}

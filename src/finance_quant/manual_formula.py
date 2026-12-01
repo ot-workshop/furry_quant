@@ -21,7 +21,13 @@ from finance_quant.application.manual_formula import (
     run_formula,
 )
 from finance_quant.application.rolling_trials import TrialBudgetError
-from finance_quant.application.rolling_validation import ROLLING_ID, plan_rolling, read_rolling_trials, run_rolling
+from finance_quant.application.rolling_validation import (
+    ROLLING_ID,
+    EmptyTemplateSearch,
+    plan_rolling,
+    read_rolling_trials,
+    run_rolling,
+)
 from finance_quant.configuration import load_config
 from finance_quant.storage import ResultStore
 
@@ -43,6 +49,9 @@ def main(argv: list[str] | None = None) -> int:
     rolling_plan = commands.add_parser("rolling-plan", help="Freeze a two-fold rolling plan")
     rolling_plan.add_argument("--data-root", type=Path, required=True)
     rolling_plan.add_argument("--plan", type=Path, required=True)
+    template_plan = commands.add_parser("template-plan", help="Freeze a fixed-budget synthetic template search")
+    template_plan.add_argument("--data-root", type=Path, required=True)
+    template_plan.add_argument("--plan", type=Path, required=True)
     rolling_run = commands.add_parser("rolling-run", help="Select and test winners of a frozen plan")
     rolling_run.add_argument("--data-root", type=Path, required=True)
     rolling_run.add_argument("--rolling-id", required=True)
@@ -66,8 +75,10 @@ def main(argv: list[str] | None = None) -> int:
                 result = run_formula(config, args.formula_id, data_root=args.data_root)
             elif args.operation == "replay":
                 result = replay_formula(args.evaluation_id, store=store, data_root=args.data_root, output=args.output)
-            elif args.operation == "rolling-plan":
-                result = plan_rolling(args.plan, store=store, data_root=args.data_root)
+            elif args.operation in {"rolling-plan", "template-plan"}:
+                result = plan_rolling(
+                    args.plan, store=store, data_root=args.data_root, templates=args.operation == "template-plan"
+                )
             elif args.operation == "rolling-trials":
                 result = read_rolling_trials(args.rolling_id, store=store)
             else:
@@ -85,6 +96,8 @@ def main(argv: list[str] | None = None) -> int:
         if isinstance(error, TrialBudgetError):
             record["required"] = error.required
             record["available"] = error.available
+        if isinstance(error, (TrialBudgetError, EmptyTemplateSearch)) and error.enumeration is not None:
+            record["enumeration"] = error.enumeration
         if error.code in {"invalid_formula", "missing_expression_fields", "insufficient_expression_warmup"}:
             record["detail"] = str(error)
         for field, pattern in (
