@@ -24,6 +24,7 @@ from finance_quant.web.formula_library import formula_library_router
 from finance_quant.web.forward_registrations import forward_registration_router
 from finance_quant.web.frontend import mount_frontend
 from finance_quant.web.system import system_router
+from finance_quant.web.version import API_CONTRACT_VERSION, BuildIdentity, read_build_identity
 
 
 def create_app(
@@ -48,7 +49,14 @@ def create_app(
         finally:
             service.close()
 
-    app = FastAPI(title="量化研究工作台", version="0.3.0", lifespan=lifespan)
+    app = FastAPI(title="量化研究工作台", version=API_CONTRACT_VERSION, lifespan=lifespan)
+    build_identity = read_build_identity()
+
+    @app.get("/api/v1/version")
+    def application_version() -> BuildIdentity:
+        """Return the embedded application release and source revision."""
+        return build_identity
+
     app.state.research_tasks = service
     app.include_router(research_router(service, result_store=store))
     system = system_router(

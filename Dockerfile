@@ -35,6 +35,11 @@ COPY --from=pgclients /usr/lib/*-linux-gnu/libpq.so.5* /usr/local/lib/
 RUN ldconfig && pg_dump --version && pg_restore --version
 RUN mkdir -p /app/storage /backups /restores && chown quant:quant /app/storage /backups /restores
 COPY --from=frontend /build/dist ./frontend/dist/
+ARG APP_BUILD_VERSION=unknown
+ARG APP_SOURCE_REVISION=
+RUN printf '%s\n%s\n' "$APP_BUILD_VERSION" "$APP_SOURCE_REVISION" > /app/src/finance_quant/web/_build_identity
+LABEL org.opencontainers.image.version="$APP_BUILD_VERSION" \
+      org.opencontainers.image.revision="$APP_SOURCE_REVISION"
 USER quant
 EXPOSE 8000
 CMD ["python", "-m", "finance_quant.server", "api"]

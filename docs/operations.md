@@ -14,6 +14,10 @@
 
 发布 workflow 是 `docker.yml`，触发为 `master` push、`v*` tag 或手动派发；测试 workflow 与 PR 检查见[测试指南](testing.md)。手动派发沿仓库支持的入口和当前授权执行，不能用 API 绕过权限。发布记录给出完整提交和 run 链接，不自动部署最新分支。
 
+部署后用只读 `GET /api/v1/version` 核应用身份。`vX.Y.Z` 标签推送构建（含预发行后缀）返回 `build_kind=release`、`release_version` 为完整标签、`source_revision` 为实际检出的完整提交。主干和手动构建返回 `build_kind=development`、`release_version=null` 及完整提交。未嵌入构建信息的本地运行返回 `build_kind=unknown`，两项身份字段为 `null`。
+
+对照 API 和 Worker 实际镜像 ID，再核该镜像的 `org.opencontainers.image.version` 与 `org.opencontainers.image.revision`。两标签与 HTTP 身份来自同一次构建输入，开发镜像的 OCI version 为 `development`。镜像 digest 仍用于固定部署产物。`/openapi.json` 的 `info.version` 表示 `/api/v1` 合约，顶层 `openapi` 表示 OpenAPI 规范版本。Python 包版本由 `pyproject.toml` 管理。旧镜像可能尚无版本接口，仍可按镜像标签和 digest 核对。
+
 发布说明（Release 正文/公开公告）的正文先落成纯文本文件再提交，推送前按字节自检：完整提交与镜像 `digest` 存在、无 C0 控制字符（`[\x00-\x08\x0B\x0C\x0E-\x1F]`）、代码片段用反引号。PowerShell 的双引号字符串会把反引号加字母当成转义（反引号加 a 是 BEL），会把以反引号开头的摘要静默改成控制字符加残缺文本；写正文用单引号 here-string，并在写盘后复查。
 
 ## 发布准入与版本核对
