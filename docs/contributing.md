@@ -58,11 +58,12 @@ stamp pr merge "$pr_number" -R "$repository" \
 
 ## 数据库迁移
 
-新增迁移时，以下位置必须一起更新，漏一处 CI 的启动检查或 `backup-restore` 作业会失败：
+新增迁移时需要手工更新两处：
 
 - `alembic/versions/<新版本>.py`：新迁移文件，`down_revision` 指向当前头；
 - `src/finance_quant/persistence/database.py` 的 `SCHEMA_REVISION`：应用只接受与其完全相等的库迁移版本，不匹配即拒绝启动；
-- `scripts/check_compose_startup.py` 的 `HEAD_REVISION`，以及该文件内 startup 探针迁移里 `down_revision` 的**字面量**（探针文本不是 f-string，写常量名会得到 `NameError`）。
 
-迁移只写增量、保证新库 `upgrade head` 与既有库升级都能跑通；涉及既有表结构变化的迁移要在 PR 说明里写清回滚口径，不能沿用“只新增表时可降级”的默认说法。部署顺序与回滚条件见[运维](operations.md#含新迁移的版本)。
+`scripts/check_compose_startup.py` 会读取 `database.py` 中的 `SCHEMA_REVISION` 并生成启动探针迁移，不需要手工同步探针常量或 `down_revision` 字面量。新增迁移后仍须复验探针覆盖新库启动、既有库升级和失败阻断路径。
+
+迁移只写增量、保证新库 `upgrade head` 与既有库升级都能跑通；涉及既有表结构变化的迁移要在 PR 说明里写清回滚口径，不能沿用“只新增表时可降级”的默认说法。部署顺序与回滚条件见[运维](operations.md#数据库迁移或布局变化)。
 

@@ -193,39 +193,28 @@ docker compose logs --tail=100 db storage-init migrate api worker
 
 ## 更新镜像
 
-首版流程仅适用于**现有 Compose 结构、数据库镜像、迁移定义、数据布局及运行身份兼容的应用镜像更新**。对照线上版本与最终完整候选提交的 Compose、Dockerfile、迁移及路径/检查实现，确认既有数据库已满足候选所需 schema，目录已按候选实际非 root 身份就绪，才可跳过执行 migrate/storage-init。首次部署或任一条件不满足时走单独验证的准备/迁移流程；不能先覆盖线上 Compose 再记录旧配置。
+兼容镜像更新流程仅适用于**现有 Compose 结构、数据库镜像、迁移定义、数据布局及运行身份兼容的应用镜像更新**。对照线上版本与最终完整候选提交的 Compose、Dockerfile、迁移及路径/检查实现，确认既有数据库已满足候选所需 schema，目录已按候选实际非 root 身份就绪，才可跳过执行 migrate/storage-init。首次部署或任一条件不满足时走单独验证的准备/迁移流程；不能先覆盖线上 Compose 再记录旧配置。
 
-### 含新迁移的版本
+### 数据库迁移或布局变化
 
-应用启动时会比较库的迁移版本与应用期望值（当前为 `0002_forward_registration`），**必须完全相等**，否则 api 拒绝启动并提示先迁移。因此包含新迁移的版本（例如引入前瞻登记两表的 `0002`）不能沿用只换 API 的兼容更新。
+兼容镜像更新段落只适用于 Compose、数据库镜像、迁移定义、数据布局及运行身份均兼容，且现有数据库已达到候选代码要求的版本。出现新迁移、数据库镜像或挂载布局变化时，不得沿用“只换 API”或跳过迁移的兼容流程。不得让旧 API/worker 与已升级的数据库并行服务。
 
-**推荐主路径：停 api/worker → 迁移 → 起新版**，即先 `docker compose stop -t 90 api worker`，再 `docker compose run --rm migrate`（或 `alembic upgrade head`），读 `alembic_version` 确认为目标头，最后起来候选镜像的服务并做只读冒烟 200。这样在迁移完成的瞬间不会留下一个“一重启就拒启”的旧 worker，也避免了“503 是不是故障”的误判。
+迁移发布必须按本次候选的源码、Compose 和目标数据库状态确定实际迁移头；本手册不把某个历史 revision 写成当前版本。顺序如下：
 
-如果必须缩短停机、选择“边跑边迁移再快速换 api”的方案，至少要写明并遵守：迁移完成到换完 api 的这段时间，旧容器**不得重启**（旧 worker 重启会在新库上被 `SchemaNotReady` 拒启，运行中的任务随之中断），并且依赖 `/health` 的监控对应时段按下线处理。
+1. 锁定经批准的完整候选提交和镜像 digest；核对线上 Compose、数据库镜像、目标库身份、挂载路径及实际 schema，并在受限目录保存可恢复的原 Compose、环境文件、目标信息和本次独立回退记录。
+2. 暂停人工提交并停用会自动提交工作的计划/定时器；等待在途任务收尾，实读任务状态确认 `queued` 与 `running` 都为零。按下方备份容量预检核对实际目标后，才停止 API 与 worker；随后创建一致备份并成功校验归档，保留备份和执行日志。
+3. 使用与候选 digest 匹配的 Compose 配置运行 `migrate` 服务执行本次迁移计划。随后从目标数据库实读迁移版本，并与候选源码声明的 `SCHEMA_REVISION` 核对；不能从主干版本号、旧文档或容器标签推定数据库状态。
+4. 以候选镜像的默认运行身份和实际挂载核验所需目录。`server check` 可创建缺失目录，且不证明既有目录可写；需要按已验证步骤用相同身份在实际挂载上做写入探针并清理。若数据库镜像、路径、schema 或身份任一项不符，保持停写并停止，不启动应用。
+5. 将候选 digest 应用于 API 与 worker；解析 Compose 后确认两个服务都指向完全相同的 digest。数据库保持原实例，只有迁移方案明确要求更换时才按独立方案处理。启动候选服务后核健康、schema、挂载、任务队列及只读页面/API。
+6. 任一步失败都保留现场，按本次已审核的回滚方案处理；不要临场拼 downgrade 命令或仅把应用镜像改回旧版。
 
-迁移完成后，只换 API 的路径仍然可用，但必须显式把更新工具的期望 schema 设为实际新头（不能再用默认的旧头）；更新工具本身不执行迁移，所以“迁移”与“换镜像”始终是两个独立步骤。
+`0002_forward_registration` 是一个特定历史迁移示例：仅对当时以 `0001_postgres` 为父版本、且只新增 `forward_registration` / `forward_attempt` 两表及索引的那次迁移，曾讨论过降级到 `0001_postgres`。这会删除两表及其中全部登记和尝试数据；只在确认两表从未写入且目标旧应用确实要求 `0001_postgres` 时才适用。它不是通用或默认回退策略，不能外推到其他迁移或数据结构；其他情形都应按目标候选版本与目标库实况独立评估备份恢复和回滚。
 
-使用内部只换 API 的更新脚本（不在本仓库）时，期望 schema 用环境变量传入，例如 `EXPECT_SCHEMA=0002_forward_registration`；它与库里的 `alembic_version` 不一致时，脚本会在改动任何服务之前停住并返回非零（安全，不是故障），这时先补迁移或核对目标版本。
+### 数据库版本不变的兼容镜像更新
 
-迁移后、换 api 前的窗口里，仍在运行的旧 api 的 `/api/v1/health` 会返回 **503**：这是旧的 schema 断言不再成立，不是故障，业务请求仍可处理、容器也不需要重启。不要据此回滚；依赖 `/health` 的监控或界面对应时段按下线处理，并尽量缩短迁移与替换的间隔。冒烟里把 503 记为“迁移版本与应用声明不一致”，不要当网络或进程故障排查。
+以下脚本只适用于数据库迁移版本保持不变的兼容镜像更新，不执行迁移。只有 Compose、数据库镜像、数据布局与运行身份兼容，且候选要求的 schema 已由目标库实读确认时才可使用；若本次发布包含迁移，跳过本小节脚本，按前文[数据库迁移或布局变化](#数据库迁移或布局变化)的独立顺序执行。
 
-换镜像本身不执行迁移：只换 API 的更新只有在候选镜像声明的迁移版本与库当前版本一致时才可用；两者不一致时先迁移再换。换镜像前后各记一次 `alembic_version` 与镜像声明的 `SCHEMA_REVISION` 入证据。
-
-回滚：库已升到新头后，不都能“改回旧镜像”，三条路径的代价不同，需在窗口前选定一条并写进清单：
-
-1. **降级** `alembic downgrade 0001_postgres`：删掉 `forward_registration` 与 `forward_attempt` 两张表。`0002` 只新增表与索引、未改既有表结构，因此仅在两张新表**无任何写入**时可接受；一旦已有登记或尝试记录，降级会丢用户数据，不得使用。
-2. **可接受新头的补丁镜像**：保留旧业务代码、`SCHEMA_REVISION` 改为新头。需提前构建、审批与验证，不能临场拼。
-3. **恢复到迁移前备份**（`0001`）后换回旧镜像：可行，但迁移后产生的数据全部丢失。
-
-无论选哪条，迁移前先做一次一致备份并记录；将来若有迁移修改既有表结构，本节口径需重写，不能沿用。
-
-**不要用整栈 `docker compose up -d` 回滚跳迁移的版本**：compose 的 `migrate` 服务会随 `up` 重建并执行旧镜像里的 `alembic upgrade head`，而库已停在更新的版本，旧代码里没有那个 revision，会报 `Can't locate revision identified by ...` 并非零退出；而 api/worker 依赖 `migrate` 成功，于是整栈起不来（比 503 更早、更容易误判成环境故障）。正确顺序是：先把库处理到目标镜像声明的版本（降级或恢复备份）→ 只替换目标服务（如 `docker compose ... up -d --no-deps --pull never api`）→ 冒烟 200。
-
-失败处理：看到 `migrate` 容器非零退出且日志里有 `Can't locate revision`，含义是“镜像与库的迁移版本不匹配”；处置是回滚库版本或换回匹配镜像，不是重建数据库。
-
-发布记录除原有字段外，一并写明本次的迁移头（或“未变”），不要靠事后推断。
-
-先完成[发布准入与版本核对](#发布准入与版本核对)，确认没有运行中的任务；在同一专用 Bash 终端沿已核函数继续。以下是发布专用停写步骤，不用例行备份替代。任一步失败立即退出，保留现场并由负责人处理；新开终端重新初始化及核验目标。
+先完成[发布准入与版本核对](#发布准入与版本核对)，暂停人工提交并停用会自动提交工作的计划/定时器，等待任务收尾且实读 `queued` 与 `running` 都为零；通过[备份容量预检](#备份容量预检)后再停写。在同一专用 Bash 终端沿已核函数继续。以下是数据库版本不变的发布停写步骤，不用例行备份替代。任一步失败立即退出，保留现场并由负责人处理；新开终端重新初始化及核验目标。
 
 ```sh
 set -euo pipefail
@@ -243,12 +232,17 @@ chmod 600 "$release_state/env.before"
 printf '%s\n' "$docker_context" "$docker_config" "$prod_dir" "$prod_project" "$prod_file" "$prod_env" \
   "$prod_storage" "$prod_backups" "$prod_restores" "$prod_postgres" "$expected_db" "$expected_user" \
   "$current_image" "$current_id" > "$release_state/targets.txt"
+printf '%s\n' "$db_id" > "$release_state/postgres-container.before"
+prod_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT system_identifier FROM pg_control_system()"' > "$release_state/postgres-system-id.before"
+prod_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT oid FROM pg_database WHERE datname=current_database()"' > "$release_state/database-oid.before"
+test -s "$release_state/postgres-system-id.before"
+test -s "$release_state/database-oid.before"
 prod_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT version_num FROM alembic_version"' > "$release_state/schema.before"
 test -s "$release_state/schema.before"
 db_image_before="$(dkr inspect "$db_id" --format '{{.Image}}')"
 test -n "$db_image_before"
 printf '%s\n' "$db_image_before" > "$release_state/database-image.before"
-(cd "$release_state" && sha256sum compose.before.yaml env.original env.before targets.txt schema.before database-image.before > checksums.sha256)
+(cd "$release_state" && sha256sum compose.before.yaml env.original env.before targets.txt schema.before database-image.before postgres-container.before postgres-system-id.before database-oid.before > checksums.sha256)
 printf '发布前恢复记录=%s\n' "$release_state"
 dkr pull "$release_image"  # 拉取失败时尚未停服务。
 cmp -s "$prod_file" "$release_state/compose.before.yaml"
@@ -328,7 +322,7 @@ prod_compose ps -a
 
 恢复记录在停写前保存原 Compose、固定旧 digest 的配置、实际目标及 schema。目录位于本机用户私有 state，放在仓库和应用数据目录之外；`env.before` 含本机凭据，不能贴到消息、PR、日志或附件，也不进入应用数据备份。保留记录至本批部署与回滚窗口结束，故障时据打印的实际路径进入下节，不依赖损坏的新配置或在线应用。
 
-备份、校验或切换失败时，本脚本不会自动重开旧服务；记录失败发生在修改 APP_IMAGE 或启动应用之前还是之后，由负责人核实兼容性后恢复服务或进入[回滚](#回滚)。
+备份、校验或切换失败时，本脚本不会自动重开旧服务；记录失败发生在修改 APP_IMAGE 或启动应用之前还是之后。恢复旧服务前，先确认本项目的 maintenance 容器/进程和备份进程均已退出，并从 PostgreSQL 确认 worker 与 maintenance 独占 advisory lock 均已释放。连接中断或锁状态不能确认时保持停机，不能直接启动旧 worker；由负责人核实目标和兼容性后进入[回滚](#回滚)。
 
 ### 部署后核验
 
@@ -348,7 +342,7 @@ prod_compose exec -T worker python -c 'from finance_quant.provenance import sour
 
 ### 更新后继续未完成下载
 
-保留 `.env` 中的数据库配置和 `POSTGRES_DATA_ROOT`、`STORAGE_ROOT` 路径；不要清理数据库、`storage`、原始响应或下载计划。更新应用只需改 `APP_IMAGE`，使用 GitHub Actions 已成功发布且包含目标修复的标签或 digest。仅修改本地代码、重启旧镜像或拉取同一个固定旧标签不会获得修复。
+仅在数据库 schema 未变且 Compose、数据库镜像、数据布局与运行身份均兼容时，才可保留 `.env` 中的数据库配置和 `POSTGRES_DATA_ROOT`、`STORAGE_ROOT` 路径并只改 `APP_IMAGE`。含迁移或上述任一条件变化的版本必须走对应的独立发布与回退方案。使用 GitHub Actions 已成功发布且包含目标修复的标签或 digest；仅修改本地代码、重启旧镜像或拉取同一个固定旧标签不会获得修复。
 
 容器健康后，打开“数据管理 → 统一更新”，在原任务的“统一更新记录”中点击“续传”。单独创建的行情任务在“行情下载 → 下载记录”中续传。程序复用原计划、完成断点和接口缓存，保留成功的数据与研究结果；校验规则更新后，未完成候选会用新规则重新核验，必要时补查缺失历史。
 
@@ -360,7 +354,9 @@ prod_compose exec -T worker python -c 'from finance_quant.provenance import sour
 
 ## 回滚
 
-发布失败后，API/worker 可能已停止或只启动一部分，**不要重跑要求健康应用在线的发布预检**。使用本次发布前保存的恢复记录，允许应用容器缺席或镜像混合；必须核固定 Docker 目标、仍在线的数据库及业务挂载，且没有正在执行的 migrate。下列故障态入口不读取损坏的新 `.env` 或新 Compose：
+以下故障态脚本仅适用于[数据库版本不变的兼容镜像更新](#数据库版本不变的兼容镜像更新)，且只在该流程已生成的 `release_state` 记录上执行。它不能回滚或恢复迁移发布；迁移发布按下文[迁移发布回退](#迁移发布回退)使用独立备份恢复入口和记录。
+
+发布失败后，API/worker 可能已停止或只启动一部分，**不要重跑要求健康应用在线的发布预检**。在故障态回退前暂停人工和自动提交，等待 `queued`/`running` 任务归零，并确认没有备份作业仍在运行；健康的空闲 worker 可以暂时保持在线并持有队列锁。使用本次发布前保存的恢复记录，允许应用容器缺席或镜像混合；必须核固定 Docker 目标、仍在线的数据库及业务挂载，且没有正在执行的 migrate/maintenance。下面先在停服务前重核目标与 maintenance 状态，停止 API/worker 后再确认所有应用/维护容器已停、数据库身份未变且两把锁已释放，才可替换配置。故障态入口不读取损坏的新 `.env` 或新 Compose：
 
 ```sh
 set -euo pipefail
@@ -387,11 +383,14 @@ assert_read_equals() {
   test "$actual_output" = "$expected_output"
 }
 verify_fault_target() {
-  local active_migrations app_ids app_id service expected_db_image
+  local active_migrations active_maintenance maintenance_locks app_ids app_id service expected_db_image
   active_migrations="$(dkr ps -q --filter "label=com.docker.compose.project=$prod_project" --filter label=com.docker.compose.service=migrate)" || return $?
   test -z "$active_migrations" || return 1
+  active_maintenance="$(dkr ps -q --filter "label=com.docker.compose.project=$prod_project" --filter label=com.docker.compose.service=maintenance)" || return $?
+  test -z "$active_maintenance" || return 1
   db_id="$(saved_compose ps -q db)" || return $?
   test -n "$db_id" || return 1
+  assert_read_equals "$(cat "$release_state/postgres-container.before")" printf '%s\n' "$db_id" || return $?
   expected_db_image="$(cat "$release_state/database-image.before")" || return $?
   test -n "$expected_db_image" || return 1
   assert_read_equals healthy dkr inspect "$db_id" --format '{{.State.Health.Status}}' || return $?
@@ -407,8 +406,23 @@ verify_fault_target() {
   done
   actual_identity="$(saved_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT current_database(), current_user"')" || return $?
   test "$actual_identity" = "$expected_db|$expected_user" || return 1
+  actual_system_id="$(saved_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT system_identifier FROM pg_control_system()"')" || return $?
+  test "$actual_system_id" = "$(cat "$release_state/postgres-system-id.before")" || return 1
+  actual_database_oid="$(saved_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT oid FROM pg_database WHERE datname=current_database()"')" || return $?
+  test "$actual_database_oid" = "$(cat "$release_state/database-oid.before")" || return 1
+  maintenance_locks="$(saved_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT count(*) FROM pg_locks WHERE locktype = '\''advisory'\'' AND database = (SELECT oid FROM pg_database WHERE datname=current_database()) AND classid = 0 AND objid = 663420121 AND objsubid = 1 AND granted"')" || return $?
+  test "$maintenance_locks" = 0 || return 1
   schema_now="$(saved_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT version_num FROM alembic_version"')" || return $?
   test -n "$schema_now"
+}
+verify_stopped_apps() {
+  local app_ids service active_locks
+  for service in api worker migrate maintenance; do
+    app_ids="$(dkr ps -q --filter "label=com.docker.compose.project=$prod_project" --filter "label=com.docker.compose.service=$service")" || return $?
+    test -z "$app_ids" || return 1
+  done
+  active_locks="$(saved_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT count(*) FROM pg_locks WHERE locktype = '\''advisory'\'' AND database = (SELECT oid FROM pg_database WHERE datname=current_database()) AND classid = 0 AND objid IN (663420119, 663420121) AND objsubid = 1 AND granted"')" || return $?
+  test "$active_locks" = 0 || return 1
 }
 saved_compose config --quiet
 verify_fault_target
@@ -434,8 +448,11 @@ else
   cached_id="$(dkr image inspect "$current_image" --format '{{.Id}}')"
   test "$cached_id" = "$current_id"
 fi
+# 人工批准后、停服务前再次核目标；允许已识别的空闲 worker 持有自己的队列锁。
+verify_fault_target
 saved_compose stop -t 90 worker api
-# 人工判断之后、替换配置之前，重新读取实际状态并匹配本次判断。
+# 停止后重新核目标；在线 worker 此时不再是合法状态，两把锁都必须释放。
+verify_stopped_apps
 verify_fault_target
 test "$schema_now" = "$(cat "$release_state/schema.before")"
 grep -Fx "schema=$schema_now" "$decision" >/dev/null
@@ -466,6 +483,12 @@ prod_compose up -d --no-deps --pull never --wait --wait-timeout 180 api worker
 镜像回滚不会自动回滚数据库。存在迁移而未证明向后兼容时，不只切旧镜像；使用部署前已校验备份，按[恢复](#恢复)在独立空数据库和空存储中恢复、验证，再由负责人切换访问。不要先 migrate 空目标，也不要在现有业务目录上覆盖恢复。迁移应采用向前兼容的扩展/收缩方式；删除列、修改字段类型等破坏性操作拆分到后续版本。
 
 回滚后再次核版本、health、server check、既有结果与页面；记录原因、恢复点与未恢复的新数据范围。旧环境和失败现场先保留以供排查，不能把重新建库当作无损回滚。
+
+### 迁移发布回退
+
+本节上方的 `release_state` 故障态脚本只用于数据库版本不变的兼容镜像更新。迁移发布不能调用它：该脚本所需记录由兼容更新脚本生成，而迁移发布必须在停写前单独建立受限的 `migration-state` 记录。至少保存原 Compose 与环境文件、旧/候选应用 digest、数据库容器 ID、PostgreSQL `system_identifier`、目标数据库 OID/名称/用户、数据库与存储挂载源、迁移前 schema、迁移尝试及其结果、备份目录和校验结果（含 manifest 哈希）；保护其中的凭据，记录目录不得放在仓库或业务数据目录。
+
+迁移失败时暂停人工提交及自动计划，确认 `queued`/`running` 为零后停止 API/worker；等待 migrate、maintenance 容器和备份进程全部退出，并从目标库确认 worker 与 maintenance advisory lock 已释放。不要把旧镜像直接接到迁移后的数据库。用 `migration-state` 中已校验的迁移前备份，按[恢复流程](#恢复)恢复到独立空数据库和空存储，再核 schema、数据库/实例身份、挂载及应用健康。仅在此前已审定的切换方案明确目标并由负责人批准后，才将流量切到这套恢复环境及匹配的旧应用 digest。恢复或身份核对失败时保持停机并保留原现场，不执行临场 downgrade。
 
 ## 日志与状态
 
@@ -523,6 +546,10 @@ ssh -N -L 8000:127.0.0.1:8000 用户名@服务器地址
 网页“数据管理 → 备份与恢复”提供创建、校验和恢复入口，风格与其他数据页面一致。后台任务与行情更新共用串行 worker，备份执行期间阻止 API 写入；无需在网页操作时停掉 worker。下列命令行方式则需要先停止 API 与 worker。
 
 创建备份**不做跨请求去重**：每次提交都会新建一个任务与一个归档，重复点击会在串行 worker 里排队执行多次完整备份，占用相应时间与磁盘。需要单份归档时，先确认前一条已完成再提交；窗口内不要把重复备份当成“同一条任务”。
+
+### 备份容量预检
+
+每次创建前按 Compose 与路径配置实读 PostgreSQL 数据目录/WAL、`STORAGE_ROOT` 和 `BACKUP_ROOT` 的主机路径及实际挂载；从本次数据库规模、存储树文件清单/字节总量和 tar 元数据开销估算 `database.dump`、未压缩 `storage.tar` 与 `manifest.json` 三项写入量，再加经审批的安全余量。上一份已校验归档的三项实际字节数只能交叉核对，不能单独代替本次估算；若本次 tar 估值高于上一份（最近一次复核约高 13.8%），按本次较大估值预算，13.8% 不是通用增长系数。若数据库、存储与备份路径共用文件系统，合并该文件系统上全部预计写入量再比较可用字节，不得重复计算同一份空间。对每个实际目标挂载分别核可用字节与 inode（例如 `df -B1` 和 `df -Pi`），记录路径/挂载绑定、三项估算、安全余量、实测值和时间。目标绑定不清、依据不足或任一文件系统余量不足时，不创建备份；先释放经确认可清理的旧归档或调整目标，再重新实测。
 
 下面是**例行备份**：完成后恢复原服务，不用于发布停写窗口。发布时使用上文[更新镜像](#更新镜像)的专用顺序。停止 API 与 worker 后执行；数据库保持运行。备份命令会检查 worker 互斥锁并阻止 API 写入，不会仅凭“当前没有运行中的任务”判断一致性：
 
