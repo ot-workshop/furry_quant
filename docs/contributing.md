@@ -33,6 +33,29 @@
 
 每个可核验的小目标完成后，维护者向用户给出入口、样例、版本及限制。实质版本更新通过 GitHub Release 记录变更、测试、完整提交、镜像 digest 和部署状态；计划版本号不等于已经发布的 Release。
 
+## PR 标题、说明与 squash 提交
+
+- PR 标题、说明以及 squash 提交的 subject 和 body 均使用英文。新 PR 标题和 squash subject 以 `type(module): summary` 开头；已打开的 PR 在合并前也更新为该格式。
+- `type` 按改动选择：`feat` 新能力、`fix` 修复、`refactor` 保持行为的重构、`perf` 性能改进、`docs` 文档、`test` 仅测试、`ci` workflow、`build` 或 `chore` 构建/依赖/维护。
+- `module` 使用主要受影响的模块名，必要时用小写连字符连接，例如 `backtest`、`formula`、`forward-validation`。`summary` 以英文动作动词开头，单行描述改动，不加句末句点。
+
+```text
+feat(backtest): add result recovery
+fix(formula): preserve drafts after a validation error
+docs(contributing): define pull request and squash commit format
+```
+
+PR 说明应写明改动及其影响。在 `Verification` 小节列出已运行的检查及结果，适用时链接 CI，并指出仍待完成的检查。涉及迁移、部署或兼容性时，说明受影响行为和回滚要求。
+
+合并前，作者核对 PR 标题和说明。维护者 squash 合并前核对已批准的 head、当前 base 和必需检查，并显式将已批准的英文 PR 标题用作 squash subject，显式填写含 PR 编号的英文 body；Git 历史需要保留理由或迁移指引时，也写入 body。合并后核对实际提交的 subject、parent 和 tree 与评审时批准的合并结果一致。既有提交保留原提交信息。
+
+```sh
+stamp pr merge "$pr_number" -R "$repository" \
+  --head "$approved_head" --base "$reviewed_base" --method squash \
+  --subject "feat(backtest): add result recovery" \
+  --body "Pull request #$pr_number."
+```
+
 ## 数据库迁移
 
 新增迁移时，以下位置必须一起更新，漏一处 CI 的启动检查或 `backup-restore` 作业会失败：
