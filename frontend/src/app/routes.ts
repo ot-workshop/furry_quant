@@ -146,7 +146,8 @@ export const paths = {
   newForwardRegistration: () => "/forward-registrations/new",
   forwardRegistration: (id: string) => `/forward-registrations/${encode(id)}`,
   tasks: (focus?: string) => `/tasks${focus ? `?focus=${encode(focus)}` : ""}`,
-  backtests: () => "/backtests",
+  backtests: (state?: "soft_deleted") =>
+    state ? "/backtests?state=soft_deleted" : "/backtests",
   backtest: (id: string, tab?: string) =>
     `/backtests/${encode(id)}${tab ? `/${encode(tab)}` : ""}`,
   factors: (

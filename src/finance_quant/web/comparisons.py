@@ -22,6 +22,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from finance_quant.data.symbols import from_qlib
+from finance_quant.persistence.results import PgResultStore
 
 SAME = "same"
 DIFFERENT = "different"
@@ -656,7 +657,7 @@ def _recipe(document: dict) -> Any:
 DETAIL_KEYS = ("equity", "trades", "positions", "orders", "tables")
 
 
-def project_document(store, category: str, run_id: str) -> dict[str, Any]:
+def project_document(store, category: str, run_id: str, *, public: bool = False) -> dict[str, Any]:
     """One read of a stored document without its detail series.
 
     PostgreSQL stores implement ``project`` (explicit columns, excluded from the
@@ -666,6 +667,8 @@ def project_document(store, category: str, run_id: str) -> dict[str, Any]:
 
     project = getattr(store, "project", None)
     if callable(project):
+        if public and isinstance(store, PgResultStore):
+            return store.project(category, run_id, public=True)
         return project(category, run_id)
     document = json.loads(store.path(category, run_id).read_text(encoding="utf-8"))
     if not isinstance(document, dict):
@@ -738,7 +741,7 @@ def comparison_router(store) -> APIRouter:
 
         document: dict[str, Any] | None
         try:
-            document = project_document(store, "backtests", run_id)
+            document = project_document(store, "backtests", run_id, public=True)
         except FileNotFoundError:
             raise HTTPException(404, f"回测结果不存在：{run_id}") from None
         except (OSError, ValueError, KeyError, TypeError, AttributeError):

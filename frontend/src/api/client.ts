@@ -86,8 +86,8 @@ export const api = {
   factorTableUrl: (runId: string, name: "history" | "diagnostics") =>
     `${API_BASE}/factor-runs/${id(runId)}/tables/${name}`,
 
-  backtests: (signal?: AbortSignal) =>
-    request<BacktestList>("/backtests", { signal }),
+  backtests: (signal?: AbortSignal, state?: "active" | "soft_deleted") =>
+    request<BacktestList>(`/backtests${query({ state })}`, { signal }),
   backtest: (runId: string, signal?: AbortSignal) =>
     request<BacktestDetail>(`/backtests/${id(runId)}`, { signal }),
   equity: (runId: string, signal?: AbortSignal) =>

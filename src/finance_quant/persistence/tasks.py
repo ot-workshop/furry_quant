@@ -12,6 +12,7 @@ from sqlalchemy import func, select, text, update
 
 from finance_quant.task_contracts import FORWARD_ATTEMPT_KINDS, TaskConflict, submission_fingerprint
 
+from .backtest_lifecycle import require_active_backtests
 from .database import check_schema, make_engine
 from .schema import forward_attempt
 from .schema import research_task as task
@@ -329,7 +330,10 @@ class PgTaskStore:
         statement = update(task).where(task.c.id == identifier, task.c.status == "running").values(**values)
 
         def finish_in(connection):
-            if status != "succeeded":
+            if status == "succeeded":
+                if result and (run_id := result.get("backtest_run_id")):
+                    require_active_backtests(connection, [run_id])
+            else:
                 mode = connection.scalar(select(task.c.execution["mode"].astext).where(task.c.id == identifier))
                 kind = FORWARD_ATTEMPT_KINDS.get(mode)
                 if kind is not None:

@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     MetaData,
@@ -16,6 +17,7 @@ from sqlalchemy import (
     Table,
     Text,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -284,6 +286,44 @@ research_run = Table(
     Column("document_sha256", String(64), nullable=False),
     timestamp("created_at", nullable=False, server_default=func.now()),
 )
+Index(
+    "ix_research_run_experiment_backtests",
+    text("(payload -> 'rows') jsonb_path_ops"),
+    _table=research_run,
+    postgresql_using="gin",
+    postgresql_where=text("category = 'experiments'"),
+)
+backtest_lifecycle = Table(
+    "backtest_lifecycle",
+    metadata,
+    Column("run_id", String(100), primary_key=True),
+    Column("state", String(12), nullable=False),
+    Column("version", Integer, nullable=False),
+    timestamp("hidden_at"),
+    timestamp("retain_until"),
+    CheckConstraint("version > 0", name="ck_backtest_lifecycle_version"),
+    CheckConstraint(
+        "(state = 'active' AND hidden_at IS NULL AND retain_until IS NULL) OR "
+        "(state = 'soft_deleted' AND hidden_at IS NOT NULL AND retain_until >= hidden_at AND retain_until IS NOT NULL) OR "
+        "state = 'purged'",
+        name="ck_backtest_lifecycle_state",
+    ),
+)
+backtest_lifecycle_audit = Table(
+    "backtest_lifecycle_audit",
+    metadata,
+    Column("id", BigInteger, Identity(), primary_key=True),
+    Column("run_id", String(100), nullable=False),
+    Column("action", String(8), nullable=False),
+    Column("outcome", String(16), nullable=False),
+    Column("requested_version", Integer, nullable=False),
+    Column("version", Integer),
+    Column("request_id", String(32), nullable=False, unique=True),
+    Column("actor", Text, nullable=False),
+    timestamp("occurred_at", nullable=False),
+)
+Index("ix_backtest_lifecycle_audit_run", backtest_lifecycle_audit.c.run_id, backtest_lifecycle_audit.c.id)
+
 run_metrics = Table(
     "run_metrics",
     metadata,

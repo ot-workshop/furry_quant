@@ -52,9 +52,11 @@ function Page({ route }: { route: Route }) {
       );
     case "backtests":
       return first ? (
-        <BacktestDetailPage id={first} tab={second ?? "overview"} />
+        <BacktestDetailPage key={first} id={first} tab={second ?? "overview"} />
       ) : (
-        <BacktestListPage />
+        <BacktestListPage
+          removed={route.search.get("state") === "soft_deleted"}
+        />
       );
     case "factors":
       return <FactorsPage search={route.search} />;

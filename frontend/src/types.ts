@@ -202,6 +202,7 @@ export interface BacktestSummary {
 export interface BacktestList {
   items: BacktestSummary[];
   total: number;
+  lifecycle_available?: boolean;
 }
 
 export interface BacktestDetail {

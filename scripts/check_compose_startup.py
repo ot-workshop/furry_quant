@@ -7,6 +7,7 @@ project, network and volumes; no deployment .env or host data is mounted.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import subprocess
@@ -28,6 +29,7 @@ CONFIG_KEYS = {
     "HTTP_PORT",
     "HTTP_BIND_HOST",
     "ALLOWED_ORIGINS",
+    "BACKTEST_RETENTION_DAYS",
     "TUSHARE_TOKEN",
     "TUSHARE_HTTP_URL",
 }
@@ -48,7 +50,20 @@ def execute(arguments, *, input_text=None, check=True, timeout=240):
     return result
 
 
-HEAD_REVISION = "0003_formula_library"
+def application_revision():
+    source = PROJECT / "src/finance_quant/persistence/database.py"
+    for statement in ast.parse(source.read_text(encoding="utf-8")).body:
+        if isinstance(statement, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "SCHEMA_REVISION" for target in statement.targets
+        ):
+            revision = ast.literal_eval(statement.value)
+            if isinstance(revision, str) and revision:
+                return revision
+    raise ValueError(f"Missing literal SCHEMA_REVISION in {source}")
+
+
+HEAD_REVISION = application_revision()
+PROBE_REVISION = "startup_probe_v2"
 
 
 class Stack:
@@ -152,7 +167,8 @@ class Stack:
                 assert container["RestartCount"] == 0, service + " restarted during startup"
         endpoint = self.run("port", "api", "8000").stdout.strip()
         with urllib.request.urlopen("http://" + endpoint + "/api/v1/health", timeout=5) as response:
-            assert json.load(response)["status"] == "ok"
+            health = json.load(response)
+        assert health["status"] == "ok" and health["revision"] == revision, health
         assert self.sql("SELECT version_num FROM alembic_version;") == revision
 
     def sql(self, query):
@@ -193,11 +209,11 @@ def upgrade_image(directory, image):
     root = directory / "upgrade"
     root.mkdir()
     (root / "9000_startup_probe.py").write_text(
-        """from alembic import op
+        f"""from alembic import op
 import sqlalchemy as sa
 
-revision = "startup_probe_v2"
-down_revision = "0003_formula_library"
+revision = {PROBE_REVISION!r}
+down_revision = {HEAD_REVISION!r}
 branch_labels = None
 depends_on = None
 
@@ -209,12 +225,21 @@ def downgrade():
 """,
         encoding="utf-8",
     )
+    source_patch = (
+        "from pathlib import Path; "
+        "path = Path('/app/src/finance_quant/persistence/database.py'); "
+        "source = path.read_text(encoding='utf-8'); "
+        f"old = {HEAD_REVISION!r}; "
+        "assert source.count(old) == 1, 'Probe image schema differs from checkout'; "
+        f"path.write_text(source.replace(old, {PROBE_REVISION!r}, 1), encoding='utf-8')"
+    )
+    run_patch = json.dumps(["python", "-c", source_patch])
     (root / "Dockerfile").write_text(
-        """ARG BASE_IMAGE
-FROM ${BASE_IMAGE}
+        f"""ARG BASE_IMAGE
+FROM ${{BASE_IMAGE}}
 USER root
 COPY 9000_startup_probe.py /app/alembic/versions/
-RUN python -c "from pathlib import Path; p = Path('/app/src/finance_quant/persistence/database.py'); p.write_text(p.read_text().replace('0003_formula_library', 'startup_probe_v2'))"
+RUN {run_patch}
 USER quant
 """,
         encoding="utf-8",
@@ -268,7 +293,7 @@ def startup_and_upgrade(stack, directory):
         stack.image = upgraded
         stack.configure()
         stack.run("up", "-d")
-        stack.ready("startup_probe_v2")
+        stack.ready(PROBE_REVISION)
         assert stack.sql("SELECT to_regclass('compose_upgrade_probe') IS NOT NULL;") == "t"
         assert stack.sql("SELECT value FROM compose_startup_probe;") == "kept"
         probe = "from pathlib import Path; assert all(Path(p, 'startup-probe').read_text() == 'kept' for p in ['/app/storage', '/backups', '/restores'])"

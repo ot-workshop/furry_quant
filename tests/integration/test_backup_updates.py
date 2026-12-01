@@ -5,6 +5,9 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from test_backtest_lifecycle_postgres import PATH, RUN, inventory, mutate
+from test_backtest_lifecycle_postgres import document as backtest_document
+from test_backtest_lifecycle_postgres import setup as setup_lifecycle
 from test_data_updates import CombinedProvider, spec
 from test_joint_data import Secondary
 
@@ -25,6 +28,7 @@ from finance_quant.persistence import database
 from finance_quant.persistence.maintenance import write_gate
 from finance_quant.persistence.market import MarketRepository
 from finance_quant.persistence.results import PgResultStore
+from finance_quant.persistence.schema import research_run
 from finance_quant.persistence.tasks import PgTaskStore, worker_lock
 
 
@@ -204,3 +208,51 @@ def test_web_maintenance_queue_creates_verifies_and_restores_separate_database(e
         with source.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
             assert name.startswith("fq_restore_")
             connection.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+def test_full_backup_restores_visibility_from_its_own_snapshot(empty_databases, tmp_path, monkeypatch, hidden):
+    source, target = empty_databases
+    source_root = tmp_path / "source"
+    configure(monkeypatch, source_root, source)
+    command.upgrade(Config("alembic.ini"), "0003_formula_library")
+    store, _, client = setup_lifecycle(source_root, source)
+    store.publish("backtests", RUN, backtest_document(RUN))
+    original = store.digest("backtests", RUN)
+    legacy = RUN + "-legacy-reference"
+    store.publish("backtests", legacy, backtest_document(legacy, positions=False))
+    with source.begin() as connection:
+        connection.execute(
+            research_run.insert().values(
+                id="legacy-experiment",
+                category="experiments",
+                name="legacy experiment",
+                status="succeeded",
+                summary={},
+                configuration={},
+                metadata={"name": "legacy experiment", "validation_kind": "retrospective_split"},
+                payload={"rows": [{"backtest_run_id": legacy}]},
+                document_sha256="0" * 64,
+            )
+        )
+    command.upgrade(Config("alembic.ini"), "head")
+    assert client.get(PATH + "/lifecycle").json()["version"] == 0
+    assert mutate(client, "hide", 0, legacy).json()["references"][0]["id"] == "legacy-experiment"
+    if hidden:
+        assert mutate(client, "hide", 0).status_code == 200
+    snapshot = client.get(PATH + "/lifecycle").json()
+    directory = tmp_path / "backup"
+    backup.create(directory, root=source_root, engine=source)
+    expected_files = inventory(directory)
+    original_files = inventory(source_root)
+
+    assert mutate(client, "restore" if hidden else "hide", snapshot["version"]).status_code == 200
+    restored_root = tmp_path / "restored"
+    backup.restore(directory, root=restored_root, engine=target)
+    _, _, restored = setup_lifecycle(restored_root, target)
+    assert database.check_schema(target)["revision"] == "0004_backtest_lifecycle"
+    assert restored.get(PATH + "/lifecycle").json() == snapshot
+    assert restored.get(PATH).status_code == (404 if hidden else 200)
+    assert PgResultStore(restored_root / "runs", engine=target).digest("backtests", RUN) == original
+    assert inventory(restored_root) == original_files
+    assert inventory(directory) == expected_files

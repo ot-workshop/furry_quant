@@ -7,6 +7,7 @@ export class ApiError extends Error {
     message: string,
     status: number,
     readonly code?: string,
+    readonly payload?: unknown,
   ) {
     super(message);
     this.name = "ApiError";
@@ -72,18 +73,20 @@ export async function requestWithStatus<T>(
   if (!response.ok) {
     let detail = `请求失败（HTTP ${response.status}）`;
     let code: string | undefined;
+    let errorPayload: unknown;
     try {
       const payload = (await response.json()) as {
         detail?: unknown;
         code?: unknown;
       };
+      errorPayload = payload;
       if (typeof payload.code === "string") code = payload.code;
       if (typeof payload.detail === "string" && payload.detail.trim())
         detail = payload.detail;
     } catch {
       /* non-JSON error bodies keep the generic message */
     }
-    throw new ApiError(detail, response.status, code);
+    throw new ApiError(detail, response.status, code, errorPayload);
   }
   try {
     return { status: response.status, data: (await response.json()) as T };

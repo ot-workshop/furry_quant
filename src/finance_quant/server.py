@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import uvicorn
@@ -108,6 +109,14 @@ def create_http_app():
     check_schema(engine)
     root, runs, data = paths()
 
+    try:
+        retention_days = int(os.environ.get("BACKTEST_RETENTION_DAYS", "7"))
+        if retention_days < 0:
+            raise ValueError
+        datetime.now(timezone.utc) + timedelta(days=retention_days)
+    except (ValueError, OverflowError):
+        raise ValueError("BACKTEST_RETENTION_DAYS 必须是有效的非负整数天数") from None
+
     return create_app(
         result_store=PgResultStore(runs, engine=engine, storage_root=root),
         task_service=TaskService(runs, data, task_store=PgTaskStore(runs, engine=engine)),
@@ -115,6 +124,7 @@ def create_http_app():
         market_status=market_status,
         market_summary=market_summary,
         formula_inference=FormulaDraftInference.from_environment(os.environ),
+        backtest_retention_days=retention_days,
     )
 
 
