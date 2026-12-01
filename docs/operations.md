@@ -356,7 +356,7 @@ prod_compose exec -T worker python -c 'from finance_quant.provenance import sour
 
 以下故障态脚本仅适用于[数据库版本不变的兼容镜像更新](#数据库版本不变的兼容镜像更新)，且只在该流程已生成的 `release_state` 记录上执行。它不能回滚或恢复迁移发布；迁移发布按下文[迁移发布回退](#迁移发布回退)使用独立备份恢复入口和记录。
 
-发布失败后，API/worker 可能已停止或只启动一部分，**不要重跑要求健康应用在线的发布预检**。使用本次发布前保存的恢复记录，允许应用容器缺席或镜像混合；必须核固定 Docker 目标、仍在线的数据库及业务挂载，且没有正在执行的 migrate。下列故障态入口不读取损坏的新 `.env` 或新 Compose：
+发布失败后，API/worker 可能已停止或只启动一部分，**不要重跑要求健康应用在线的发布预检**。在故障态回退前暂停人工和自动提交，等待 `queued`/`running` 任务归零，并确认没有备份作业仍在运行；健康的空闲 worker 可以暂时保持在线并持有队列锁。使用本次发布前保存的恢复记录，允许应用容器缺席或镜像混合；必须核固定 Docker 目标、仍在线的数据库及业务挂载，且没有正在执行的 migrate/maintenance。下面先在停服务前重核目标与 maintenance 状态，停止 API/worker 后再确认所有应用/维护容器已停、数据库身份未变且两把锁已释放，才可替换配置。故障态入口不读取损坏的新 `.env` 或新 Compose：
 
 ```sh
 set -euo pipefail
@@ -383,7 +383,7 @@ assert_read_equals() {
   test "$actual_output" = "$expected_output"
 }
 verify_fault_target() {
-  local active_migrations active_maintenance active_locks app_ids app_id service expected_db_image
+  local active_migrations active_maintenance maintenance_locks app_ids app_id service expected_db_image
   active_migrations="$(dkr ps -q --filter "label=com.docker.compose.project=$prod_project" --filter label=com.docker.compose.service=migrate)" || return $?
   test -z "$active_migrations" || return 1
   active_maintenance="$(dkr ps -q --filter "label=com.docker.compose.project=$prod_project" --filter label=com.docker.compose.service=maintenance)" || return $?
@@ -410,10 +410,19 @@ verify_fault_target() {
   test "$actual_system_id" = "$(cat "$release_state/postgres-system-id.before")" || return 1
   actual_database_oid="$(saved_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT oid FROM pg_database WHERE datname=current_database()"')" || return $?
   test "$actual_database_oid" = "$(cat "$release_state/database-oid.before")" || return 1
-  active_locks="$(saved_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT count(*) FROM pg_locks WHERE locktype = '\''advisory'\'' AND classid = 0 AND objid IN (663420119, 663420121) AND objsubid = 1 AND granted"')" || return $?
-  test "$active_locks" = 0 || return 1
+  maintenance_locks="$(saved_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT count(*) FROM pg_locks WHERE locktype = '\''advisory'\'' AND classid = 0 AND objid = 663420121 AND objsubid = 1 AND granted"')" || return $?
+  test "$maintenance_locks" = 0 || return 1
   schema_now="$(saved_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT version_num FROM alembic_version"')" || return $?
   test -n "$schema_now"
+}
+verify_stopped_apps() {
+  local app_ids service active_locks
+  for service in api worker migrate maintenance; do
+    app_ids="$(dkr ps -q --filter "label=com.docker.compose.project=$prod_project" --filter "label=com.docker.compose.service=$service")" || return $?
+    test -z "$app_ids" || return 1
+  done
+  active_locks="$(saved_compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT count(*) FROM pg_locks WHERE locktype = '\''advisory'\'' AND classid = 0 AND objid IN (663420119, 663420121) AND objsubid = 1 AND granted"')" || return $?
+  test "$active_locks" = 0 || return 1
 }
 saved_compose config --quiet
 verify_fault_target
@@ -439,8 +448,11 @@ else
   cached_id="$(dkr image inspect "$current_image" --format '{{.Id}}')"
   test "$cached_id" = "$current_id"
 fi
+# 人工批准后、停服务前再次核目标；允许已识别的空闲 worker 持有自己的队列锁。
+verify_fault_target
 saved_compose stop -t 90 worker api
-# 人工判断之后、替换配置之前，重新读取实际状态并匹配本次判断。
+# 停止后重新核目标；在线 worker 此时不再是合法状态，两把锁都必须释放。
+verify_stopped_apps
 verify_fault_target
 test "$schema_now" = "$(cat "$release_state/schema.before")"
 grep -Fx "schema=$schema_now" "$decision" >/dev/null
@@ -537,7 +549,7 @@ ssh -N -L 8000:127.0.0.1:8000 用户名@服务器地址
 
 ### 备份容量预检
 
-每次创建前都按 Compose 和路径配置实读 PostgreSQL 数据目录/WAL、`STORAGE_ROOT` 与 `BACKUP_ROOT` 的主机路径，确认各自落在哪个实际挂载。使用已有完整备份的 `database.dump`、`storage.tar` 和 `manifest.json` 实际字节数，或经验证的更保守估算；同时考虑本次数据增长和安全余量。数据库 dump、未压缩存储 tar 与 manifest 写入备份目标；若数据库、存储和备份路径共用文件系统，必须先汇总该文件系统的所有预计写入量，再与可用字节比较，不能把同一份可用空间重复计算。对每个实际目标挂载分别核可用字节和 inode（例如 `df -B1` 与 `df -Pi`），并记录路径到挂载的对应、预算、实测值与时间。容量不足、目标绑定不清或估算依据不足时，不创建备份；先释放经确认可清理的旧归档或调整目标，再重新实测。
+每次创建前按 Compose 与路径配置实读 PostgreSQL 数据目录/WAL、`STORAGE_ROOT` 和 `BACKUP_ROOT` 的主机路径及实际挂载；从本次数据库规模、存储树文件清单/字节总量和 tar 元数据开销估算 `database.dump`、未压缩 `storage.tar` 与 `manifest.json` 三项写入量，再加经审批的安全余量。上一份已校验归档的三项实际字节数只能交叉核对，不能单独代替本次估算；若本次 tar 估值高于上一份（最近一次复核约高 13.8%），按本次较大估值预算，13.8% 不是通用增长系数。若数据库、存储与备份路径共用文件系统，合并该文件系统上全部预计写入量再比较可用字节，不得重复计算同一份空间。对每个实际目标挂载分别核可用字节与 inode（例如 `df -B1` 和 `df -Pi`），记录路径/挂载绑定、三项估算、安全余量、实测值和时间。目标绑定不清、依据不足或任一文件系统余量不足时，不创建备份；先释放经确认可清理的旧归档或调整目标，再重新实测。
 
 下面是**例行备份**：完成后恢复原服务，不用于发布停写窗口。发布时使用上文[更新镜像](#更新镜像)的专用顺序。停止 API 与 worker 后执行；数据库保持运行。备份命令会检查 worker 互斥锁并阻止 API 写入，不会仅凭“当前没有运行中的任务”判断一致性：
 
