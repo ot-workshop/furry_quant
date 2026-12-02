@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -51,6 +52,91 @@ def queued(page, action, path):
         action()
     assert response.value.status == 202, response.value.text()
     return response.value.json()["id"]
+
+
+@pytest.mark.parametrize("width", (1440, 320))
+@pytest.mark.parametrize("theme", ("light", "dark"))
+def test_formula_syntax_reference_inserts_at_selection(engine, library, tmp_path, browser, width, theme):
+    mobile = width == 320
+    with (
+        serve(engine, tmp_path, data_root=tmp_path / "data") as origin,
+        browser.new_context(
+            viewport={"width": width, "height": 800},
+            is_mobile=mobile,
+            has_touch=mobile,
+            color_scheme=theme,
+        ) as context,
+    ):
+        page = context.new_page()
+        page.set_default_timeout(8000)
+        syntax_path = URL + "/syntax"
+        if width == 1440 and theme == "light":
+            page.route("**" + syntax_path, lambda route: route.fulfill(status=503, json={"detail": "目录暂不可用"}))
+        page.goto(origin + "/formulas")
+        reference = page.locator(".formula-syntax-reference")
+        disclosure = reference.locator("summary")
+        expression = page.get_by_role("textbox", name="表达式", exact=True)
+        close = reference.get_by_role("button", name="close", exact=True)
+        expect(close).not_to_be_visible()
+        expression.fill("12 + 34")
+        expression.evaluate("(field) => field.setSelectionRange(5, 7)")
+        if mobile:
+            disclosure.tap()
+        else:
+            expression.press("Tab")
+            expect(disclosure).to_be_focused()
+            disclosure.press("Enter")
+        if width == 1440 and theme == "light":
+            expect(reference.get_by_text("目录暂不可用")).to_be_visible()
+            expect(expression).to_have_value("12 + 34")
+            page.unroute("**" + syntax_path)
+            with page.expect_response(lambda response: response.url.endswith(syntax_path)) as response:
+                reference.get_by_role("button", name=re.compile(r"^重\s*试$")).click()
+            assert response.value.status == 200
+        expect(close).to_be_visible()
+        fit(page)
+        if mobile:
+            assert disclosure.bounding_box()["height"] >= 44
+            for item in reference.get_by_role("button").all():
+                assert item.bounding_box()["height"] >= 44
+        screen(page, f"formula-syntax-{width}-{theme}")
+
+        if mobile:
+            close.tap()
+        else:
+            close.press("Enter")
+        expect(expression).to_have_value("12 + close")
+        expect(expression).to_be_focused()
+        assert expression.evaluate("(field) => [field.selectionStart, field.selectionEnd]") == [10, 10]
+
+        activate(page, button(page, "校验表达式"), mobile)
+        expect(page.get_by_text("表达式校验通过", exact=True)).to_be_visible()
+        expression.focus()
+        expression.evaluate("(field) => field.setSelectionRange(0, 2)")
+        template = reference.get_by_role("button", name="lag(表达式, 窗口)", exact=True)
+        activate(page, template, mobile)
+        expect(expression).to_have_value("lag() + close")
+        expect(expression).to_be_focused()
+        expect(page.get_by_text("表达式校验通过", exact=True)).to_have_count(0)
+        assert expression.evaluate("(field) => [field.selectionStart, field.selectionEnd]") == [4, 4]
+        expression.press("v")
+        expect(expression).to_have_value("lag(v) + close")
+
+        expression.evaluate("(field) => field.select()")
+        example = reference.get_by_role("button", name="rolling_mean(volume, 20)", exact=True)
+        activate(page, example, mobile)
+        expect(expression).to_have_value("rolling_mean(volume, 20)")
+        expect(expression).to_be_focused()
+        expression.press("Tab")
+        expect(disclosure).to_be_focused()
+        expect(expression).to_have_value("rolling_mean(volume, 20)")
+
+        expression.fill("open +  + low")
+        expression.evaluate("(field) => field.setSelectionRange(7, 7)")
+        activate(page, close, mobile)
+        expect(expression).to_have_value("open + close + low")
+        expect(expression).to_be_focused()
+        assert expression.evaluate("(field) => [field.selectionStart, field.selectionEnd]") == [12, 12]
 
 
 @pytest.mark.parametrize("width", (1440, 1366, 1024, 390, 320))

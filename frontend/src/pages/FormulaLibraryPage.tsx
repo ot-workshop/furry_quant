@@ -40,6 +40,7 @@ import { FormulaSyntaxReference } from "./FormulaSyntaxReference";
 import "./formulaLibrary.css";
 
 const IN_PROGRESS = new Set(["queued", "running"]);
+const VALIDATED_NOTICE = "表达式校验通过";
 type EditorFocus = {
   id: string;
   revision: number;
@@ -250,6 +251,7 @@ function FormulaEditor({
   function changeExpression(next: string) {
     setText(next);
     setValidated(null);
+    setNotice((current) => (current === VALIDATED_NOTICE ? null : current));
   }
 
   function insertExpression(snippet: string, caretOffset = snippet.length) {
@@ -545,7 +547,7 @@ function FormulaEditor({
               onClick={() =>
                 perform("validate", async () => {
                   setValidated(await formulaApi.validate(expression));
-                  setNotice("表达式校验通过");
+                  setNotice(VALIDATED_NOTICE);
                 })
               }
             >
