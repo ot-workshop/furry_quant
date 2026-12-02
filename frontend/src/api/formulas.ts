@@ -160,6 +160,13 @@ export interface FormulaSearchResult extends FormulaSearchInputs {
   }[];
 }
 
+export interface FormulaSyntax {
+  operation_version: string;
+  fields: string[];
+  functions: { name: string; min_window: number; max_window: number }[];
+  examples: string[];
+}
+
 function write<T>(path: string, body: unknown, key: string) {
   return request<T>(path, {
     method: "POST",
@@ -175,6 +182,8 @@ function entry(id: string) {
 export const formulaApi = {
   list: (signal: AbortSignal) =>
     request<{ items: SavedFormula[] }>("/formulas", { signal }),
+  syntax: (signal: AbortSignal) =>
+    request<FormulaSyntax>("/formulas/syntax", { signal }),
   history: (id: string, signal: AbortSignal) =>
     request<{ versions: SavedFormula[] }>(entry(id), { signal }),
   health: (signal: AbortSignal) =>

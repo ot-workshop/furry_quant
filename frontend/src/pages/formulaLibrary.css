@@ -98,6 +98,43 @@
   margin: 0;
 }
 
+.formula-syntax-reference {
+  border-block: 1px solid var(--ant-color-border-secondary);
+}
+
+.formula-syntax-reference > summary {
+  padding-block: 8px;
+  cursor: pointer;
+}
+
+.formula-syntax-content {
+  display: grid;
+  gap: 8px;
+  padding-block: 4px 12px;
+}
+
+.formula-syntax-content h3 {
+  margin: 4px 0 0;
+  font-size: inherit;
+}
+
+.formula-syntax-content ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.formula-syntax-content .ant-btn {
+  max-width: 100%;
+  min-height: var(--ant-control-height);
+  height: auto;
+  padding-block: 4px;
+  white-space: normal;
+  text-align: start;
+}
+
 .formula-fields code,
 .formula-preview code,
 .formula-preview-meta code,
@@ -237,6 +274,10 @@
   .formula-handwrite,
   .formula-actions .ant-btn,
   .formula-draft-review .ant-btn {
+    min-height: 44px;
+  }
+
+  .formula-syntax-reference > summary {
     min-height: 44px;
   }
 }

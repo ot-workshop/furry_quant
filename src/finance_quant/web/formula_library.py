@@ -21,6 +21,7 @@ from finance_quant.application.formula_library import (
 from finance_quant.application.formula_search import search_options, submit_search
 from finance_quant.application.research_requests import _fields
 from finance_quant.persistence.formula_library import active_formulas, formula_history, publish_revision
+from finance_quant.research.factor_expression import expression_syntax
 from finance_quant.task_contracts import TaskConflict
 from finance_quant.web.write_requests import ResearchMaintenanceRejected, research_json, research_write_gate
 
@@ -67,6 +68,10 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
     @router.get("/search/options")
     def formula_search_options():
         return search_options(service.data_root)
+
+    @router.get("/syntax")
+    def syntax():
+        return expression_syntax()
 
     @router.get("/{entry_id}")
     def history(entry_id: str):
