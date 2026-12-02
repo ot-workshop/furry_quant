@@ -34,6 +34,16 @@ def _unpack_metadata(metadata: dict) -> dict:
     return result
 
 
+def _same_json_value(left, right):
+    if isinstance(left, bool) or isinstance(right, bool):
+        return left is right
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(_same_json_value(value, right[key]) for key, value in left.items())
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(_same_json_value(a, b) for a, b in zip(left, right, strict=True))
+    return left == right
+
+
 class PgResultStore(FileResultStore):
     """PostgreSQL-backed result repository with an explicit dataset binding."""
 
@@ -134,9 +144,37 @@ class PgResultStore(FileResultStore):
                         select(run_trade.c.details).where(run_trade.c.run_id == run_id).order_by(run_trade.c.sequence)
                     ).mappings()
                 ]
+        if category == "experiments" and result["metadata"].get("validation_kind") == "retrospective_split":
+            self._restore_split_report_order(run_id, result)
         if hydrate and result.get("tables"):
             hydrate_tables(self, category, run_id, result)
         return result
+
+    def _restore_split_report_order(self, run_id, result):
+        """Use the frozen plan to recover the original order of Markdown fields."""
+        try:
+            frozen = self.read_experiment_record(run_id, "plan")
+        except (OSError, ValueError):
+            return
+        fields = ("plan", "shared_parameters")
+        if not isinstance(frozen, dict) or not all(isinstance(frozen.get(field), dict) for field in fields):
+            return
+
+        metadata = result["metadata"]
+        provenance = metadata.get("provenance")
+        if not isinstance(provenance, dict):
+            return
+        if (
+            not _same_json_value(frozen, provenance)
+            or any(not _same_json_value(frozen[field], result.get(field)) for field in fields)
+            or not _same_json_value(frozen.get("factor_selection"), metadata.get("factor_selection"))
+        ):
+            raise ValueError("分段比较的封存计划与已存结果不一致")
+
+        for field in fields:
+            result[field] = frozen[field]
+        if "factor_selection" in frozen:
+            metadata["factor_selection"] = frozen["factor_selection"]
 
     def project(self, category, run_id, *, public=False):
         """Narrow read: explicit columns, no detail tables, no full payload.
