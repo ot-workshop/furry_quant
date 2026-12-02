@@ -1,5 +1,6 @@
 """Migrated, isolated PostgreSQL queue/results for all dynamic split pool kinds."""
 
+import json
 import os
 
 import pytest
@@ -90,5 +91,30 @@ def test_dynamic_split_queue_frozen_dataset_and_readonly_analysis(engine, tmp_pa
     assert replay["status"] == "succeeded", replay
     assert replay["result"] == {**finished["result"], "reused": True}
     assert client.get(report_url).content == response.content
+    assert report_path.read_bytes() == report
+    assert store.digest("experiments", run_id) == original_digest
+    other_id = "split-other-result"
+    other = {**result, "metadata": {**result["metadata"], "id": other_id, "name": "Other comparison"}}
+    store.publish("experiments", other_id, other)
+    plan_path = report_path.with_name("plan.json")
+    frozen = json.loads(plan_path.read_text(encoding="utf-8"))
+    frozen["shared_parameters"]["backtest"]["topk"] += 1
+    plan_path.write_text(json.dumps(frozen, ensure_ascii=False), encoding="utf-8")
+
+    catalogue = client.get("/api/v1/experiments")
+    assert catalogue.status_code == 200
+    assert {item["id"] for item in catalogue.json()["items"]} == {run_id, other_id}
+    for suffix in ("", "/download"):
+        public = client.get(f"/api/v1/experiments/{run_id}{suffix}")
+        assert public.status_code == 200
+        assert public.json() == result
+    public_report = client.get(report_url)
+    assert public_report.status_code == 200
+    assert public_report.headers["content-type"].startswith("text/markdown")
+    assert run_id in public_report.text
+
+    rejected = execute(submit("pg-dynamic-split-plan-conflict"))
+    assert rejected["status"] == "failed" and rejected["result"] is None
+    assert "封存计划与已存结果不一致" in rejected["error"]
     assert report_path.read_bytes() == report
     assert store.digest("experiments", run_id) == original_digest

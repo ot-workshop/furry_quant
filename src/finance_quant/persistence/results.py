@@ -145,12 +145,12 @@ class PgResultStore(FileResultStore):
                     ).mappings()
                 ]
         if category == "experiments" and result["metadata"].get("validation_kind") == "retrospective_split":
-            self._restore_split_report_order(run_id, result)
+            self._restore_split_report_order(run_id, result, strict=not public)
         if hydrate and result.get("tables"):
             hydrate_tables(self, category, run_id, result)
         return result
 
-    def _restore_split_report_order(self, run_id, result):
+    def _restore_split_report_order(self, run_id, result, *, strict):
         """Use the frozen plan to recover the original order of Markdown fields."""
         try:
             frozen = self.read_experiment_record(run_id, "plan")
@@ -169,7 +169,9 @@ class PgResultStore(FileResultStore):
             or any(not _same_json_value(frozen[field], result.get(field)) for field in fields)
             or not _same_json_value(frozen.get("factor_selection"), metadata.get("factor_selection"))
         ):
-            raise ValueError("分段比较的封存计划与已存结果不一致")
+            if strict:
+                raise ValueError("分段比较的封存计划与已存结果不一致")
+            return
 
         for field in fields:
             result[field] = frozen[field]
@@ -218,7 +220,7 @@ class PgResultStore(FileResultStore):
                 .scalars()
                 .all()
             )
-        return [self.get(category, identifier, hydrate=False) for identifier in ids]
+        return [self.get(category, identifier, hydrate=False, public=category == "experiments") for identifier in ids]
 
     def list_metadata(self, category, *, state="active"):
         self.path(category, "listing-validation")
