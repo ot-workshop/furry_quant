@@ -94,6 +94,7 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ steps.repo.outputs.image }}
+          flavor: latest=${{ steps.identity.outputs.publish_latest }}
           tags: |
             type=sha,prefix=sha-,format=long
             type=sha,prefix=sha-,format=short

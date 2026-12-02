@@ -11,6 +11,7 @@ REVISION = "1234567890abcdef1234567890abcdef12345678"
     ("metadata", "build_kind", "release", "revision"),
     [
         (f"v0.4.1\n{REVISION}\n", "release", "v0.4.1", REVISION),
+        (f"v0.5.0-rc.1\n{REVISION}\n", "release", "v0.5.0-rc.1", REVISION),
         (f"development\n{REVISION}\n", "development", None, REVISION),
         ("v0.4.1\n1234567\n", "unknown", None, None),
         ("unknown\n\n", "unknown", None, None),
