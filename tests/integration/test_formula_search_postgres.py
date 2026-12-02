@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from time import monotonic, sleep
 
 import pytest
 from fastapi.testclient import TestClient
+from filelock import Timeout
 from sqlalchemy import func, select
 from test_formula_library_postgres import post, ready
 
@@ -17,7 +20,9 @@ from finance_quant import backup, server
 from finance_quant.application.formula_search import search_store
 from finance_quant.application.formula_search_sample import SAMPLE_ID, install_sample, snapshot_leaf
 from finance_quant.application.rolling_validation import plan_rolling, run_rolling
+from finance_quant.checksums import canonical_json_sha256
 from finance_quant.persistence import database
+from finance_quant.persistence import tasks as task_persistence
 from finance_quant.persistence.maintenance import write_gate
 from finance_quant.persistence.schema import formula_revision, research_run
 from finance_quant.persistence.tasks import PgTaskStore, worker_lock
@@ -279,3 +284,90 @@ def test_sample_changes_timeout_and_no_comparable_results(empty_databases, workd
     assert done["result"]["formula_search"]["outcome"] == "no_comparable_candidates"
     assert all(not row["can_preview"] for row in done["result"]["formula_search"]["candidates"])
     assert database_count(engine, formula_revision) == database_count(engine, research_run) == 0
+
+
+def test_restart_reads_interrupted_search_ledger(empty_databases, workdir, monkeypatch):
+    engine, _ = empty_databases
+    root = workdir / "s"
+    client, runs, data = service(monkeypatch, root, engine, migrate=True)
+    install_sample(data)
+    task = ready(post(client, "/search", SEARCH, "restart"), 202)
+    queue = PgTaskStore(runs, engine=engine)
+    marker = workdir / "sealed"
+    script = workdir / "interrupted.py"
+    script.write_text(
+        "import time\nfrom pathlib import Path\n"
+        "from finance_quant.application import rolling_validation, task_worker\n"
+        "def holdout(*args):\n"
+        f"    Path({str(marker)!r}).touch()\n"
+        "    time.sleep(90)\n"
+        "rolling_validation._test_fold = holdout\n"
+        "task_worker.main()\n",
+        encoding="utf-8",
+    )
+    with worker_lock(engine):
+        assert queue.claim() == task["id"]
+        command = [
+            sys.executable,
+            str(script),
+            "--runs-root",
+            str(runs),
+            "--data-root",
+            str(data),
+            "--task-id",
+            task["id"],
+            "--storage-root",
+            str(root),
+        ]
+        with (workdir / "child.log").open("wb") as log:
+            child = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+            try:
+                deadline = monotonic() + 40
+                while not marker.exists() and child.poll() is None and monotonic() < deadline:
+                    sleep(0.05)
+                assert marker.exists(), "Worker did not reach the holdout stage"
+                assert task_detail(client, task)["stage"] == "backtest"
+                with monkeypatch.context() as nonblocking:
+                    nonblocking.setattr(task_persistence, "FORMULA_SEARCH_SECONDS", 0)
+                    with pytest.raises(Timeout):
+                        queue.recover()
+                assert task_detail(client, task)["status"] == "running"
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=10)
+
+    store = search_store(runs, task["id"])
+    rolling_id = json.loads((store.root / "search.json").read_text(encoding="utf-8"))["rolling_id"]
+    digest = canonical_json_sha256(store.read_experiment_record(rolling_id, "trials"))
+
+    with worker_lock(engine):
+        queue.recover()
+    interrupted = task_detail(client, task)
+    assert interrupted["status"] == "interrupted"
+    assert interrupted["error_details"]["code"] == "formula_search_worker_restarted"
+    assert interrupted["error_details"]["stage"] == "backtest"
+    journal = interrupted["result"]["formula_search"]
+    assert journal["rolling_id"] == rolling_id and journal["trials_sha256"] == digest
+    assert journal["outcome"] == "incomplete" and journal["completed_trials"] == 12
+    assert journal["unexecuted_trials"] == journal["interrupted_trials"] == 0
+    assert journal["elapsed_seconds"] is None
+    assert len(journal["candidates"]) == 6 and not any(row["can_preview"] for row in journal["candidates"])
+    chosen = {"search_task_id": task["id"], "formula_id": journal["candidates"][0]["formula_id"]}
+    assert post(client, "/preview", chosen, "recovered-preview").status_code == 409
+    assert (
+        post(client, "", {**chosen, "name": "Unsealed", "preview_task_id": task["id"]}, "recovered-save").status_code
+        == 409
+    )
+    assert ready(post(client, "/search", SEARCH, "restart"), 202) == interrupted
+
+    next_task = ready(post(client, "/search", SEARCH, "after-restart"), 202)
+    with worker_lock(engine):
+        assert queue.claim() == next_task["id"]
+        queue.recover()
+        queue.recover()
+    assert task_detail(client, task) == interrupted
+    early = task_detail(client, next_task)
+    assert early["status"] == "interrupted" and early["error_details"]["stage"] == "prepare"
+    assert early["result"]["formula_search"]["completed_trials"] == 0
+    assert early["result"]["formula_search"]["unexecuted_trials"] == 12

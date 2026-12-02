@@ -53,6 +53,7 @@ from finance_quant.task_contracts import (
     FORMULA_SEARCH_SECONDS,
     FORWARD_SCORE_MODE,
     FORWARD_VERIFY_MODE,
+    TASK_EXECUTION_LOCK,
     TaskConflict,
 )
 
@@ -133,7 +134,7 @@ def run_task(
     """Execute one claimed task. Failures are recorded on the task, never raised."""
     store = task_store
     storage_root = (storage_root or runs_root.parent).resolve()
-    with FileLock(runs_root / "tasks/execution.lock", timeout=0):
+    with FileLock(runs_root / TASK_EXECUTION_LOCK, timeout=0):
         task = store.get(identifier, private=True)
         if task["status"] != "running":
             raise ValueError("Only a claimed task can execute")

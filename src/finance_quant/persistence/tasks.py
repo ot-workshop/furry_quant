@@ -5,15 +5,20 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 
+from filelock import FileLock
 from sqlalchemy import func, select, text, update
 
+from finance_quant.paths import runs_root
 from finance_quant.task_contracts import (
     BACKTEST_PURGE_KIND,
     FORMULA_SEARCH_MODE,
+    FORMULA_SEARCH_SECONDS,
     FORWARD_ATTEMPT_KINDS,
+    TASK_EXECUTION_LOCK,
     TaskConflict,
     submission_fingerprint,
 )
@@ -386,7 +391,39 @@ class PgTaskStore:
 
     def recover(self):
         """Caller must hold worker_lock; no recovery based solely on heartbeat age."""
-        with self.engine.begin() as connection:
+        searches = select(task.c.id, task.c.stage, task.c.execution).where(
+            task.c.status == "running",
+            task.c.kind == "research",
+            task.c.execution["mode"].astext == FORMULA_SEARCH_MODE,
+        )
+        # The database worker lock serializes supervisors. The file lock also
+        # excludes a child that survived its old supervisor. Commit before releasing it.
+        with ExitStack() as locks, self.engine.begin() as connection:
+            if connection.execute(searches.with_only_columns(task.c.id).limit(1)).first() is not None:
+                # Search submission uses this queue, so load the ledger reader here.
+                from finance_quant.application.formula_search import search_failure_result  # noqa: PLC0415
+
+                root = Path(self.root) if self.root is not None else runs_root()
+                lock_path = root / TASK_EXECUTION_LOCK
+                lock_path.parent.mkdir(parents=True, exist_ok=True)
+                locks.enter_context(FileLock(lock_path, timeout=FORMULA_SEARCH_SECONDS))
+                for search in connection.execute(searches).mappings():
+                    summary = "自动生成候选的工作进程已重启，可使用原配置重新运行"
+                    self.finish(
+                        search["id"],
+                        "interrupted",
+                        result=search_failure_result(root, search, elapsed=None),
+                        error=summary,
+                        error_details={
+                            "kind": "runtime",
+                            "code": "formula_search_worker_restarted",
+                            "job_id": search["id"],
+                            "issues": [],
+                            "stage": search["stage"],
+                            "summary": summary,
+                        },
+                        connection=connection,
+                    )
             recoverable = connection.execute(
                 select(task.c.id, task.c.kind)
                 .where(
