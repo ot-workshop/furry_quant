@@ -37,6 +37,7 @@ export interface FactorRun {
     skip?: number;
     baseline_window?: number;
     missing_policy?: "zero" | "neutral" | "exclude";
+    saved_formula?: import("./api/formulas").FormulaSource;
   }>;
 }
 
@@ -53,6 +54,7 @@ export interface FactorDescriptor {
   data_note?: string;
   missing_policy?: "zero" | "neutral" | "exclude";
   version?: string;
+  saved_formula?: import("./api/formulas").FormulaSource;
 }
 
 /** A stock excluded from scoring on a date, with the reason per factor. */
@@ -264,6 +266,7 @@ export interface BacktestDetail {
   data_version?: string | null;
   dataset_id?: string | null;
   config?: Record<string, unknown> | null;
+  provenance?: { factors?: EvaluationFactorConfig[] };
   limitations?: string[] | null;
   metrics: BacktestMetrics | null;
   performance?: BacktestPerformance | null;
@@ -554,6 +557,7 @@ export interface EvaluationFactorConfig {
   id?: string;
   skip?: number;
   baseline_window?: number;
+  saved_formula?: import("./api/formulas").FormulaSource;
 }
 
 export interface EvaluationConfig {

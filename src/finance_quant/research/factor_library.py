@@ -366,10 +366,11 @@ def describe_spec(spec):
     definition = FACTOR_LIBRARY[spec.name]
     if isinstance(version := spec.formula_version, ExpressionVersion):
         record = version.as_dict()
+        saved = spec.saved_formula
         return {
             **definition.public(),
             "id": spec.key,
-            "label": "自定义因子表达式",
+            "label": f"{saved['name']} · 第 {saved['revision']} 版" if saved else "自定义因子表达式",
             "version": record["operation_version"],
             "params": spec.parameters,
             "lookback": spec.lookback,
@@ -378,6 +379,7 @@ def describe_spec(spec):
             "description": "在冻结日频行情上按交易日逐股计算，值越高得分越高。",
             "formula_version": record,
             "missing_policy": spec.missing_policy,
+            **({"saved_formula": saved} if saved else {}),
         }
     if spec.name == "momentum" and spec.skip == 0:
         formula = f"历史{spec.window}个交易日复权收盘收益率"

@@ -63,6 +63,7 @@ class FactorSpec:
     id: str | None = None
     missing_policy: str | None = None
     formula_version: ManualVersion | dict[str, Any] | None = None
+    saved_formula: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or self.name not in FACTOR_NAMES:
@@ -104,6 +105,8 @@ class FactorSpec:
                     raise ValueError("factor window must be between 2 and 252")
         object.__setattr__(self, "weight", weight)
         object.__setattr__(self, "window", window)
+        if self.saved_formula is not None and not isinstance(self.formula_version, ExpressionVersion):
+            raise ValueError("Saved formula provenance requires a versioned expression")
         skip = definition.default_skip if self.skip is None else self.skip
         if definition.default_skip is None:
             if self.skip is not None:
@@ -172,6 +175,8 @@ class FactorSpec:
         if isinstance(self.formula_version, (FormulaVersion, ExpressionVersion)):
             del result["window"]
             result["formula_version"] = self.formula_version.as_dict()
+        if self.saved_formula is not None:
+            result["saved_formula"] = self.saved_formula
         if self.name in FILLABLE_FACTORS:
             result["missing_policy"] = self.missing_policy
         if self.skip is not None and (self.name != "momentum" or self.skip != 0):

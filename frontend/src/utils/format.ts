@@ -119,12 +119,29 @@ export function formatWeight(value: number | null | undefined): string {
 
 export function factorLabel(
   key: string,
-  definitions?: Record<string, { label: string; name: string }>,
+  definitions?: Record<
+    string,
+    { label: string; name: string; saved_formula?: unknown }
+  >,
 ): string {
   const definition = definitions?.[key];
   if (definition)
-    return definition.label + (definition.name !== key ? ` [${key}]` : "");
+    return (
+      definition.label +
+      (definition.name !== key && !definition.saved_formula ? ` [${key}]` : "")
+    );
   return FACTOR_LABELS[key] ?? key;
+}
+
+export function factorConfigLabel(factor: {
+  name: string;
+  window?: number | null;
+  saved_formula?: { name: string; revision: number };
+}): string {
+  const saved = factor.saved_formula;
+  return saved
+    ? `${saved.name} · 第 ${saved.revision} 版`
+    : `${factorLabel(factor.name)}${factor.window ? ` ${factor.window}日` : ""}`;
 }
 
 export function metricLabel(key: string): string {

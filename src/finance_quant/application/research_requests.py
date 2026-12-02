@@ -50,7 +50,7 @@ from finance_quant.data.symbols import to_qlib
 from finance_quant.data.validation_config import CrosscheckConfig
 from finance_quant.research.factor_library import FACTOR_LIBRARY, requires_financials, uses_financials
 from finance_quant.research.fundamentals import fundamentals_for
-from finance_quant.research.manual_formula import MANUAL_FORMULA
+from finance_quant.research.manual_formula import MANUAL_FORMULA, ExpressionVersion
 from finance_quant.research.market_factors import market_factors
 from finance_quant.research.neutralization import industry_context, parse_neutralization
 from finance_quant.research.registry import EvaluationConfig, FactorConfig, FactorSpec
@@ -454,6 +454,12 @@ def coverage_row(financial: dict | None, codes, data_root: Path) -> dict | None:
     return {"covered": len(covered_codes(manifest, codes)), "total": len(set(codes))}
 
 
+def builtin_factor(item) -> FactorSpec:
+    return FactorSpec(
+        **_fields(item, ("name", "weight"), ("window", "skip", "baseline_window", "id", "missing_policy"), "因子")
+    )
+
+
 def validate_request(
     document: dict,
     data_root: Path,
@@ -463,6 +469,7 @@ def validate_request(
     references_frozen=False,
     frozen_snapshot: FrozenMarketSnapshot | None = None,
     warehouse_source: tuple[Path, str] | None = None,
+    bound_factors: FactorConfig | None = None,
 ) -> tuple[dict, dict]:
     _fields(
         document,
@@ -497,16 +504,7 @@ def validate_request(
     factor_list = document["factors"]
     if not isinstance(factor_list, list):
         raise ValueError("请选择因子并设置权重")
-    factors = FactorConfig(
-        tuple(
-            FactorSpec(
-                **_fields(
-                    item, ("name", "weight"), ("window", "skip", "baseline_window", "id", "missing_policy"), "因子"
-                )
-            )
-            for item in factor_list
-        )
-    )
+    factors = bound_factors or FactorConfig(tuple(builtin_factor(item) for item in factor_list))
     binding = financials if financials is not None or references_frozen else pin_financials(factors, data_root)
     if any(spec.name == "gross_margin_ttm" for spec in factors.specs) and not neutralization.industry_version:
         industry = industry_context(neutralization)
@@ -697,7 +695,13 @@ def require_financial_coverage(binding, codes, factors=None) -> None:
 
 
 def request_config(
-    request: dict, data: DataConfig, runs_root: Path, data_root: Path, *, references_frozen=False
+    request: dict,
+    data: DataConfig,
+    runs_root: Path,
+    data_root: Path,
+    *,
+    references_frozen=False,
+    bound_factors: FactorConfig | None = None,
 ) -> ResearchConfig:
 
     pinned = request.get("financials", {}).get("version")
@@ -706,7 +710,7 @@ def request_config(
         data,
         BacktestConfig(**request["backtest"]),
         runs_root,
-        FactorConfig(tuple(FactorSpec(**item) for item in request["factors"])),
+        bound_factors or FactorConfig(tuple(FactorSpec(**item) for item in request["factors"])),
         EvaluationConfig(**request["evaluation"]),
         replace(parse_neutralization(request.get("neutralization")), allow_latest=not references_frozen),
         binding,
@@ -729,6 +733,20 @@ def validate_research_data(config: ResearchConfig, market, calendar) -> None:
     validate_warmup(config.data.start, config.data.end, config.backtest.start, config.factors, calendar)
     codes = {to_qlib(code) for code in config.data.codes}
     selected = market.loc[market.instrument.isin(codes)]
+    saved = [spec for spec in config.factors.specs if spec.saved_formula is not None]
+    if saved:
+        expected = sessions[(sessions >= pd.Timestamp(config.data.start)) & (sessions <= pd.Timestamp(config.data.end))]
+        if (
+            len(selected) != len(expected) * len(codes)
+            or selected.duplicated(["instrument", "date"]).any()
+            or not selected.date.isin(expected).all()
+        ):
+            raise ValueError("公式混选要求每只所选股票覆盖固定快照的全部交易日")
+        for spec in saved:
+            version = spec.formula_version
+            assert isinstance(version, ExpressionVersion)
+            if missing := version.expression.required_fields.difference(selected.columns):
+                raise ValueError(f"所选因子缺少数据字段：{', '.join(sorted(missing))}")
     try:
         result = market_factors(
             selected,
@@ -736,6 +754,7 @@ def validate_research_data(config: ResearchConfig, market, calendar) -> None:
             config.factors,
             neutralization=config.neutralization,
             financials=fundamentals_for(config.financials, config.factors, selected),
+            exchange_calendar=sessions if saved else None,
         )
     except ValueError as error:
         if str(error).startswith(
@@ -763,9 +782,11 @@ def validate_research_data(config: ResearchConfig, market, calendar) -> None:
             )
 
 
-def project_snapshot(snapshot_dir: Path, codes: tuple[str, ...], data_root: Path) -> Path:
+def project_snapshot(
+    snapshot_dir: Path, codes: tuple[str, ...], data_root: Path, *, frozen_parent: FrozenMarketSnapshot | None = None
+) -> Path:
     """Recompute the scoring universe without altering or advancing the source snapshot."""
-    market, benchmark, calendar, parent = load_market(snapshot_dir)
+    market, benchmark, calendar, parent = frozen_parent.inputs if frozen_parent else load_market(snapshot_dir)
     if set(codes) == set(parent["codes"]):
         return Path(parent["snapshot_dir"])
     if not set(codes).issubset(parent["codes"]):
@@ -819,6 +840,10 @@ def project_snapshot(snapshot_dir: Path, codes: tuple[str, ...], data_root: Path
                 name: file_sha256(staging / name)
                 for name in ("market.parquet", "benchmark.parquet", "calendar.parquet")
             }
+            if frozen_parent and any(
+                manifest["files"][name] != parent["files"][name] for name in ("benchmark.parquet", "calendar.parquet")
+            ):
+                raise ValueError("派生快照的基准或交易日历与冻结版本不一致")
             atomic_json(staging / "manifest.json", manifest)
             load_market(staging)
             staging.rename(target)

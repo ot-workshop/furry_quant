@@ -23,6 +23,7 @@ const { createRoot } = await import("react-dom/client");
 const { ConfigProvider } = await import("antd");
 const { hints, coverage, forms, experiments, sections } = await load({ sections: "./src/research/sections/FactorSection", experiments: "./src/pages/ExperimentNewPage", hints: "./src/components/FactorDataHint", coverage: "./src/research/factor-coverage", forms: "./src/research/form" });
 const config = options();
+const formulaCatalog = { data: null, loading: false, error: null };
 const definition = config.factor_definitions.find((d) => d.name === "momentum");
 const state = forms.defaultForm(config);
 const row = state.factors.find((r) => r.name === "momentum");
@@ -144,7 +145,7 @@ test("earnings policy selector changes the coverage request and shows real zero 
   function Form() {
     const [form, setForm] = React.useState(state);
     current = form;
-    return React.createElement(sections.FactorSection, { form, options: config, setForm,
+    return React.createElement(sections.FactorSection, { form, options: config, setForm, formulaCatalog,
       update: (patch) => setForm((value) => ({ ...value, ...patch })) });
   }
   try {
@@ -198,7 +199,7 @@ test("gross selector and request round trip retain policy, weights and pinned in
   function Form() {
     const [state, setForm] = React.useState(form);
     current = state;
-    return React.createElement(sections.FactorSection, {form: state, options, setForm, update: (patch) => setForm((value) => ({...value, ...patch}))});
+    return React.createElement(sections.FactorSection, {form: state, options, setForm, formulaCatalog, update: (patch) => setForm((value) => ({...value, ...patch}))});
   }
   try {
     await act(async () => root.render(React.createElement(ConfigProvider, null, React.createElement(Form))));

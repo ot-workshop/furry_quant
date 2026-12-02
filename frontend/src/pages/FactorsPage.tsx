@@ -36,6 +36,7 @@ import {
 import { useApiResource } from "../hooks/useApiResource";
 import type { FactorRun, FactorScore, FactorScoresResponse } from "../types";
 import {
+  factorConfigLabel,
   factorLabel,
   formatNumber,
   formatPercent,
@@ -138,7 +139,7 @@ function FactorWorkspace({
               }
               options={runs.map((item) => ({
                 value: item.id,
-                label: `${item.as_of} · ${item.sample_size} 只 · ${item.factor_config?.map((f) => factorLabel(f.name)).join("+") ?? item.scheme}`,
+                label: `${item.as_of} · ${item.sample_size} 只 · ${item.factor_config?.map(factorConfigLabel).join("+") ?? item.scheme}`,
               }))}
               labelRender={(option) =>
                 isNarrowSelect
@@ -166,7 +167,7 @@ function FactorWorkspace({
             {run.factor_config?.map((factor) => (
               <WrapTag
                 key={factor.id ?? factor.name}
-                text={`${factorLabel(factor.name)}${factor.window ? ` ${factor.window}日` : ""} · ${formatPercent(factor.weight, 0)}`}
+                text={`${factorConfigLabel(factor)} · ${formatPercent(factor.weight, 0)}`}
               />
             ))}
           </div>

@@ -27,12 +27,14 @@ from finance_quant.application.formula_library import FORMULA_MODES, execute_for
 from finance_quant.application.formula_search import execute_search, search_failure_result
 from finance_quant.application.forward_score import run_forward_score
 from finance_quant.application.forward_verification import run_forward_verification
+from finance_quant.application.mixed_research import BOUND_FACTORS, read_bound_factors
 from finance_quant.application.real_workflow import run_configured
 from finance_quant.application.research_requests import request_config, validate_research_data
 from finance_quant.application.task_context import (
     TaskContext,
     attach_outputs,
     financial_binding,
+    prepare_bound_snapshot,
     prepare_snapshot,
     prepare_warehouse,
 )
@@ -224,7 +226,13 @@ def _run_historical(context: TaskContext, request: dict, execution: dict) -> dic
 
 def _run_snapshot(context: TaskContext, request: dict, execution: dict) -> dict:
     context.stage("prepare", "准备所选股票池并检查预热数据", 0)
-    market, calendar, manifest, data, dataset_record = prepare_snapshot(context, request, execution)
+    frozen = bound_factors = None
+    if BOUND_FACTORS in execution:
+        bound_factors = read_bound_factors(execution)
+        frozen, data, dataset_record = prepare_bound_snapshot(context, request, execution)
+        market, _, calendar, manifest = frozen.inputs
+    else:
+        market, calendar, manifest, data, dataset_record = prepare_snapshot(context, request, execution)
     if "filters" in request["data"]:
         result_store = context.result_store_factory(dataset_record["id"] if dataset_record else None)
         result = historical_workflow.run_historical_research(
@@ -239,7 +247,14 @@ def _run_snapshot(context: TaskContext, request: dict, execution: dict) -> dict:
             attach_outputs(result_store, dataset_record["id"], result)
             result["dataset_id"] = dataset_record["id"]
         return result
-    config = request_config(request, data, context.runs_root, context.data_root)
+    config = request_config(
+        request,
+        data,
+        context.runs_root,
+        context.data_root,
+        references_frozen=frozen is not None,
+        bound_factors=bound_factors,
+    )
     validate_research_data(config, market, calendar)
     result_store = context.result_store_factory(dataset_record["id"] if dataset_record else None)
     context.stage("factors", "计算因子原始值、评分与排名", 1)
@@ -251,11 +266,12 @@ def _run_snapshot(context: TaskContext, request: dict, execution: dict) -> dict:
         config.neutralization,
         result_store=result_store,
         financials=config.financials,
+        frozen_snapshot=frozen,
     )
     context.stage("backtest", "Qlib 正在模拟交易、费用和账户净值", 2)
-    backtest = run_configured(config, result_store=result_store)
+    backtest = run_configured(config, result_store=result_store, frozen_snapshot=frozen)
     context.stage("evaluation", "计算因子 IC、分组收益与诊断报告", 3)
-    evaluation = evaluate_configured(config, result_store=result_store)
+    evaluation = evaluate_configured(config, result_store=result_store, frozen_snapshot=frozen)
     if not (factors["metadata"]["id"] == backtest["factor_run_id"] == evaluation["factor_run_id"]):
         raise ValueError("Factor references differ across research outputs")
     result = {

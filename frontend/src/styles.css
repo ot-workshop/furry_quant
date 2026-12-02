@@ -1024,6 +1024,23 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.saved-factor-summary {
+  flex: 1 1 230px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 767px) {
+  .saved-factor-select.ant-select {
+    min-height: 44px;
+  }
+
+  .saved-factor-remove.ant-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 .task-row-progress {
   max-width: 260px;
   min-width: 0;

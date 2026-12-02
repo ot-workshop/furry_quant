@@ -1,4 +1,5 @@
 import type { SelectionReference } from "./factorSelection";
+import type { FormulaSource } from "./formulas";
 import { request } from "./http";
 
 export type ValidationMode = "off" | "verify" | "fallback";
@@ -100,6 +101,11 @@ export interface ResearchFactor {
   baseline_window?: number;
   id?: string;
   missing_policy?: MissingPolicy;
+  saved_formula?: SavedResearchFormula;
+}
+
+export interface SavedResearchFormula extends FormulaSource {
+  lookback: number;
 }
 
 export interface ResearchBacktest {
@@ -384,7 +390,20 @@ export const researchApi = {
   submit: (body: ResearchRequest, key: string) =>
     request<ResearchTask>("/research/tasks", {
       method: "POST",
-      body,
+      body: {
+        ...body,
+        factors: body.factors.map(({ saved_formula, ...factor }) =>
+          saved_formula
+            ? {
+                saved_formula: {
+                  id: saved_formula.id,
+                  revision: saved_formula.revision,
+                },
+                weight: factor.weight,
+              }
+            : factor,
+        ),
+      },
       headers: { "Idempotency-Key": key },
     }),
   submitExperiment: (
