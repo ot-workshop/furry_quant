@@ -319,6 +319,8 @@ jobs:
           .venv/bin/python -m pytest -q -ra
           frontend/tests/test_preview_actions_browser.py
           frontend/tests/test_backtest_purge_browser.py::test_confirm_purge_follow_progress_retry_and_inspect_tombstone
+          frontend/tests/test_backtest_purge_browser.py::test_keyboard_refresh_moves_focus_to_failed_retry
+          frontend/tests/test_backtest_purge_browser.py::test_update_preserves_focus_on_surviving_control
           --basetemp "$RUNNER_TEMP/ui-browser-tests"
           --junitxml "$RUNNER_TEMP/ui-browser/browser-workflows.xml"
 
