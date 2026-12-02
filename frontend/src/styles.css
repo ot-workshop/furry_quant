@@ -1084,6 +1084,10 @@ body {
   max-width: 100%;
 }
 
+.task-row-interactive .task-row-actions .ant-btn {
+  line-height: var(--ant-line-height);
+}
+
 @media (min-width: 768px) {
   .task-row-interactive .task-row-main {
     flex-flow: row wrap;
