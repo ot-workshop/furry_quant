@@ -227,7 +227,7 @@ README 的默认 Vite 将 `/api` 代理到 `127.0.0.1:8000`，可能连接现有
 
 测试负责人记录 PR head、base、实际检出 SHA、各必要 job 的 run URL 和结论。GitHub PR workflow 默认可能检出合并测试提交，应说明它与 head/base 的关系，不能只抄 PR head 当作实际运行版本。初次 PR 和后续提交都需核验；无结果、跳过必要路径、取消、超时或旧提交通过均不能算当前通过。
 
-`full-tests.yml` 有 `test`、`backup-restore` 两个 job，覆盖 PR 开启/后续提交、`master` push 与手动触发。`test` job 分开运行非集成测试及 PostgreSQL 集成（排除 `tests/integration/test_backup_updates.py`），并校验集成执行数和零跳过。六个备份恢复集成用例由 Linux `backup-restore` Compose job 执行：工作流明确要求 `tests/integration/test_backup_updates.py` 恰好 6 项、零跳过、零失败。用例数变化时同时核对测试文件与 workflow 断言，再更新本节；不要将此处描述成两个备份恢复用例。只有同一 PR 的过期运行可被并发取消，主干/手动运行各自保留。workflow 的触发、分组和覆盖调整需随对应 PR 同步此处，并核实真实 run。发布另核合并提交的检查、镜像来源和目标机 digest 拉取；本地回归、PR CI、发布产物与线上冒烟是不同证据，职责见[协作指南](contributing.md)。
+`full-tests.yml` 保留 `test`、`backup-restore` 两个后端检查作业，覆盖 PR 开启/后续提交、`master` push 与手动触发。`test` job 分开运行非集成测试及 PostgreSQL 集成（排除 `tests/integration/test_backup_updates.py`），并校验集成执行数和零跳过。六个备份恢复集成用例由 Linux `backup-restore` Compose job 执行：工作流明确要求 `tests/integration/test_backup_updates.py` 恰好 6 项、零跳过、零失败。用例数变化时同时核对测试文件与 workflow 断言，再更新本节；不要将此处描述成两个备份恢复用例。只有同一 PR 的过期运行可被并发取消，主干/手动运行各自保留。workflow 的触发、分组和覆盖调整需随对应 PR 同步此处，并核实真实 run。发布另核合并提交的检查、镜像来源和目标机 digest 拉取；本地回归、PR CI、发布产物与线上冒烟是不同证据，职责见[协作指南](contributing.md)。
 
 ## Playwright 页面显示检查
 
@@ -235,7 +235,7 @@ README 的默认 Vite 将 `/api` 代理到 `127.0.0.1:8000`，可能连接现有
 
 检查包括 1440、1366、1024、390、320 五个宽度和浅深两色。覆盖工作台、新建研究、任务中心、回测列表与详情、差异对照、因子评分和评估、分段与收益来源比较、数据管理七个页签，以及公式库、中文转换、候选搜索和前瞻登记。受控数据覆盖长标题、常态结果、扫尾异常、无结果、禁用和缺配置。仓库内的 PostgreSQL 浏览器流程另覆盖真实页面到 API 的提交、任务及结果回读。
 
-回测状态筛选同排、任务操作右对齐与可点击范围、缺配置入口相同样式及彻底删除的红底与编号确认由测量和键盘操作断言。窄屏的旧行情下载表单仍有溢出，320px 与 390px 的历史值分别为 158px 和 88px。本检查以当前较小溢出 78px 和 8px 为上限，其余页面只允许 1px 的取整误差。历史模式记录溢出实测值。CI 使用固定 Playwright 1.63.0 Chromium 和 Ubuntu 24.04 的 Noto Sans CJK 版本，任一断言失败退出非零，截图与测量上传为 ui-browser-failure。
+回测状态筛选同排、任务操作右对齐与可点击范围、缺配置入口相同样式及彻底删除的红底与编号确认由测量和键盘操作断言。窄屏的旧行情下载表单仍有溢出，320px 与 390px 的历史值分别为 158px 和 88px。本检查以当前较小溢出 78px 和 8px 为上限，其余页面只允许 1px 的取整误差。历史模式记录溢出实测值。独立的 ui-browser 作业使用固定 Playwright 1.63.0 Chromium 和 Ubuntu 24.04 的 Noto Sans CJK 版本，前端构建后执行。任一断言失败使该作业失败，截图与测量上传为 ui-browser-failure。
 
 ```sh
 npm --prefix frontend ci
