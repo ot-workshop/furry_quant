@@ -17,6 +17,8 @@ import {
   ExperimentParameters,
   ExperimentSubmission,
 } from "../components/ExperimentSubmission";
+import { comparisonSuggestion } from "../research/comparisonForm";
+import type { ApiState } from "../hooks/useApiResource";
 import { useExperimentSubmission } from "../hooks/useExperimentSubmission";
 import { navigate, paths } from "../app/routes";
 import { CandidateEditor } from "../components/CandidateEditor";
@@ -44,10 +46,12 @@ export default function ReturnComparisonNew({
   options,
   research = null,
   active = true,
+  sourceRefresh,
 }: {
   options: ResearchOptions;
   research?: ResearchRequest | null;
   active?: boolean;
+  sourceRefresh?: Pick<ApiState<unknown>, "reload" | "refreshing" | "error">;
 }) {
   const { message } = App.useApp();
   const restored = useMemo(() => {
@@ -118,6 +122,18 @@ export default function ReturnComparisonNew({
     () => buildReturnComparison(form, options, candidates, baseline, common),
     [form, options, candidates, baseline, common],
   );
+  const suggestion = useMemo(
+    () =>
+      research
+        ? null
+        : comparisonSuggestion(
+            form,
+            options,
+            candidates,
+            common ? "common" : "independent",
+          ),
+    [research, form, options, candidates, common],
+  );
   const coverage = financialCoverage(form, options);
   return (
     <>
@@ -136,13 +152,21 @@ export default function ReturnComparisonNew({
               description={restored.warnings.join(" ")}
             />
           ) : null}
-          <DataSection form={form} options={options} update={update} />
+          <DataSection
+            form={form}
+            options={options}
+            update={update}
+            comparison={built.advice}
+            suggestion={suggestion}
+            sourceRefresh={sourceRefresh}
+          />
           <UniverseFilters form={form} options={options} update={update} />
           <BacktestSection
             form={form}
             options={options}
             update={update}
             earliest={built.earliest}
+            comparison={built.advice}
           />
           <Card title="对照设置">
             <Flex vertical gap={16}>
@@ -200,6 +224,11 @@ export default function ReturnComparisonNew({
             <Typography.Paragraph type="secondary">
               复制方案后增减因子、调整权重、切换行业中性化或缺失处理。因子权重需合计100%；同时修改多个设置时，结果包含这些变化的共同影响。
             </Typography.Paragraph>
+            {built.advice.planIssues.map((issue) => (
+              <Typography.Paragraph key={issue} type="danger" role="status">
+                {issue}
+              </Typography.Paragraph>
+            ))}
             <Flex vertical gap={16}>
               {candidates.map((candidate) => (
                 <CandidateEditor

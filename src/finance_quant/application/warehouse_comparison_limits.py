@@ -30,9 +30,9 @@ LONG_RANGE_MAX_CALENDAR_DAYS = 2508
 LONG_RANGE_MAX_SESSIONS = 1684
 LONG_RANGE_CANDIDATES = 2
 LONG_RANGE_SINGLE_FACTORS = ("momentum", "volatility")
+MAX_PLAN_WEIGHT = 60
 INDEPENDENT_PASSES = 3
 PAIRED_OR_SPLIT_PASSES = 5
-MAX_PLAN_WEIGHT = 60
 # 128 stocks, 240 trading days and three warmup days, two one-factor candidates in common mode.
 MAX_WEIGHTED_SESSIONS = 622_080
 MAX_MANIFEST_BYTES = 4 * 2**20
@@ -41,6 +41,31 @@ MAX_WAREHOUSE_FILES = 10_000
 MAX_WAREHOUSE_BYTES = 512 * 2**20
 MAX_INPUT_ROWS = 1_000_000
 MAX_INPUT_BYTES = 256 * 2**20
+
+
+def comparison_limits() -> dict[str, object]:
+    """Describe the policies the request and worker share for warehouse comparisons."""
+    return {
+        "max_stocks": MAX_STOCKS,
+        "max_calendar_days": MAX_CALENDAR_DAYS,
+        "max_sessions": MAX_SESSIONS,
+        "max_plan_weight": MAX_PLAN_WEIGHT,
+        "max_weighted_sessions": MAX_WEIGHTED_SESSIONS,
+        "independent_passes": INDEPENDENT_PASSES,
+        "paired_or_split_passes": PAIRED_OR_SPLIT_PASSES,
+        "long_range": {
+            "data_mode": LONG_RANGE_DATA_MODE,
+            "requires_explicit_codes": True,
+            "comparison_kind": "return_comparison",
+            "min_stocks": LONG_RANGE_MIN_STOCKS,
+            "max_stocks": LONG_RANGE_MAX_STOCKS,
+            "max_calendar_days": LONG_RANGE_MAX_CALENDAR_DAYS,
+            "max_sessions": LONG_RANGE_MAX_SESSIONS,
+            "candidate_count": LONG_RANGE_CANDIDATES,
+            "factors_per_candidate": 1,
+            "factor_names": list(LONG_RANGE_SINGLE_FACTORS),
+        },
+    }
 
 
 def _limit(label: str, actual: int, maximum: int, reduction: str) -> None:
@@ -62,7 +87,9 @@ def _plan_weight(plan: ExperimentPlan) -> int:
     # Independent: validation, sample discovery, one result. Common adds sample re-ranking
     # and a paired result. Splits use up to two preflights and three separate intervals.
     passes = (
-        INDEPENDENT_PASSES if plan.comparison and plan.comparison.sample_mode != "common" else PAIRED_OR_SPLIT_PASSES
+        INDEPENDENT_PASSES
+        if plan.comparison and plan.comparison.sample_mode == "independent"
+        else PAIRED_OR_SPLIT_PASSES
     )
     return passes * sum(1 + len(candidate.factors.specs) for candidate in plan.candidates)
 
@@ -94,31 +121,6 @@ def check_submission(data: dict, plan: ExperimentPlan) -> int:
     if data.get("codes") is not None:
         _limit("显式股票数", len(data["codes"]), MAX_STOCKS, "减少选股数量")
     return max_sessions
-
-
-def comparison_limits() -> dict:
-    """Describe the policies the request and worker share for warehouse comparisons."""
-    return {
-        "max_stocks": MAX_STOCKS,
-        "max_calendar_days": MAX_CALENDAR_DAYS,
-        "max_sessions": MAX_SESSIONS,
-        "max_plan_weight": MAX_PLAN_WEIGHT,
-        "max_weighted_sessions": MAX_WEIGHTED_SESSIONS,
-        "independent_passes": INDEPENDENT_PASSES,
-        "paired_or_split_passes": PAIRED_OR_SPLIT_PASSES,
-        "long_range": {
-            "data_mode": LONG_RANGE_DATA_MODE,
-            "requires_explicit_codes": True,
-            "comparison_kind": "return_comparison",
-            "min_stocks": LONG_RANGE_MIN_STOCKS,
-            "max_stocks": LONG_RANGE_MAX_STOCKS,
-            "max_calendar_days": LONG_RANGE_MAX_CALENDAR_DAYS,
-            "max_sessions": LONG_RANGE_MAX_SESSIONS,
-            "candidate_count": LONG_RANGE_CANDIDATES,
-            "factors_per_candidate": 1,
-            "factor_names": list(LONG_RANGE_SINGLE_FACTORS),
-        },
-    }
 
 
 def _pinned_manifest(data_root: Path, data: dict, execution: dict | None):
@@ -181,7 +183,7 @@ def check_warehouse(data_root: Path, data: dict, plan: ExperimentPlan, *, execut
     if manifest.get("schema_version") != schema or not manifest.get("assets"):
         raise ValueError("历史仓库发布不完整，请选择已发布版本")
     refs, assets = manifest["reference_files"], manifest["assets"]
-    is_market = data["mode"] == LONG_RANGE_DATA_MODE
+    is_market = data["mode"] == "market_warehouse"
     required = {"calendar.parquet", "instruments.parquet", "benchmark.parquet"}
     if not is_market:
         required.add("memberships.parquet")

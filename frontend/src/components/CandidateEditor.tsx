@@ -23,6 +23,7 @@ import {
   factorAvailable,
   type FactorRow,
   type FormState,
+  weightTotal,
 } from "../research/form";
 import type { ExperimentCandidateDraft as Candidate } from "../research/experiments";
 import { NeutralizationControls } from "../research/sections/NeutralizationControls";
@@ -50,6 +51,11 @@ export function CandidateEditor({
 }) {
   const enabled = value.factors.filter((row) => row.enabled);
   const financialVersionHintId = useId();
+  const weightHintId = useId();
+  const total = weightTotal({ ...form, factors: value.factors });
+  const invalidWeight =
+    enabled.length > 0 &&
+    (total !== 100 || enabled.some((row) => row.weight <= 0));
   const hasFinancialVersion = Boolean(options.financial_data?.version);
   const [factorMenuOpen, setFactorMenuOpen] = useState(false);
   const financialVersionHint = hasFinancialVersion ? null : (
@@ -96,6 +102,7 @@ export function CandidateEditor({
       type="inner"
       title={
         <Input
+          aria-label="方案名称"
           value={value.name}
           variant="borderless"
           maxLength={80}
@@ -169,10 +176,14 @@ export function CandidateEditor({
         onChange={(keys: string[]) =>
           onChange({
             ...value,
-            factors: value.factors.map((row) => ({
-              ...row,
-              enabled: keys.includes(row.key),
-            })),
+            factors: value.factors.map((row) => {
+              const selected = keys.includes(row.key);
+              return {
+                ...row,
+                enabled: selected,
+                weight: selected && keys.length === 1 ? 100 : row.weight,
+              };
+            }),
           })
         }
         options={groups}
@@ -203,6 +214,15 @@ export function CandidateEditor({
       {!factorMenuOpen && financialVersionHint ? (
         <div style={{ marginTop: 6 }}>{financialVersionHint}</div>
       ) : null}
+      <Typography.Paragraph
+        id={weightHintId}
+        type={invalidWeight ? "danger" : "secondary"}
+        style={{ marginTop: 8, marginBottom: 0 }}
+      >
+        {enabled.length
+          ? `当前权重合计 ${total}%。${invalidWeight ? "请将每个已选因子的权重设为正数，合计 100%。" : ""}`
+          : "请从上方选择可用因子。"}
+      </Typography.Paragraph>
       {enabled.map((row) => {
         const definition = definitions.find((d) => d.name === row.name);
         const available =
@@ -228,6 +248,8 @@ export function CandidateEditor({
               ) : null}
             </Space>
             <InputNumber
+              aria-label={`${definition?.label ?? row.name}权重`}
+              aria-describedby={weightHintId}
               size="small"
               min={0}
               max={100}
@@ -247,6 +269,7 @@ export function CandidateEditor({
             ) : null}
             {definition?.default_window != null ? (
               <InputNumber
+                aria-label={`${definition.label}窗口`}
                 size="small"
                 min={2}
                 max={252}

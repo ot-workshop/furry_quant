@@ -23,7 +23,8 @@ def main() -> None:
     version = "development"
     if options.event == "push" and options.ref.startswith("refs/tags/") and RELEASE_TAG.fullmatch(tag):
         version = tag
-    print(f"version={version}\nchecked_sha={revision}")
+    publish_latest = str(version != "development" and "-" not in version).lower()
+    print(f"version={version}\nchecked_sha={revision}\npublish_latest={publish_latest}")
 
 
 if __name__ == "__main__":

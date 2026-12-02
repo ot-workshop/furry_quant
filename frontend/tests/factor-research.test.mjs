@@ -3,9 +3,10 @@ import { test } from "node:test";
 import { load } from "./helpers/load.mjs";
 import { options, tradingDates } from "./fixtures.mjs";
 
-const { form, experiments, charts } = await load({
+const { form, experiments, comparison, charts } = await load({
   form: "./src/research/form",
   experiments: "./src/research/experiments",
+  comparison: "./src/research/comparisonForm",
   charts: "./src/research/chart-options",
 });
 
@@ -125,6 +126,49 @@ test("a longer candidate window and invalid split days prevent submission", () =
   });
   assert.equal(invalid.request, null);
   assert.match(invalid.errors.join(" "), /交易日/);
+});
+
+test("warehouse comparison uses reported budgets and distinguishes explicit, full and historical pools", () => {
+  const { config, state, candidates } = workspace("market_warehouse");
+  config.comparison_limits = {
+    max_stocks: 8,
+    max_calendar_days: 366,
+    max_sessions: 243,
+    max_plan_weight: 16,
+    max_weighted_sessions: 622080,
+    independent_passes: 3,
+    paired_or_split_passes: 5,
+  };
+  const advice = (form, mode = "split") =>
+    comparison.comparisonAdvice(form, config, candidates, mode);
+  assert.match(advice(state).stockIssues[0], /55 只，上限 8 只/);
+  assert.deepEqual(advice({ ...state, sourceMode: "index_warehouse" }).stockIssues, []);
+
+  const explicit = {
+    ...state,
+    sourceMode: "snapshot",
+    snapshotId: state.marketWarehouseId,
+    codes: config.market_universes[0].codes,
+  };
+  assert.deepEqual(advice(explicit).stockIssues, []);
+  assert.match(advice(explicit, "common").planIssues[0], /20，上限 16/);
+  assert.deepEqual(advice(explicit, "independent").planIssues, []);
+  config.comparison_limits.max_calendar_days = 90;
+  assert.match(advice(explicit, "independent").dateIssues[0], /120 个自然日，上限 90/);
+});
+
+test("warehouse recommendation uses eligible analysis dates and keeps manual code choices", () => {
+  const { config, state, candidates } = workspace("market_warehouse");
+  const pool = config.market_universes[0];
+  pool.codes_count = pool.codes.length;
+  const suggestion = comparison.comparisonSuggestion(state, config, candidates, "split");
+  assert.equal(suggestion.snapshotId, pool.id);
+  assert.deepEqual(suggestion.codes, pool.codes);
+  assert.ok(suggestion.start >= pool.start && suggestion.end <= pool.end);
+  const manual = { ...state, ...suggestion, codes: pool.codes.slice(0, 2) };
+  const manualSuggestion = comparison.comparisonSuggestion(manual, config, candidates, "split");
+  assert.deepEqual(manualSuggestion.codes, manual.codes);
+  assert.equal(comparison.comparisonSuggestion({ ...manual, codes: ["601398.SH", "601939.SH"] }, config, candidates, "split"), null);
 });
 
 const palette = {

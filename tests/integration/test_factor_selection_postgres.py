@@ -58,3 +58,8 @@ def test_pg_selection_handoff_and_frozen_versions(engine, tmp_path, mode):
     assert store.digest("evaluations", evaluation_id) == original
     assert (tmp_path / "datasets" / task["result"]["dataset_id"] / "manifest.json").is_file()
     assert result["shared_parameters"]["universe"] == request["data"]
+    run_id = task["result"]["experiment_run_id"]
+    report_path = store.path("experiments", run_id).with_name("report.md")
+    report = client.get(f"/api/v1/experiments/{run_id}/report")
+    assert report.status_code == 200
+    assert report.content == report_path.read_bytes().replace(b"\r\n", b"\n")

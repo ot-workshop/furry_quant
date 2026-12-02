@@ -1,7 +1,9 @@
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from finance_quant.storage import ResultStore
+from finance_quant.web.frontend import mount_frontend
 from support.fakes import make_app
 from support.synthetic import sample_factors, sample_prices
 
@@ -30,6 +32,22 @@ def test_empty_api_and_validation(tmp_path):
     assert client.get("/api/v1/backtests/absent/trades?limit=-1").status_code == 422
     assert client.get("/api/v1/unknown").status_code == 404
     assert client.post("/api/v1/backtests").status_code == 405
+
+
+def test_compare_serves_the_spa_on_direct_entry(tmp_path):
+    html = "<html><title>Comparison workspace</title></html>"
+    (tmp_path / "index.html").write_text(html, encoding="utf-8")
+    app = FastAPI()
+    mount_frontend(app, tmp_path)
+    client = TestClient(app)
+
+    for path in ("/compare", "/compare/", "/compare?source=backtests"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.text == html
+
+    for path in ("/unknown", "/compare/unknown", "/api/v1/unknown", "/assets/missing.js"):
+        assert client.get(path).status_code == 404
 
 
 def test_factor_api_pagination_ranking_and_history(tmp_path):

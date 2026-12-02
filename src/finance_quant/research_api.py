@@ -12,7 +12,6 @@ from finance_quant.application import market_download as downloads
 from finance_quant.application.factor_coverage import factor_coverage
 from finance_quant.application.market_download import shared_root, status
 from finance_quant.application.research_requests import research_options
-from finance_quant.application.warehouse_comparison_limits import comparison_limits
 from finance_quant.data.financials import financial_root
 from finance_quant.data.industries import industry_root
 from finance_quant.task_contracts import BACKTEST_PURGE_KIND, TaskConflict
@@ -31,7 +30,7 @@ def research_router(service, *, result_store=None):
 
     @router.get("/options")
     def options():
-        return {**research_options(service.data_root, service.runs_root), "comparison_limits": comparison_limits()}
+        return research_options(service.data_root, service.runs_root)
 
     @router.post("/factor-coverage")
     async def preview_factor_coverage(request: Request):
