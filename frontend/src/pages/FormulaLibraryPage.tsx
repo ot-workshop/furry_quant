@@ -19,6 +19,7 @@ import {
 import { describeError, newIdempotencyKey } from "../api/http";
 import { researchApi, type ResearchTask, type Snapshot } from "../api/research";
 import { focusNavigationHeading, navigate, paths } from "../app/routes";
+import { FormulaSearchSource } from "../components/FormulaSearchSource";
 import {
   AppLink,
   ErrorState,
@@ -28,6 +29,7 @@ import {
 } from "../components/ui";
 import { useApiResource } from "../hooks/useApiResource";
 import FormulaDraftPanel from "./FormulaDraftPanel";
+import { FormulaPreviewValues } from "./FormulaPreviewValues";
 import "./formulaLibrary.css";
 
 const IN_PROGRESS = new Set(["queued", "running"]);
@@ -41,17 +43,6 @@ interface DraftDescription {
   description: string;
   setDescription: (description: string) => void;
 }
-
-const REASONS: Record<string, string> = {
-  warmup: "历史不足",
-  window_missing: "窗口内有缺值",
-  missing_input: "输入缺失",
-  non_finite_input: "输入非有限",
-  non_finite_result: "结果非有限",
-  division_by_zero: "除零",
-  suspended: "停牌",
-  invalid_adjustment: "复权因子无效",
-};
 
 export default function FormulaLibraryPage({
   id,
@@ -393,9 +384,19 @@ function FormulaEditor({
                 }))}
               />
               <span className="formula-muted">
-                {entry.source === "model" ? "模型草稿" : "手写"}
+                {entry.template_source
+                  ? "自动生成候选"
+                  : entry.source === "model"
+                    ? "模型草稿"
+                    : "手写"}
               </span>
             </div>
+          ) : null}
+          {entry?.template_source ? (
+            <FormulaSearchSource
+              source={entry.template_source}
+              previewId={entry.template_source.preview_task_id}
+            />
           ) : null}
           {latest?.removed ? (
             <Alert
@@ -735,29 +736,7 @@ function TaskResult({
           description="可检查行情或参数后重试。"
         />
       ) : null}
-      {preview ? (
-        <>
-          <p className="formula-muted formula-preview-meta">
-            最近五个交易日 · <code>{preview.data_version}</code>
-          </p>
-          <p className="formula-muted formula-preview-meta">
-            试算版本 <code>{preview.formula_id}</code>
-          </p>
-          <ul className="formula-preview">
-            {preview.rows.map((row) => (
-              <li key={`${row.date}:${row.instrument}`}>
-                <span>{row.date}</span>
-                <span>{row.instrument}</span>
-                <code>
-                  {row.value === null
-                    ? (REASONS[row.reason ?? ""] ?? "缺失")
-                    : Number(row.value.toPrecision(10)).toString()}
-                </code>
-              </li>
-            ))}
-          </ul>
-        </>
-      ) : null}
+      {preview ? <FormulaPreviewValues preview={preview} /> : null}
       <Flex gap={12} wrap>
         {task ? <AppLink to={paths.tasks(task.id)}>查看任务</AppLink> : null}
         {result?.backtest_run_id ? (

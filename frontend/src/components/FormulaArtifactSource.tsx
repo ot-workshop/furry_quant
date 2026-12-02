@@ -8,6 +8,7 @@ import {
 import { describeError, newIdempotencyKey } from "../api/http";
 import { navigate, paths } from "../app/routes";
 import { useApiResource } from "../hooks/useApiResource";
+import { FormulaSearchSource } from "./FormulaSearchSource";
 import { AppLink, Section } from "./ui";
 
 export function FormulaArtifactSource({
@@ -50,6 +51,12 @@ export function FormulaArtifactSource({
           {expressionText(source.expression)}
         </code>
         <code style={{ overflowWrap: "anywhere" }}>{source.formula_id}</code>
+        {source.template_source ? (
+          <FormulaSearchSource
+            source={source.template_source}
+            previewId={source.template_source.preview_task_id}
+          />
+        ) : null}
         {evaluationId ? (
           <div>
             <Button

@@ -85,6 +85,12 @@ export function TaskProgress({ task }: { task: ResearchTask }) {
 }
 
 function ResultLinks({ task }: { task: ResearchTask }) {
+  if (
+    "formula_action" in task.request &&
+    task.request.formula_action === "formula_search"
+  ) {
+    return <AppLink to={paths.formulaGenerate(task.id)}>查看候选任务</AppLink>;
+  }
   if (task.kind === "backtest_purge" && "run_id" in task.request) {
     return (
       <AppLink to={paths.backtest(task.request.run_id)}>查看删除记录</AppLink>
@@ -92,12 +98,25 @@ function ResultLinks({ task }: { task: ResearchTask }) {
   }
   const result = task.result;
   if (task.status !== "succeeded" || !result) return null;
-  if (result.formula_preview)
+  if (result.formula_preview) {
+    if (result.formula_preview.source) {
+      return (
+        <AppLink
+          to={paths.formulaGenerate(
+            result.formula_preview.source.search_task_id,
+            task.id,
+          )}
+        >
+          查看候选试算
+        </AppLink>
+      );
+    }
     return (
       <Typography.Text type="secondary">
         已计算 {result.formula_preview.rows.length} 个样本值
       </Typography.Text>
     );
+  }
   if (result.experiment_run_id)
     return (
       <AppLink to={paths.experiment(result.experiment_run_id)}>
@@ -140,6 +159,14 @@ function RequestSummary({ task }: { task: ResearchTask }) {
   }
   if ("formula_action" in task.request) {
     const { formula_entry, parameters } = task.request;
+    if (task.request.formula_action === "formula_search") return null;
+    if (parameters.search_task_id) {
+      return (
+        <AppLink to={paths.formulaGenerate(parameters.search_task_id)}>
+          查看原始候选任务
+        </AppLink>
+      );
+    }
     return (
       <Flex gap={12} wrap>
         {formula_entry ? (
@@ -529,6 +556,11 @@ export function TaskTable({
                     <span className="task-row-badges">
                       <StatusTag status={task.status} />
                       {isExperimentTask(task) ? <Tag>方案比较</Tag> : null}
+                      {"formula_action" in task.request &&
+                      (task.request.formula_action === "formula_search" ||
+                        task.request.parameters.search_task_id) ? (
+                        <Tag>合成样例</Tag>
+                      ) : null}
                       {isForwardTask(task) ? (
                         <Tag>{forwardStage(task)}</Tag>
                       ) : null}

@@ -5,6 +5,7 @@ export type Section =
   | "research"
   | "formulas"
   | "formula-from-text"
+  | "formula-generate"
   | "forward-registrations"
   | "tasks"
   | "backtests"
@@ -34,6 +35,10 @@ const SECTIONS: Record<string, Section> = {
   compare: "compare",
   data: "data",
 };
+const FACTOR_PATHS: Partial<Record<string, Section>> = {
+  "/factor-build/from-text": "formula-from-text",
+  "/factor-build/generate": "formula-generate",
+};
 
 const EVENT = "quant-route";
 
@@ -62,10 +67,7 @@ export function parseRoute(path: string): Route {
     }
   }
   return {
-    section:
-      url.pathname === "/factor-build/from-text"
-        ? "formula-from-text"
-        : (SECTIONS[head] ?? "dashboard"),
+    section: FACTOR_PATHS[url.pathname] ?? SECTIONS[head] ?? "dashboard",
     params,
     search: url.searchParams,
   };
@@ -156,6 +158,12 @@ export const paths = {
   formulas: (id?: string, revision?: number) =>
     `/formulas${id ? `/${encode(id)}` : ""}${revision ? `?revision=${revision}` : ""}`,
   formulaFromText: () => "/factor-build/from-text",
+  formulaGenerate: (task?: string, preview?: string) => {
+    const query = new URLSearchParams();
+    if (task) query.set("task", task);
+    if (preview) query.set("preview", preview);
+    return `/factor-build/generate${query.size ? `?${query}` : ""}`;
+  },
   forwardRegistrations: () => "/forward-registrations",
   newForwardRegistration: () => "/forward-registrations/new",
   forwardRegistration: (id: string) => `/forward-registrations/${encode(id)}`,

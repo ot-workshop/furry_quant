@@ -55,6 +55,17 @@ body {
   display: block;
 }
 
+.formula-search-evidence {
+  overflow-wrap: anywhere;
+}
+
+.formula-search-evidence summary {
+  width: fit-content;
+  min-height: 44px;
+  align-content: center;
+  cursor: pointer;
+}
+
 .brand {
   display: flex;
   flex-shrink: 0;
