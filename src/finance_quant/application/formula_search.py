@@ -171,7 +171,7 @@ def search_store(runs_root: Path, identifier: str) -> ResultStore:
 
 
 def _summary(rolling_id, store, sample, budget, *, result=None) -> dict:
-    trials = read_rolling_trials(rolling_id, store=store)
+    trials = read_rolling_trials(rolling_id, store=store, writer_stopped=result is None)
     plan = store.read_experiment_record(rolling_id, "plan")
     selection = plan["folds"]
     folds = [

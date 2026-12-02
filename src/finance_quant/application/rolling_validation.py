@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timezone
 from functools import partial
@@ -291,11 +292,11 @@ def _plan_lock(identifier, store):
     return FileLock(locks / f"{identifier}.lock", timeout=0)
 
 
-def read_rolling_trials(identifier: str, *, store: ResultStore) -> dict:
-    """Read the reserved slots and durable progress without loading market inputs."""
+def read_rolling_trials(identifier: str, *, store: ResultStore, writer_stopped: bool = False) -> dict:
+    """Read durable progress. A supervisor that has reaped the writer needs no plan lock."""
     with formula_stage("selection", "invalid_trial_records", "Unable to read the rolling trial records."):
         try:
-            with _plan_lock(identifier, store):
+            with nullcontext() if writer_stopped else _plan_lock(identifier, store):
                 plan = _read_plan(identifier, store)
                 if plan["schema_version"] == 1:
                     return {"rolling_id": identifier, "schema_version": 1}
