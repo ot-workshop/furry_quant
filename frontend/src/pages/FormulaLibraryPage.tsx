@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import {
   Alert,
   Button,
@@ -30,6 +36,7 @@ import {
 import { useApiResource } from "../hooks/useApiResource";
 import FormulaDraftPanel from "./FormulaDraftPanel";
 import { FormulaPreviewValues } from "./FormulaPreviewValues";
+import { FormulaSyntaxReference } from "./FormulaSyntaxReference";
 import "./formulaLibrary.css";
 
 const IN_PROGRESS = new Set(["queued", "running"]);
@@ -196,6 +203,7 @@ function FormulaEditor({
     entry?.source === "model" ? "model" : "manual",
   );
   const expressionInput = useRef<GetRef<typeof Input.TextArea>>(null);
+  const insertCaret = useRef<number | null>(null);
   const [selection, setSelection] = useState<string | undefined>();
   const [validated, setValidated] = useState<ValidatedFormula | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -229,6 +237,36 @@ function FormulaEditor({
     }
   }, [task.data]);
   const taskPending = Boolean(submission && finished !== submission.id);
+
+  useLayoutEffect(() => {
+    const caret = insertCaret.current;
+    if (caret === null) return;
+    insertCaret.current = null;
+    const field = expressionInput.current?.resizableTextArea?.textArea;
+    field?.focus();
+    field?.setSelectionRange(caret, caret);
+  }, [text]);
+
+  function changeExpression(next: string) {
+    setText(next);
+    setValidated(null);
+  }
+
+  function insertExpression(snippet: string, caretOffset = snippet.length) {
+    const field = expressionInput.current?.resizableTextArea?.textArea;
+    if (!field || field.readOnly) return;
+    const { selectionStart, selectionEnd } = field;
+    const next =
+      text.slice(0, selectionStart) + snippet + text.slice(selectionEnd);
+    const caret = selectionStart + caretOffset;
+    if (next === text) {
+      field.focus();
+      field.setSelectionRange(caret, caret);
+      return;
+    }
+    insertCaret.current = caret;
+    changeExpression(next);
+  }
 
   // Version changes remount the editor, so restore focus after that version renders.
   useEffect(() => {
@@ -452,16 +490,15 @@ function FormulaEditor({
             autoCapitalize="off"
             aria-describedby="formula-syntax"
             readOnly={!editable || Boolean(busy)}
-            onChange={(event) => {
-              setText(event.target.value);
-              setValidated(null);
-            }}
+            onChange={(event) => changeExpression(event.target.value)}
           />
           <p id="formula-syntax" className="formula-muted">
-            例如 <code>adjusted_close / lag(adjusted_close, 2) - 1</code>
-            。可用日线字段、加减乘除及 <code>lag</code>、
-            <code>rolling_mean</code>、<code>rolling_std</code>。
+            可用日线字段、加减乘除及窗口函数。
           </p>
+          <FormulaSyntaxReference
+            disabled={!editable || Boolean(busy)}
+            insert={insertExpression}
+          />
           {entry || validated ? (
             <div className="formula-evidence">
               <span>前置交易日 {(validated ?? entry)!.lookback}</span>

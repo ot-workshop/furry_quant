@@ -24,6 +24,23 @@ MAX_WINDOW = 252
 MAX_DEPTH = 24
 
 
+def expression_syntax():
+    """Expose the current grammar to the formula editor."""
+    return {
+        "operation_version": OPERATION_VERSION,
+        "fields": list(FIELDS),
+        "functions": [
+            {"name": name, "min_window": minimum, "max_window": MAX_WINDOW}
+            for name, minimum in WINDOW_MINIMUM.items()
+        ],
+        "examples": [
+            "adjusted_close / lag(adjusted_close, 1) - 1",
+            "rolling_mean(volume, 20)",
+            "rolling_std(adjusted_close, 20)",
+        ],
+    }
+
+
 @dataclass(frozen=True)
 class Expression:
     operator: str
