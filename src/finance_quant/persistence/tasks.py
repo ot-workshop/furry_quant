@@ -12,6 +12,7 @@ from sqlalchemy import func, select, text, update
 
 from finance_quant.task_contracts import (
     BACKTEST_PURGE_KIND,
+    FORMULA_SEARCH_MODE,
     FORWARD_ATTEMPT_KINDS,
     TaskConflict,
     submission_fingerprint,
@@ -92,6 +93,8 @@ class PgTaskStore:
         )
         result["progress"] = {"completed": row["completed"], "total": row["total"]}
         mode = row["execution"].get("mode") if isinstance(row["execution"], dict) else None
+        if mode == FORMULA_SEARCH_MODE:
+            result["formula_search"] = {key: row["execution"][key] for key in ("sample", "budget")}
         if isinstance(mode, str) and mode in FORWARD_ATTEMPT_KINDS:
             result["forward_stage"] = FORWARD_ATTEMPT_KINDS[mode]
         return result
@@ -120,14 +123,16 @@ class PgTaskStore:
                 )
         return items
 
-    def get(self, identifier, *, private=False):
+    def get(self, identifier, *, private=False, connection=None):
         if not isinstance(identifier, str) or not TASK_ID_PATTERN.fullmatch(identifier):
             raise FileNotFoundError("任务不存在")
-        with self.engine.connect() as connection:
-            row = connection.execute(select(task).where(task.c.id == identifier)).mappings().first()
-            if row is None:
-                raise FileNotFoundError("任务不存在")
-            result = self._public_with_attempts(connection, (row,))[0]
+        if connection is None:
+            with self.engine.connect() as own:
+                return self.get(identifier, private=private, connection=own)
+        row = connection.execute(select(task).where(task.c.id == identifier)).mappings().first()
+        if row is None:
+            raise FileNotFoundError("任务不存在")
+        result = self._public_with_attempts(connection, (row,))[0]
         if private:
             result["execution"] = row["execution"]
         return result
@@ -149,6 +154,21 @@ class PgTaskStore:
         """Resolve a research key within a caller's submission transaction."""
         fingerprint = submission_fingerprint("research", request, key)
         return self._find_replay(connection, key, fingerprint)
+
+    def formula_search_in_flight(self, connection) -> bool:
+        """Call under the submission lock so concurrent requests cannot reserve two searches."""
+        return (
+            connection.execute(
+                select(task.c.id)
+                .where(
+                    task.c.kind == "research",
+                    task.c.execution["mode"].astext == FORMULA_SEARCH_MODE,
+                    task.c.status.in_(("queued", "running")),
+                )
+                .limit(1)
+            ).first()
+            is not None
+        )
 
     def find_experiment_replay(self, request, key):
         fingerprint = submission_fingerprint("experiment", request, key)

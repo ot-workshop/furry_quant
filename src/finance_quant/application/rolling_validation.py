@@ -141,7 +141,9 @@ def _template_inputs(frozen, evidence, folds, cutoff):
         raise ValueError("Template search requires synthetic inputs and a report cutoff covering the final signal")
 
 
-def plan_rolling(path: Path, *, store: ResultStore, data_root: Path, templates: bool = False) -> dict:
+def plan_rolling(
+    path: Path, *, store: ResultStore, data_root: Path, templates: bool = False, sample_pin: dict | None = None
+) -> dict:
     candidate_field = "templates" if templates else "formula_ids"
     hint = (
         "Use synthetic inputs, ordered template requests and an explicit trial budget."
@@ -149,7 +151,14 @@ def plan_rolling(path: Path, *, store: ResultStore, data_root: Path, templates: 
         else "Use a fixed-pool plan with two formulas and two ordered folds."
     )
     with formula_stage("plan", "invalid_rolling_plan", hint):
-        raw = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_json_fields)
+        if sample_pin is None:
+            payload = path.read_bytes()
+        else:
+            with path.open("rb") as stream:
+                payload = stream.read(4097)
+            if not templates or sha256_bytes(payload) != sample_pin["plan_sha256"]:
+                raise ValueError("Pinned template plan changed")
+        raw = json.loads(payload.decode("utf-8-sig"), object_pairs_hook=unique_json_fields)
         fields = {"research", candidate_field, "folds", "report_cutoff", "evidence"}
         if templates:
             fields.add("trial_budget")
@@ -183,15 +192,29 @@ def plan_rolling(path: Path, *, store: ResultStore, data_root: Path, templates: 
             "formula", "unsupported_rolling_formula", "Rolling plans require price_return formulas."
         )
     with formula_stage("snapshot", "snapshot_unavailable", "The selected market leaf is missing, invalid or changed."):
-        frozen = freeze_market_snapshot(data_root, config.data.root)
+        frozen = (
+            freeze_market_snapshot(data_root, config.data.root)
+            if sample_pin is None
+            else load_frozen_snapshot(data_root, sample_pin["snapshot"])
+        )
         config = replace(config, data=replace(config.data, root=frozen.root))
         sessions = _sessions(frozen, config)
+        if sample_pin is not None:
+            market, benchmark, _, _ = frozen.inputs
+            if (
+                len(sessions) != sample_pin["sessions"]
+                or len(market) != len(config.data.codes) * len(sessions)
+                or not pd.DatetimeIndex(benchmark["date"]).equals(sessions)
+            ):
+                raise ValueError("Pinned template sample coverage changed")
     with formula_stage(
         "plan", "invalid_rolling_plan", "Fold bounds must be ordered trading sessions with equal lengths."
     ):
         folds = _window_plan(raw["folds"], sessions, config.backtest)
     with formula_stage("evidence", "evidence_unavailable", "Availability evidence is missing, invalid or changed."):
-        evidence, _ = _evidence(data_root, Path(raw["evidence"]), frozen, sessions)
+        evidence, _ = _evidence(
+            data_root, Path(raw["evidence"]), frozen, sessions, sample_pin["evidence_sha256"] if sample_pin else None
+        )
     with formula_stage("plan", "plan_publication_failed", "Unable to freeze the rolling plan or dependency lock."):
         runtime = source_provenance()
         if runtime["dependency_lock_sha256"] is None:
@@ -485,19 +508,21 @@ def _sealed_records(identifier, store, journal, document, plan):
     return selected, trials
 
 
-def run_rolling(identifier: str, *, store: ResultStore, data_root: Path, output: Path | None = None) -> dict:
+def run_rolling(
+    identifier: str, *, store: ResultStore, data_root: Path, output: Path | None = None, on_holdout=None
+) -> dict:
     """Run a sealed plan, or replay a completed plan and its original selections."""
     with formula_stage("selection", "selection_failed", "Unable to run the frozen validation plan."):
         try:
             with _plan_lock(identifier, store):
-                return _run_locked(identifier, store, data_root, output)
+                return _run_locked(identifier, store, data_root, output, on_holdout)
         except Timeout as error:
             raise ManualFormulaError(
                 "selection", "rolling_plan_busy", "This rolling plan is already running."
             ) from error
 
 
-def _run_locked(identifier, store, data_root, output):
+def _run_locked(identifier, store, data_root, output, on_holdout):
     target = ResultStore(output) if output is not None else store
     plan, config, frozen, sessions, folds, versions, evidence = _load_plan(identifier, store, data_root, target.root)
     instruments = set(frozen.inputs[0]["instrument"])
@@ -547,6 +572,8 @@ def _run_locked(identifier, store, data_root, output):
                     raise ValueError("Replay trial summary differs from the original")
                 journal.publish("trials", trials)
                 trials_sha = canonical_json_sha256(trials)
+        if on_holdout is not None:
+            on_holdout()
         with formula_stage(
             "test", "rolling_test_failed", "Unable to test the sealed winners or reproduce their results."
         ):
