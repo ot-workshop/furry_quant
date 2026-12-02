@@ -23,6 +23,13 @@ WAREHOUSE_SCHEMAS = {
 MAX_STOCKS = 384
 MAX_CALENDAR_DAYS = 366
 MAX_SESSIONS = 243
+LONG_RANGE_DATA_MODE = "market_warehouse"
+LONG_RANGE_MIN_STOCKS = 2
+LONG_RANGE_MAX_STOCKS = 8
+LONG_RANGE_MAX_CALENDAR_DAYS = 2508
+LONG_RANGE_MAX_SESSIONS = 1684
+LONG_RANGE_CANDIDATES = 2
+LONG_RANGE_SINGLE_FACTORS = ("momentum", "volatility")
 MAX_PLAN_WEIGHT = 60
 INDEPENDENT_PASSES = 3
 PAIRED_OR_SPLIT_PASSES = 5
@@ -36,7 +43,8 @@ MAX_INPUT_ROWS = 1_000_000
 MAX_INPUT_BYTES = 256 * 2**20
 
 
-def comparison_limits() -> dict[str, int]:
+def comparison_limits() -> dict[str, object]:
+    """Describe the policies the request and worker share for warehouse comparisons."""
     return {
         "max_stocks": MAX_STOCKS,
         "max_calendar_days": MAX_CALENDAR_DAYS,
@@ -45,6 +53,18 @@ def comparison_limits() -> dict[str, int]:
         "max_weighted_sessions": MAX_WEIGHTED_SESSIONS,
         "independent_passes": INDEPENDENT_PASSES,
         "paired_or_split_passes": PAIRED_OR_SPLIT_PASSES,
+        "long_range": {
+            "data_mode": LONG_RANGE_DATA_MODE,
+            "requires_explicit_codes": True,
+            "comparison_kind": "return_comparison",
+            "min_stocks": LONG_RANGE_MIN_STOCKS,
+            "max_stocks": LONG_RANGE_MAX_STOCKS,
+            "max_calendar_days": LONG_RANGE_MAX_CALENDAR_DAYS,
+            "max_sessions": LONG_RANGE_MAX_SESSIONS,
+            "candidate_count": LONG_RANGE_CANDIDATES,
+            "factors_per_candidate": 1,
+            "factor_names": list(LONG_RANGE_SINGLE_FACTORS),
+        },
     }
 
 
@@ -74,13 +94,33 @@ def _plan_weight(plan: ExperimentPlan) -> int:
     return passes * sum(1 + len(candidate.factors.specs) for candidate in plan.candidates)
 
 
-def check_submission(data: dict, plan: ExperimentPlan) -> None:
+def _uses_long_range(data: dict, plan: ExperimentPlan) -> bool:
+    codes = data.get("codes")
+    return (
+        data["mode"] == LONG_RANGE_DATA_MODE
+        and codes is not None
+        and LONG_RANGE_MIN_STOCKS <= len(codes) <= LONG_RANGE_MAX_STOCKS
+        and plan.comparison is not None
+        and len(plan.candidates) == LONG_RANGE_CANDIDATES
+        and all(
+            len(candidate.factors.specs) == 1 and candidate.factors.specs[0].name in LONG_RANGE_SINGLE_FACTORS
+            for candidate in plan.candidates
+        )
+    )
+
+
+def check_submission(data: dict, plan: ExperimentPlan) -> int:
+    """Validate request-only limits and return the applicable session budget."""
+    long_range = _uses_long_range(data, plan)
+    max_calendar_days = LONG_RANGE_MAX_CALENDAR_DAYS if long_range else MAX_CALENDAR_DAYS
+    max_sessions = LONG_RANGE_MAX_SESSIONS if long_range else MAX_SESSIONS
     start, end = map(date.fromisoformat, _days(plan))
-    _limit("自然日数", (end - start).days + 1, MAX_CALENDAR_DAYS, "缩短日期区间")
-    _limit("含预热的最少交易日数", _warmup(data, plan) + 1, MAX_SESSIONS, "缩短因子或筛选的预热窗口")
+    _limit("自然日数", (end - start).days + 1, max_calendar_days, "缩短日期区间")
+    _limit("含预热的最少交易日数", _warmup(data, plan) + 1, max_sessions, "缩短因子或筛选的预热窗口")
     _limit("方案权重", _plan_weight(plan), MAX_PLAN_WEIGHT, "减少候选方案或因子，或切换到独立样本")
     if data.get("codes") is not None:
         _limit("显式股票数", len(data["codes"]), MAX_STOCKS, "减少选股数量")
+    return max_sessions
 
 
 def _pinned_manifest(data_root: Path, data: dict, execution: dict | None):
@@ -137,7 +177,7 @@ def _parquet_size(paths, *, initial=(0, 0)):
 
 def check_warehouse(data_root: Path, data: dict, plan: ExperimentPlan, *, execution: dict | None = None):
     """Resolve the submitted content ID and admit only bounded reads from that version."""
-    check_submission(data, plan)
+    max_sessions = check_submission(data, plan)
     root, digest, raw, schema = _pinned_manifest(data_root, data, execution)
     manifest = json.loads(raw)
     if manifest.get("schema_version") != schema or not manifest.get("assets"):
@@ -175,7 +215,7 @@ def check_warehouse(data_root: Path, data: dict, plan: ExperimentPlan, *, execut
     if first < warmup or sessions[first - warmup] < pd.Timestamp(manifest["data_start"]):
         raise ValueError(f"请选择有至少 {warmup} 个预热交易日的回测起点")
     trading_days = last - first + 1 + warmup
-    _limit("含预热交易日数", trading_days, MAX_SESSIONS, "缩短回测区间或预热窗口")
+    _limit("含预热交易日数", trading_days, max_sessions, "缩短回测区间或预热窗口")
 
     if is_market:
         codes = data.get("codes")

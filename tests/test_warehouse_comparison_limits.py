@@ -71,6 +71,72 @@ def test_http_limits_fail_before_warehouse_resolution(tmp_path, monkeypatch, dim
     assert service.store.list()["total"] == 0
 
 
+def _price_comparison(document, start, end):
+    document["plan"]["periods"] = {"analysis": {"start": start, "end": end}}
+    document["plan"]["comparison"] = {"baseline_id": "momentum", "sample_mode": "common"}
+    document["plan"]["candidates"][1]["factors"] = [{"name": "volatility", "window": 2, "weight": 1}]
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["qualifying", "calendar-over", "nine-stocks", "implicit-pool", "index", "split", "other-factor", "two-factors"],
+)
+def test_http_long_range_applies_only_to_the_advertised_price_comparison(tmp_path, monkeypatch, case):
+    mode = "index_warehouse" if case == "index" else "market_warehouse"
+    data, _, document = pool(tmp_path, mode)
+    if case != "split":
+        _price_comparison(document, "2020-01-02", "2026-11-13" if case != "calendar-over" else "2026-11-14")
+    else:
+        document["plan"]["periods"]["test"]["end"] = "2026-11-13"
+    if case not in {"implicit-pool", "index"}:
+        document["data"]["codes"] = [f"{600000 + i}.SH" for i in range(9 if case == "nine-stocks" else 8)]
+    if case == "other-factor":
+        document["plan"]["candidates"][1]["factors"] = [{"name": "reversal", "window": 2, "weight": 1}]
+    if case == "two-factors":
+        factors = document["plan"]["candidates"][1]["factors"]
+        factors[0]["weight"] = 0.5
+        factors.append({"name": "momentum", "window": 4, "weight": 0.5})
+    service = make_service(tmp_path / "runs", data)
+    client = TestClient(make_app(service.runs_root, data, service=service), base_url="http://127.0.0.1")
+    policy = client.get("/api/v1/research/options").json()["comparison_limits"]
+    assert policy == limits.comparison_limits()
+    assert policy["max_calendar_days"] == 366 and policy["max_sessions"] == 243
+    qualified = policy["long_range"]
+    assert qualified["data_mode"] == "market_warehouse" and qualified["requires_explicit_codes"]
+    assert qualified["comparison_kind"] == "return_comparison"
+    assert (qualified["min_stocks"], qualified["max_stocks"]) == (2, 8)
+    assert (qualified["max_calendar_days"], qualified["max_sessions"]) == (2508, 1684)
+    assert (qualified["candidate_count"], qualified["factors_per_candidate"]) == (2, 1)
+    assert qualified["factor_names"] == ["momentum", "volatility"]
+    monkeypatch.setattr(limits, "_pinned_manifest", lambda *args: pytest.fail("HTTP opened the warehouse"))
+    response = client.post(URL, json=document, headers={"Idempotency-Key": f"long-range-{case}"})
+    if case == "qualifying":
+        assert response.status_code == 202, response.text
+    else:
+        maximum = qualified["max_calendar_days"] if case == "calendar-over" else policy["max_calendar_days"]
+        assert response.status_code == 422 and f"上限 {maximum}" in response.text, response.text
+        assert service.store.list()["total"] == 0
+
+
+def test_long_range_worker_includes_prewarm_and_still_applies_physical_budget(tmp_path, monkeypatch):
+    data, root, document = pool(tmp_path, "market_warehouse")
+    _price_comparison(document, "2024-01-08", "2024-02-02")
+    document["data"]["codes"] = ["600000.SH", "600100.SH"]
+    plan = experiment_tasks._plan(document)
+    session_budget = len(pd.bdate_range("2024-01-08", "2024-02-02")) + 3
+    monkeypatch.setattr(limits, "MAX_SESSIONS", 3)
+    monkeypatch.setattr(limits, "LONG_RANGE_MAX_SESSIONS", session_budget)
+    assert_no_heavy_input(monkeypatch)
+    assert limits.check_warehouse(data, document["data"], plan)[0] == root.resolve()
+    with monkeypatch.context() as lowered:
+        lowered.setattr(limits, "LONG_RANGE_MAX_SESSIONS", session_budget - 1)
+        with pytest.raises(ValueError, match="含预热交易日数"):
+            limits.check_warehouse(data, document["data"], plan)
+    monkeypatch.setattr(limits, "MAX_INPUT_ROWS", 1)
+    with pytest.raises(ValueError, match="输入行数"):
+        limits.check_warehouse(data, document["data"], plan)
+
+
 @pytest.mark.parametrize("mode", ["market_warehouse", "index_warehouse"])
 def test_effective_calendar_and_stock_boundary(tmp_path, monkeypatch, mode):
     data, root, document = pool(tmp_path, mode)
