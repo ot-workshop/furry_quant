@@ -219,4 +219,39 @@ test("gross selector and request round trip retain policy, weights and pinned in
   } finally { await act(async () => root.unmount()); }
 });
 
+test("removing a saved formula restores focus to the selector or the section title", async () => {
+  const entry = {
+    id: "saved-formula-example", revision: 1, name: "开盘动量",
+    expression: "open", formula_id: "example", source: "manual", lookback: 0,
+  };
+  const initial = { ...state, factors: [...state.factors, forms.savedFormulaRow(entry, 45)] };
+  const selector = 'input[role="combobox"][aria-label="添加已保存公式"]';
+  for (const items of [[entry], []]) {
+    const root = createRoot(document.getElementById("root"));
+    function Form() {
+      const [form, setForm] = React.useState(initial);
+      return React.createElement(sections.FactorSection, {
+        form, options: config, setForm,
+        formulaCatalog: { ...formulaCatalog, data: { items } },
+        update: (patch) => setForm((current) => ({ ...current, ...patch })),
+      });
+    }
+    try {
+      await act(async () => root.render(React.createElement(ConfigProvider, null, React.createElement(Form))));
+      const remove = document.querySelector('button[aria-label="移除 开盘动量 · 第 1 版"]');
+      assert.ok(remove);
+      assert.equal(document.querySelector(selector).disabled, true);
+      await act(async () => {
+        remove.focus();
+        remove.click();
+      });
+      assert.equal(remove.isConnected, false);
+      if (items.length) assert.equal(document.activeElement, document.querySelector(selector));
+      else assert.equal(document.activeElement.textContent, "已保存公式");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  }
+});
+
 after(() => { dom.window.close(); setTimeout(() => process.exit(), 200).unref(); });

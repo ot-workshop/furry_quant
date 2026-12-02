@@ -1,6 +1,6 @@
 import { NeutralizationControls } from "./NeutralizationControls";
-import { useId, useMemo } from "react";
-import type { Dispatch, SetStateAction } from "react";
+import { useId, useLayoutEffect, useMemo, useRef } from "react";
+import type { ComponentRef, Dispatch, SetStateAction } from "react";
 import {
   Alert,
   Button,
@@ -93,6 +93,23 @@ export function FactorSection({
           savedFormula.revision === entry.revision,
       ),
   );
+  const canAddSaved =
+    canUseSaved && choices.length > 0 && !formulaCatalog.error;
+  const addSavedControl = useRef<ComponentRef<typeof Select>>(null);
+  const savedFormulaTitle = useRef<HTMLElement>(null);
+  const restoreSavedFocus = useRef(false);
+
+  useLayoutEffect(() => {
+    if (!restoreSavedFocus.current) return;
+    restoreSavedFocus.current = false;
+    if (canAddSaved && addSavedControl.current) addSavedControl.current.focus();
+    else savedFormulaTitle.current?.focus();
+  }, [form.factors, canAddSaved]);
+
+  function removeSavedFormula(key: string) {
+    restoreSavedFocus.current = true;
+    update({ factors: form.factors.filter((row) => row.key !== key) });
+  }
 
   function selectSavedFormula(id: string) {
     const entry = choices.find((candidate) => candidate.id === id);
@@ -342,7 +359,9 @@ export function FactorSection({
       })}
       <div className="factor-group">
         <Flex vertical gap={8}>
-          <Typography.Text strong>已保存公式</Typography.Text>
+          <Typography.Text strong ref={savedFormulaTitle} tabIndex={-1}>
+            已保存公式
+          </Typography.Text>
           {!canUseSaved ? (
             <Typography.Text type="secondary">
               {SAVED_FORMULA_SCOPE}
@@ -356,6 +375,7 @@ export function FactorSection({
             />
           ) : (
             <Select
+              ref={addSavedControl}
               className="saved-factor-select"
               aria-label="添加已保存公式"
               placeholder={
@@ -368,7 +388,7 @@ export function FactorSection({
                 value: entry.id,
                 label: `${entry.name} · 第 ${entry.revision} 版`,
               }))}
-              disabled={!choices.length}
+              disabled={!canAddSaved}
               loading={formulaCatalog.loading}
               showSearch={{ optionFilterProp: "label" }}
               style={{ width: "min(100%, 360px)" }}
@@ -410,13 +430,7 @@ export function FactorSection({
                   danger
                   icon={<DeleteOutlined />}
                   aria-label={`移除 ${label}`}
-                  onClick={() =>
-                    update({
-                      factors: form.factors.filter(
-                        (item) => item.key !== row.key,
-                      ),
-                    })
-                  }
+                  onClick={() => removeSavedFormula(row.key)}
                 />
               </Flex>
             </div>
