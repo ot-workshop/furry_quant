@@ -155,7 +155,14 @@ def test_formula_library_primary_paths(engine, library, tmp_path, browser, width
         version = page.get_by_role("combobox", name="保存版本")
         version.click()
         old_version = page.get_by_role("option", name="第 1 版", exact=True)
-        old_version.tap() if mobile else old_version.click()
+        if mobile:
+            old_version.scroll_into_view_if_needed()
+            bounds = old_version.bounding_box()
+            assert bounds
+            # Selection can synchronously replace the editor and detach this option.
+            page.touchscreen.tap(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2)
+        else:
+            old_version.click()
         expect(page).to_have_url(saved_url + "?revision=1")
         expect(expression).to_have_value(ORIGINAL["expression"])
         expect(button(page, "保存修改")).to_have_count(0)
