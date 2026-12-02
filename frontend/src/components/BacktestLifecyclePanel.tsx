@@ -215,6 +215,7 @@ export function BacktestLifecyclePanel({
         {(removed || failed) && record.purge_available ? (
           <Button
             ref={failed ? retryRef : undefined}
+            type="primary"
             danger
             className="backtest-purge-action"
             autoInsertSpace={false}

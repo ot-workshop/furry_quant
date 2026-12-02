@@ -175,7 +175,7 @@ export default function FormulaDraftPanel({
         <Flex gap={8} wrap align="center" className="formula-actions">
           <AppLink
             to={paths.formulas()}
-            className="formula-entry-link"
+            button={{ type: "default" }}
             focusHeading
           >
             手写公式

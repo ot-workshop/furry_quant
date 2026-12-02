@@ -118,6 +118,26 @@ def test_preview_action_layout_and_navigation(engine, tmp_path, browser, width, 
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         screen(page, f"formula-{width}-{theme}", full_page=False)
 
+        page.goto(origin + "/factor-build/from-text")
+        handwrite_link = page.get_by_role("link", name="手写公式", exact=True)
+        recheck = page.get_by_role("button", name="重新检查配置", exact=True)
+        status = "**/api/v1/formulas/draft/status"
+        for error in (False, True):
+            if error:
+                page.route(status, lambda route: route.fulfill(status=503), times=1)
+                recheck.press("Enter")
+                expect(page.get_by_text("暂时无法确认推理配置", exact=False)).to_be_visible()
+            expect(handwrite_link).to_have_attribute("href", "/formulas")
+            expect(recheck).to_be_enabled()
+            fallback, verify = measure(handwrite_link), measure(recheck)
+            for field in ("height", "font", "weight", "radius", "padding", "color", "background", "shadow"):
+                assert fallback[field] == verify[field], (field, fallback, verify)
+            assert fallback["height"] >= 44 if mobile else fallback["height"] == reference["height"]
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            screen(page, f"formula-{('error' if error else 'unconfigured')}-{width}-{theme}", full_page=False)
+        activate(page, handwrite_link, mobile)
+        expect(page.get_by_role("heading", name="公式库", exact=True)).to_be_focused()
+
         visit(page, "回测", mobile)
         group = page.get_by_role("radiogroup", name="回测状态")
         active = group.get_by_role("radio", name="活动")

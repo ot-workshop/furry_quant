@@ -84,16 +84,29 @@ export function TaskProgress({ task }: { task: ResearchTask }) {
   );
 }
 
-function ResultLinks({ task }: { task: ResearchTask }) {
+function ResultLinks({
+  task,
+  actionButtons = false,
+}: {
+  task: ResearchTask;
+  actionButtons?: boolean;
+}) {
+  const button = actionButtons ? ({ type: "link" } as const) : undefined;
   if (
     "formula_action" in task.request &&
     task.request.formula_action === "formula_search"
   ) {
-    return <AppLink to={paths.formulaGenerate(task.id)}>查看候选任务</AppLink>;
+    return (
+      <AppLink button={button} to={paths.formulaGenerate(task.id)}>
+        查看候选任务
+      </AppLink>
+    );
   }
   if (task.kind === "backtest_purge" && "run_id" in task.request) {
     return (
-      <AppLink to={paths.backtest(task.request.run_id)}>查看删除记录</AppLink>
+      <AppLink button={button} to={paths.backtest(task.request.run_id)}>
+        查看删除记录
+      </AppLink>
     );
   }
   const result = task.result;
@@ -102,6 +115,7 @@ function ResultLinks({ task }: { task: ResearchTask }) {
     if (result.formula_preview.source) {
       return (
         <AppLink
+          button={button}
           to={paths.formulaGenerate(
             result.formula_preview.source.search_task_id,
             task.id,
@@ -119,38 +133,50 @@ function ResultLinks({ task }: { task: ResearchTask }) {
   }
   if (result.experiment_run_id)
     return (
-      <AppLink to={paths.experiment(result.experiment_run_id)}>
+      <AppLink button={button} to={paths.experiment(result.experiment_run_id)}>
         查看方案比较
       </AppLink>
     );
-  if (
-    !result.backtest_run_id &&
-    !result.factor_run_id &&
-    !result.evaluation_run_id
-  )
-    return null;
-  return (
+  const links = [
+    result.backtest_run_id ? (
+      <AppLink
+        key="backtest"
+        button={button}
+        to={paths.backtest(result.backtest_run_id)}
+      >
+        回测
+      </AppLink>
+    ) : null,
+    result.factor_run_id ? (
+      <AppLink
+        key="factors"
+        button={button}
+        to={paths.factors({
+          run: result.factor_run_id,
+          date:
+            result.factor_as_of ??
+            (task.request as ResearchRequest).backtest?.end,
+        })}
+      >
+        因子评分
+      </AppLink>
+    ) : null,
+    result.evaluation_run_id ? (
+      <AppLink
+        key="evaluation"
+        button={button}
+        to={paths.evaluation(result.evaluation_run_id)}
+      >
+        因子评估
+      </AppLink>
+    ) : null,
+  ];
+  if (!links.some(Boolean)) return null;
+  return actionButtons ? (
+    <>{links}</>
+  ) : (
     <Space size={12} wrap>
-      {result.backtest_run_id ? (
-        <AppLink to={paths.backtest(result.backtest_run_id)}>回测</AppLink>
-      ) : null}
-      {result.factor_run_id ? (
-        <AppLink
-          to={paths.factors({
-            run: result.factor_run_id,
-            date:
-              result.factor_as_of ??
-              (task.request as ResearchRequest).backtest?.end,
-          })}
-        >
-          因子评分
-        </AppLink>
-      ) : null}
-      {result.evaluation_run_id ? (
-        <AppLink to={paths.evaluation(result.evaluation_run_id)}>
-          因子评估
-        </AppLink>
-      ) : null}
+      {links}
     </Space>
   );
 }
@@ -486,6 +512,17 @@ export function TaskTable({
           const isActive =
             task.status === "queued" || task.status === "running";
           const detailId = `task-detail-${task.id}`;
+          const cancelAction =
+            task.status === "queued" ? (
+              <Popconfirm
+                title="取消这个排队任务？"
+                onConfirm={() => void cancel(task)}
+              >
+                <Button size={compact ? "small" : undefined} type="link" danger>
+                  取消
+                </Button>
+              </Popconfirm>
+            ) : null;
 
           return (
             <div
@@ -524,72 +561,151 @@ export function TaskTable({
               }
             >
               <div className="task-row-main">
-                <div className="task-row-top">
-                  <div className="task-row-head">
-                    {!compact ? (
-                      <button
-                        type="button"
-                        className={`task-row-expand-btn${detailOpen ? " is-open" : ""}`}
-                        aria-expanded={detailOpen}
-                        aria-controls={detailId}
-                        aria-label={
-                          detailOpen
-                            ? `收起任务 ${task.name} 详情`
-                            : `展开任务 ${task.name} 详情`
-                        }
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          toggleDetail(task.id);
-                        }}
-                      >
-                        <span
-                          className="task-row-expand-circle"
-                          aria-hidden="true"
+                <div className="task-row-summary">
+                  <div className="task-row-top">
+                    <div className="task-row-head">
+                      {!compact ? (
+                        <button
+                          type="button"
+                          className={`task-row-expand-btn${detailOpen ? " is-open" : ""}`}
+                          aria-expanded={detailOpen}
+                          aria-controls={detailId}
+                          aria-label={
+                            detailOpen
+                              ? `收起任务 ${task.name} 详情`
+                              : `展开任务 ${task.name} 详情`
+                          }
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            toggleDetail(task.id);
+                          }}
                         >
-                          <RightOutlined />
-                        </span>
-                      </button>
-                    ) : null}
-                    <div className="task-row-title-wrap">
-                      <Typography.Text
-                        strong
-                        className="task-row-title"
-                        title={task.name}
-                      >
-                        {task.name}
-                      </Typography.Text>
+                          <span
+                            className="task-row-expand-circle"
+                            aria-hidden="true"
+                          >
+                            <RightOutlined />
+                          </span>
+                        </button>
+                      ) : null}
+                      <div className="task-row-title-wrap">
+                        <Typography.Text
+                          strong
+                          className="task-row-title"
+                          title={task.name}
+                        >
+                          {task.name}
+                        </Typography.Text>
+                      </div>
+                      <span className="task-row-badges">
+                        <StatusTag status={task.status} />
+                        {isExperimentTask(task) ? <Tag>方案比较</Tag> : null}
+                        {"formula_action" in task.request &&
+                        (task.request.formula_action === "formula_search" ||
+                          task.request.parameters.search_task_id) ? (
+                          <Tag>合成样例</Tag>
+                        ) : null}
+                        {isForwardTask(task) ? (
+                          <Tag>{forwardStage(task)}</Tag>
+                        ) : null}
+                      </span>
                     </div>
-                    <span className="task-row-badges">
-                      <StatusTag status={task.status} />
-                      {isExperimentTask(task) ? <Tag>方案比较</Tag> : null}
-                      {"formula_action" in task.request &&
-                      (task.request.formula_action === "formula_search" ||
-                        task.request.parameters.search_task_id) ? (
-                        <Tag>合成样例</Tag>
-                      ) : null}
-                      {isForwardTask(task) ? (
-                        <Tag>{forwardStage(task)}</Tag>
-                      ) : null}
-                    </span>
-                  </div>
-                  <div className="task-row-actions">
-                    {task.status === "queued" ? (
-                      <Popconfirm
-                        title="取消这个排队任务？"
-                        onConfirm={() => void cancel(task)}
-                      >
-                        <Button size="small" type="link" danger>
-                          取消
-                        </Button>
-                      </Popconfirm>
+                    {compact ? (
+                      <div className="task-row-actions">{cancelAction}</div>
                     ) : null}
-                    {!compact &&
-                    task.kind !== "backtest_purge" &&
+                    <div className="task-row-spacer" aria-hidden="true" />
+                  </div>
+                  <div
+                    className={
+                      compact
+                        ? "task-row-sub"
+                        : "task-row-sub task-row-sub-indented"
+                    }
+                  >
+                    {failure ? (
+                      <div className="task-row-reason">
+                        <div
+                          className={`task-reason-content${failure.isLong && !reasonOpen ? " task-reason-clamped" : ""}${failure.tone === "neutral" ? " task-reason-neutral" : ""}`}
+                        >
+                          <span className="task-reason-label">
+                            原因<span className="sr-only">：</span>
+                          </span>
+                          {failure.isEmpty ? (
+                            <span className="task-reason-empty">
+                              {failure.fullText}
+                            </span>
+                          ) : (
+                            <>
+                              <span>{failure.headline}</span>
+                              {failure.exitCodeText ? (
+                                <>
+                                  <span aria-hidden="true"> · </span>
+                                  <span className="sr-only">，</span>
+                                  <span className="task-reason-code numeric-token">
+                                    {failure.exitCodeText}
+                                  </span>
+                                </>
+                              ) : null}
+                            </>
+                          )}
+                        </div>
+                        {failure.isLong ? (
+                          <button
+                            type="button"
+                            className="task-reason-toggle"
+                            aria-expanded={reasonOpen}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setExpandedReasons((prev) => ({
+                                ...prev,
+                                [task.id]: !prev[task.id],
+                              }));
+                            }}
+                          >
+                            {reasonOpen ? "收起原因" : "查看完整原因"}
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    <div className="task-row-meta">
+                      <span className="numeric-token">
+                        {formatDateTime(task.created_at)}
+                      </span>
+                      {!compact && duration !== "—" ? (
+                        <span>
+                          耗时 <span className="numeric-token">{duration}</span>
+                        </span>
+                      ) : null}
+                      {task.status === "failed" ||
+                      task.status === "interrupted" ? (
+                        <span className="numeric-token">
+                          进度 {task.progress.completed}/{task.progress.total}
+                        </span>
+                      ) : null}
+                      {task.status === "cancelled" ? (
+                        <span>{task.message}</span>
+                      ) : null}
+                      {compact ? (
+                        <div className="task-row-results">
+                          <ResultLinks task={task} />
+                        </div>
+                      ) : null}
+                    </div>
+                    {isActive ? (
+                      <div className="task-row-progress">
+                        <TaskProgress task={task} />
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+                {!compact ? (
+                  <div className="task-row-actions">
+                    {cancelAction}
+                    {task.kind !== "backtest_purge" &&
                     !isExperimentTask(task) &&
                     !isForwardTask(task) &&
                     !("formula_action" in task.request) ? (
                       <Button
-                        size="small"
                         type="link"
                         onClick={(event) => {
                           event.stopPropagation();
@@ -599,12 +715,10 @@ export function TaskTable({
                         复用配置
                       </Button>
                     ) : null}
-                    {!compact &&
-                    task.kind === "research" &&
+                    {task.kind === "research" &&
                     !isForwardTask(task) &&
                     !("formula_action" in task.request) ? (
                       <Button
-                        size="small"
                         type="link"
                         onClick={(event) => {
                           event.stopPropagation();
@@ -616,103 +730,20 @@ export function TaskTable({
                         用此配置新建对照
                       </Button>
                     ) : null}
-                    {!compact ? (
-                      <Button
-                        size="small"
-                        type="link"
-                        aria-expanded={detailOpen}
-                        aria-controls={detailId}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          toggleDetail(task.id);
-                        }}
-                      >
-                        {detailOpen ? "收起详情" : "详情"}
-                      </Button>
-                    ) : null}
+                    <Button
+                      type="link"
+                      aria-expanded={detailOpen}
+                      aria-controls={detailId}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        toggleDetail(task.id);
+                      }}
+                    >
+                      {detailOpen ? "收起详情" : "详情"}
+                    </Button>
+                    <ResultLinks task={task} actionButtons />
                   </div>
-                  <div className="task-row-spacer" aria-hidden="true" />
-                </div>
-                <div
-                  className={
-                    compact
-                      ? "task-row-sub"
-                      : "task-row-sub task-row-sub-indented"
-                  }
-                >
-                  {failure ? (
-                    <div className="task-row-reason">
-                      <div
-                        className={`task-reason-content${failure.isLong && !reasonOpen ? " task-reason-clamped" : ""}${failure.tone === "neutral" ? " task-reason-neutral" : ""}`}
-                      >
-                        <span className="task-reason-label">
-                          原因<span className="sr-only">：</span>
-                        </span>
-                        {failure.isEmpty ? (
-                          <span className="task-reason-empty">
-                            {failure.fullText}
-                          </span>
-                        ) : (
-                          <>
-                            <span>{failure.headline}</span>
-                            {failure.exitCodeText ? (
-                              <>
-                                <span aria-hidden="true"> · </span>
-                                <span className="sr-only">，</span>
-                                <span className="task-reason-code numeric-token">
-                                  {failure.exitCodeText}
-                                </span>
-                              </>
-                            ) : null}
-                          </>
-                        )}
-                      </div>
-                      {failure.isLong ? (
-                        <button
-                          type="button"
-                          className="task-reason-toggle"
-                          aria-expanded={reasonOpen}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setExpandedReasons((prev) => ({
-                              ...prev,
-                              [task.id]: !prev[task.id],
-                            }));
-                          }}
-                        >
-                          {reasonOpen ? "收起原因" : "查看完整原因"}
-                        </button>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  <div className="task-row-meta">
-                    <span className="numeric-token">
-                      {formatDateTime(task.created_at)}
-                    </span>
-                    {!compact && duration !== "—" ? (
-                      <span>
-                        耗时 <span className="numeric-token">{duration}</span>
-                      </span>
-                    ) : null}
-                    {task.status === "failed" ||
-                    task.status === "interrupted" ? (
-                      <span className="numeric-token">
-                        进度 {task.progress.completed}/{task.progress.total}
-                      </span>
-                    ) : null}
-                    {task.status === "cancelled" ? (
-                      <span>{task.message}</span>
-                    ) : null}
-                    <div className="task-row-results">
-                      <ResultLinks task={task} />
-                    </div>
-                  </div>
-                  {isActive ? (
-                    <div className="task-row-progress">
-                      <TaskProgress task={task} />
-                    </div>
-                  ) : null}
-                </div>
+                ) : null}
               </div>
               {detailOpen ? (
                 <div
