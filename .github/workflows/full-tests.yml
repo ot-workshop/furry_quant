@@ -40,7 +40,6 @@ jobs:
       POSTGRES_USER: quant_test
       POSTGRES_PASSWORD: test-only-password
       FINANCE_QUANT_TEST_POSTGRES: "1"
-      FINANCE_QUANT_BROWSER_EVIDENCE: ${{ runner.temp }}/browser-comparison
       PYTHONPATH: ${{ github.workspace }}/diagnostics/scripts
     defaults:
       run:
@@ -65,6 +64,8 @@ jobs:
           cache-dependency-path: source/frontend/package-lock.json
       - name: Install matching Linux browser and dependencies
         run: |
+          export FINANCE_QUANT_BROWSER_EVIDENCE="$RUNNER_TEMP/browser-comparison"
+          printf 'FINANCE_QUANT_BROWSER_EVIDENCE=%s\n' "$FINANCE_QUANT_BROWSER_EVIDENCE" >> "$GITHUB_ENV"
           mkdir -p "$FINANCE_QUANT_BROWSER_EVIDENCE"
           git show -s --format='%H %P %T' | tee "$FINANCE_QUANT_BROWSER_EVIDENCE/source.txt"
           python -m pip install uv==0.10.0
