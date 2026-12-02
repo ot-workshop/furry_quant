@@ -41,7 +41,10 @@ def form(page):
 
 def fill(page, name, signal, *, pool="000001.sz，600000.SH\n600001.SH", window=2):
     page.get_by_label("登记名称").fill(name)
-    page.get_by_label("信号日", exact=True).fill(signal.isoformat())
+    date = page.get_by_label("信号日", exact=True)
+    date.fill(signal.isoformat())
+    date.press("Enter")
+    expect(page.get_by_text("请检查表单中的字段", exact=True)).to_have_count(0)
     page.get_by_label("固定股票池", exact=True).fill(pool)
     page.get_by_label("动量窗口（交易日）").fill(str(window))
 
@@ -170,6 +173,10 @@ def test_create_form_sources_loading_empty_and_selection_refresh(engine, tmp_pat
         expect(form(page)).to_be_disabled()
         page.get_by_role("button", name="重试加载来源").click()
         expect(page.get_by_text("暂无可用受管来源", exact=True)).to_be_visible()
+        expect(page.get_by_role("link", name="查看研究数据集")).to_have_attribute("href", "/data?tab=datasets")
+        expect(page.locator(".forward-source-help").get_by_role("link", name="新建研究")).to_have_attribute(
+            "href", "/research/new"
+        )
         expect(form(page)).to_be_disabled()
         screen(page, "sources-empty-320")
         with engine.begin() as connection:

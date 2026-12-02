@@ -123,6 +123,12 @@ function ResultLinks({ task }: { task: ResearchTask }) {
         查看方案比较
       </AppLink>
     );
+  if (
+    !result.backtest_run_id &&
+    !result.factor_run_id &&
+    !result.evaluation_run_id
+  )
+    return null;
   return (
     <Space size={12} wrap>
       {result.backtest_run_id ? (
@@ -607,7 +613,7 @@ export function TaskTable({
                           );
                         }}
                       >
-                        收益来源对照
+                        用此配置新建对照
                       </Button>
                     ) : null}
                     {!compact ? (
@@ -697,7 +703,9 @@ export function TaskTable({
                     {task.status === "cancelled" ? (
                       <span>{task.message}</span>
                     ) : null}
-                    <ResultLinks task={task} />
+                    <div className="task-row-results">
+                      <ResultLinks task={task} />
+                    </div>
                   </div>
                   {isActive ? (
                     <div className="task-row-progress">
