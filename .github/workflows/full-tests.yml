@@ -76,15 +76,19 @@ jobs:
           fc-match 'sans-serif:lang=zh-cn' | tee -a "$FINANCE_QUANT_BROWSER_EVIDENCE/source.txt"
           .venv/bin/python -m playwright install --with-deps chromium
           npm --prefix frontend ci --no-audit --no-fund
+
+      - name: Apply the isolated browser experiment
+        run: |
+          .venv/bin/python ../diagnostics/scripts/preview_refresh_readiness.py
+          git diff | tee "$FINANCE_QUANT_BROWSER_EVIDENCE/intervention.patch"
           npm --prefix frontend run build
-      - name: Freeze the browser clock before opening the purge workflow
-        run: .venv/bin/python ../diagnostics/scripts/preview_refresh_readiness.py
       - name: Compare identical PostgreSQL browser cases
         run: |
           set -o pipefail
           .venv/bin/python -m pytest -vv -ra -s --tb=short -p preview_browser_diagnostics \
             frontend/tests/test_backtest_purge_browser.py::test_keyboard_refresh_moves_focus_to_failed_retry \
-            frontend/tests/test_backtest_purge_browser.py::test_update_preserves_focus_on_surviving_control \
+            'frontend/tests/test_backtest_purge_browser.py::test_update_preserves_focus_on_surviving_control[True]' \
+            'frontend/tests/test_forward_registration_create_browser.py::test_create_form_shows_real_rejections[maintenance]' \
             --basetemp "$RUNNER_TEMP/ui-browser-tests" \
             --junitxml "$FINANCE_QUANT_BROWSER_EVIDENCE/results.xml" \
             2>&1 | tee "$FINANCE_QUANT_BROWSER_EVIDENCE/browser.log"
