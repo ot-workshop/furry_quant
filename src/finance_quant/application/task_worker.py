@@ -8,6 +8,7 @@ import logging
 import re
 import traceback
 from pathlib import Path
+from time import monotonic
 
 from filelock import FileLock
 
@@ -23,6 +24,7 @@ from finance_quant.application.evaluation_workflow import evaluate_configured
 from finance_quant.application.experiment_tasks import run_experiment_task
 from finance_quant.application.factor_workflow import publish_factor_run
 from finance_quant.application.formula_library import FORMULA_MODES, execute_formula_task
+from finance_quant.application.formula_search import execute_search, search_failure_result
 from finance_quant.application.forward_score import run_forward_score
 from finance_quant.application.forward_verification import run_forward_verification
 from finance_quant.application.real_workflow import run_configured
@@ -45,7 +47,15 @@ from finance_quant.persistence.market import MarketRepository
 from finance_quant.persistence.purge_files import PurgeRejected
 from finance_quant.persistence.results import PgResultStore
 from finance_quant.persistence.tasks import PgTaskStore
-from finance_quant.task_contracts import BACKTEST_PURGE_KIND, FORWARD_SCORE_MODE, FORWARD_VERIFY_MODE, TaskConflict
+from finance_quant.task_contracts import (
+    BACKTEST_PURGE_KIND,
+    FORMULA_SEARCH_MODE,
+    FORMULA_SEARCH_SECONDS,
+    FORWARD_SCORE_MODE,
+    FORWARD_VERIFY_MODE,
+    TASK_EXECUTION_LOCK,
+    TaskConflict,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -72,6 +82,7 @@ def runtime_failure_details(error, stage, identifier):
         "factors": "计算因子",
         "backtest": "回测",
         "evaluation": "因子评估",
+        "publish": "发布结果",
         "experiment": "方案比较",
         "download": "下载数据",
     }
@@ -118,11 +129,12 @@ def run_task(
     result_store_factory,
     market_repository=None,
     storage_root: Path | None = None,
+    search_started: float | None = None,
 ):
     """Execute one claimed task. Failures are recorded on the task, never raised."""
     store = task_store
     storage_root = (storage_root or runs_root.parent).resolve()
-    with FileLock(runs_root / "tasks/execution.lock", timeout=0):
+    with FileLock(runs_root / TASK_EXECUTION_LOCK, timeout=0):
         task = store.get(identifier, private=True)
         if task["status"] != "running":
             raise ValueError("Only a claimed task can execute")
@@ -163,8 +175,14 @@ def run_task(
         context = TaskContext(
             identifier, store, runs_root, data_root, storage_root, result_store_factory, market_repository
         )
+        is_search = kind == "research" and task["execution"].get("mode") == FORMULA_SEARCH_MODE
+        started = search_started if search_started is not None else monotonic()
         try:
-            if kind == "experiment":
+            if is_search:
+                result = execute_search(context, task["execution"], started)
+                if monotonic() >= started + FORMULA_SEARCH_SECONDS:
+                    raise TimeoutError("自动生成候选超过 60 秒预算")
+            elif kind == "experiment":
                 result = run_experiment_task(context, task["request"], task["execution"])
             elif task["execution"]["mode"] in FORMULA_MODES:
                 result = execute_formula_task(context, task["execution"])
@@ -176,7 +194,12 @@ def run_task(
         except Exception as error:
             details = runtime_failure_details(error, store.get(identifier)["stage"], identifier)
             LOGGER.error("Task %s failed at %s: %s", identifier, details["stage"], details["summary"])
-            _finish_or_log(store, identifier, "failed", error=details["summary"], error_details=details)
+            failure = None
+            if is_search:
+                if isinstance(error, TimeoutError):
+                    details.update(code="formula_search_timeout", summary=str(error))
+                failure = search_failure_result(runs_root, task, round(monotonic() - started, 3))
+            _finish_or_log(store, identifier, "failed", result=failure, error=details["summary"], error_details=details)
 
 
 def _run_historical(context: TaskContext, request: dict, execution: dict) -> dict:
@@ -367,6 +390,7 @@ def main():
     parser.add_argument("--runs-root", type=Path, required=True)
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--task-id", required=True)
+    parser.add_argument("--search-started", type=float)
     parser.add_argument("--storage-root", type=Path, required=True)
     args = parser.parse_args()
 
@@ -379,6 +403,7 @@ def main():
         task_store=PgTaskStore(runs_root),
         market_repository=MarketRepository(),
         storage_root=storage_root,
+        search_started=args.search_started,
         result_store_factory=lambda dataset_id=None: PgResultStore(
             runs_root, storage_root=storage_root, dataset_id=dataset_id
         ),

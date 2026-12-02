@@ -23,6 +23,7 @@ from finance_quant import paths as locations
 from finance_quant.api import create_app
 from finance_quant.application.data_updates import enqueue_due, pause
 from finance_quant.application.formula_drafts import FormulaDraftInference
+from finance_quant.application.formula_search import search_failure_result
 from finance_quant.application.tasks import TaskService
 from finance_quant.data.financials import financial_root
 from finance_quant.data.postgres_market import PostgresMarketStore, market_summary
@@ -33,7 +34,7 @@ from finance_quant.persistence.database import SchemaNotReady, check_schema, mak
 from finance_quant.persistence.results import PgResultStore
 from finance_quant.persistence.tasks import PgTaskStore, worker_lock
 from finance_quant.runtime import configure_runtime
-from finance_quant.task_contracts import TaskConflict
+from finance_quant.task_contracts import FORMULA_SEARCH_MODE, FORMULA_SEARCH_SECONDS, TaskConflict
 
 CGROUP_MEMORY_EVENTS = Path("/sys/fs/cgroup/memory.events")
 
@@ -42,6 +43,7 @@ STAGE_LABELS = {
     "factors": "计算因子",
     "backtest": "回测",
     "evaluation": "因子评估",
+    "publish": "发布结果",
     "experiment": "方案比较",
     "download": "下载数据",
 }
@@ -128,8 +130,18 @@ def create_http_app():
     )
 
 
-def terminate_group(process):
+def terminate_group(process, *, force=False):
     if process.poll() is not None:
+        return
+    if force:
+        try:
+            if os.name == "posix":
+                getattr(os, "killpg")(process.pid, getattr(signal, "SIGKILL"))
+            else:
+                process.kill()
+        except ProcessLookupError:
+            pass
+        process.wait()
         return
     if os.name == "posix":
         getattr(os, "killpg")(process.pid, signal.SIGTERM)
@@ -180,6 +192,8 @@ def consume(store, root, runs, data, stop, lock_connection):
         if not identifier:
             stop.wait(0.5)
             continue
+        task = store.get(identifier, private=True)
+        is_search = task.get("kind") == "research" and task["execution"].get("mode") == FORMULA_SEARCH_MODE
         command = [
             sys.executable,
             "-m",
@@ -195,12 +209,29 @@ def consume(store, root, runs, data, stop, lock_connection):
         ]
         process = None
         deadline = None
+        search_started = None
+        search_timer = None
+        search_expired = threading.Event()
         oom_before = read_oom_kill_count()
         try:
             with (root / "logs" / f"{identifier}.log").open("ab") as output:
+                if is_search:
+                    search_started = time.monotonic()
+                    command.extend(("--search-started", str(search_started)))
                 process = subprocess.Popen(
                     command, stdout=output, stderr=subprocess.STDOUT, start_new_session=os.name == "posix"
                 )
+                if search_started is not None:
+
+                    def expire_search(child=process, expired=search_expired):
+                        if child.poll() is None:
+                            expired.set()
+                            terminate_group(child, force=True)
+
+                    # Keep the stop time independent of a blocked database heartbeat.
+                    remaining = max(0.0, search_started + FORMULA_SEARCH_SECONDS - time.monotonic())
+                    search_timer = threading.Timer(remaining, expire_search)
+                    search_timer.start()
                 next_heartbeat = 0.0
                 while process.poll() is None:
                     if stop.is_set() and deadline is None:
@@ -215,11 +246,32 @@ def consume(store, root, runs, data, stop, lock_connection):
                         store.heartbeat(identifier)
                         next_heartbeat = time.monotonic() + 5
                     time.sleep(0.2)
+                if search_timer is not None:
+                    search_timer.cancel()
+                    search_timer.join()
+                    search_timer = None
             current = store.get(identifier)
             if current["status"] == "running":
                 last_stage = current.get("stage")
                 known_stage = last_stage if last_stage in STAGE_LABELS else None
-                if stop.is_set():
+                result = (
+                    search_failure_result(runs, task, round(time.monotonic() - search_started, 3))
+                    if search_started is not None
+                    else None
+                )
+                if search_expired.is_set():
+                    summary = "自动生成候选超过 60 秒 Worker 预算，可用原参数重新运行"
+                    details = {
+                        "kind": "runtime",
+                        "code": "formula_search_timeout",
+                        "job_id": identifier,
+                        "issues": [],
+                        "stage": known_stage,
+                        "exit_code": process.returncode,
+                        "summary": summary,
+                    }
+                    _finish_or_log(store, identifier, "failed", result=result, error=summary, error_details=details)
+                elif stop.is_set():
                     summary = "服务停止，任务可使用原参数重新运行"
                     details = {
                         "kind": "runtime",
@@ -230,7 +282,9 @@ def consume(store, root, runs, data, stop, lock_connection):
                     }
                     if process.returncode is not None:
                         details["exit_code"] = process.returncode
-                    _finish_or_log(store, identifier, "interrupted", error=summary, error_details=details)
+                    _finish_or_log(
+                        store, identifier, "interrupted", result=result, error=summary, error_details=details
+                    )
                 else:
                     oom_killed = None
                     if process.returncode in (-9, 137):
@@ -240,8 +294,11 @@ def consume(store, root, runs, data, stop, lock_connection):
                     status, summary, details = exit_failure_details(
                         process.returncode, known_stage, identifier, oom_killed=oom_killed
                     )
-                    _finish_or_log(store, identifier, status, error=summary, error_details=details)
+                    _finish_or_log(store, identifier, status, result=result, error=summary, error_details=details)
         except BaseException:
+            if search_timer is not None:
+                search_timer.cancel()
+                search_timer.join()
             if process is not None:
                 terminate_group(process)
             # Let supervisor restart and recover while holding a new exclusive lock.
