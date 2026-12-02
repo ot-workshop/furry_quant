@@ -93,6 +93,13 @@ jobs:
         if: always()
         run: docker compose -f docker-compose.test.yaml down --volumes
 
+      - name: Verify latest is reserved for stable releases
+        run: |
+          stable="$(python3 scripts/resolve_build_identity.py --event push --ref refs/tags/v99.0.0)"
+          preview="$(python3 scripts/resolve_build_identity.py --event push --ref refs/tags/v99.0.0-rc.1)"
+          grep -Fxq 'publish_latest=true' <<< "$stable"
+          grep -Fxq 'publish_latest=false' <<< "$preview"
+
       - name: Verify development and simulated release identity in isolated Compose projects
         run: |
           check_image() {
