@@ -30,8 +30,7 @@ def expression_syntax():
         "operation_version": OPERATION_VERSION,
         "fields": list(FIELDS),
         "functions": [
-            {"name": name, "min_window": minimum, "max_window": MAX_WINDOW}
-            for name, minimum in WINDOW_MINIMUM.items()
+            {"name": name, "min_window": minimum, "max_window": MAX_WINDOW} for name, minimum in WINDOW_MINIMUM.items()
         ],
         "examples": [
             "adjusted_close / lag(adjusted_close, 1) - 1",
