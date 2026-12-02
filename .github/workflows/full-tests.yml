@@ -77,12 +77,13 @@ jobs:
           .venv/bin/python -m playwright install --with-deps chromium
           npm --prefix frontend ci --no-audit --no-fund
           npm --prefix frontend run build
+      - name: Require the browser to finish its initial refresh
+        run: .venv/bin/python ../diagnostics/scripts/preview_refresh_readiness.py
       - name: Compare identical PostgreSQL browser cases
         run: |
           set -o pipefail
           .venv/bin/python -m pytest -vv -ra -s --tb=short -p preview_browser_diagnostics \
-            'frontend/tests/test_backtest_purge_browser.py::test_keyboard_refresh_moves_focus_to_failed_retry[light-1440]' \
-            'frontend/tests/test_backtest_purge_browser.py::test_keyboard_refresh_moves_focus_to_failed_retry[dark-320]' \
+            frontend/tests/test_backtest_purge_browser.py::test_keyboard_refresh_moves_focus_to_failed_retry \
             frontend/tests/test_backtest_purge_browser.py::test_referenced_purge_keeps_navigable_inline_reason \
             'frontend/tests/test_backtest_purge_browser.py::test_update_preserves_focus_on_surviving_control[True]' \
             'frontend/tests/test_forward_registration_actions_browser.py::test_manual_actions_worker_and_return_focus[390]' \
