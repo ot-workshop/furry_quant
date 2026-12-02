@@ -228,3 +228,22 @@ README 的默认 Vite 将 `/api` 代理到 `127.0.0.1:8000`，可能连接现有
 测试负责人记录 PR head、base、实际检出 SHA、各必要 job 的 run URL 和结论。GitHub PR workflow 默认可能检出合并测试提交，应说明它与 head/base 的关系，不能只抄 PR head 当作实际运行版本。初次 PR 和后续提交都需核验；无结果、跳过必要路径、取消、超时或旧提交通过均不能算当前通过。
 
 `full-tests.yml` 有 `test`、`backup-restore` 两个 job，覆盖 PR 开启/后续提交、`master` push 与手动触发。`test` job 分开运行非集成测试及 PostgreSQL 集成（排除 `tests/integration/test_backup_updates.py`），并校验集成执行数和零跳过。六个备份恢复集成用例由 Linux `backup-restore` Compose job 执行：工作流明确要求 `tests/integration/test_backup_updates.py` 恰好 6 项、零跳过、零失败。用例数变化时同时核对测试文件与 workflow 断言，再更新本节；不要将此处描述成两个备份恢复用例。只有同一 PR 的过期运行可被并发取消，主干/手动运行各自保留。workflow 的触发、分组和覆盖调整需随对应 PR 同步此处，并核实真实 run。发布另核合并提交的检查、镜像来源和目标机 digest 拉取；本地回归、PR CI、发布产物与线上冒烟是不同证据，职责见[协作指南](contributing.md)。
+
+## Playwright 页面显示检查
+
+基线是 [5e599f1c7d1ebe38be0a2becbad1e34d8f08dea9](https://github.com/ot-workshop/furry_quant/commit/5e599f1c7d1ebe38be0a2becbad1e34d8f08dea9)，即首个 Raft Agent 合并 [1062d831](https://github.com/ot-workshop/furry_quant/pull/1) 的第一父提交。构建使用各自提交的锁文件。用同一套夹具测得历史通用页面标题为 24px、字重 600、行高 32px。「新建研究」为 14px、字重 400、高 32px、圆角 8px。浅色和深色各用历史主题实际渲染出的颜色。新增页面沿用这些规格。前瞻主动作与全局入口对照，手机主动作保持 44px 触控高度。
+
+检查包括 1440、1366、1024、390、320 五个宽度和浅深两色。覆盖工作台、新建研究、任务中心、回测列表与详情、差异对照、因子评分和评估、分段与收益来源比较、数据管理七个页签，以及公式库、中文转换、候选搜索和前瞻登记。受控数据覆盖长标题、常态结果、扫尾异常、无结果、禁用和缺配置。仓库内的 PostgreSQL 浏览器流程另覆盖真实页面到 API 的提交、任务及结果回读。
+
+回测状态筛选同排、任务操作右对齐与可点击范围、缺配置入口相同样式及彻底删除的红底与编号确认由测量和键盘操作断言。窄屏的旧行情下载表单仍有溢出，320px 与 390px 的历史值分别为 158px 和 88px。本检查以当前较小溢出 78px 和 8px 为上限，其余页面只允许 1px 的取整误差。历史模式记录溢出实测值。CI 使用固定 Playwright 1.63.0 Chromium 和 Ubuntu 24.04 的 Noto Sans CJK 版本，任一断言失败退出非零，截图与测量上传为 ui-browser-failure。
+
+```sh
+npm --prefix frontend ci
+npm --prefix frontend run build
+python -m pip install playwright==1.63.0
+python -m playwright install chromium
+python frontend/tests/ui-baseline.browser.py --dist frontend/dist --out ui-evidence
+python frontend/tests/ui-baseline.browser.py --baseline --dist /path/to/5e599f1/frontend/dist --out historical-ui
+```
+
+最后一行使用独立构建的 5e599f1 前端。历史模式只检查当时已存在的路由并输出尺寸、主题和布局测量。Linux 从 Actions 的 ui-browser-failure 取相同的测量文件和失败截图。
