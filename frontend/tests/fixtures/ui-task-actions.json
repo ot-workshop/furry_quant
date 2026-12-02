@@ -1,0 +1,188 @@
+{
+  "source": {
+    "id": "task-8515cbac5a304135ad03837d446525ab",
+    "kind": "research",
+    "name": "FQ89 combined prefill 2a1915ce",
+    "status": "succeeded",
+    "stage": "finished",
+    "message": "计算完成",
+    "error": null,
+    "request": {
+      "data": {
+        "mode": "market_warehouse",
+        "codes": [
+          "000001.SZ",
+          "000333.SZ",
+          "000858.SZ",
+          "002415.SZ",
+          "600000.SH",
+          "600036.SH",
+          "600519.SH",
+          "601318.SH"
+        ],
+        "warehouse_id": "market-bf846e0bc4b4e751c99f"
+      },
+      "name": "FQ89 combined prefill 2a1915ce",
+      "factors": [
+        {
+          "name": "momentum",
+          "weight": 1.0,
+          "window": 20
+        }
+      ],
+      "backtest": {
+        "end": "2025-04-30",
+        "topk": 2,
+        "start": "2025-01-06",
+        "n_drop": 1,
+        "min_cost": 5.0,
+        "tax_mode": "historical",
+        "cost_mode": "legacy",
+        "open_cost": 0.001,
+        "close_cost": 0.001,
+        "impact_cost": 0.0005,
+        "risk_degree": 0.9,
+        "initial_cash": 200000.0,
+        "stamp_tax_rate": 0.0005,
+        "commission_rate": 0.0003,
+        "transfer_fee_rate": 1e-05,
+        "rebalance_frequency": "daily"
+      },
+      "evaluation": {
+        "groups": 2,
+        "horizons": [
+          1,
+          2,
+          5
+        ],
+        "min_cross_section": 3
+      }
+    },
+    "result": {
+      "dataset_id": "historical-bf846e0bc4b4e751c99f12b3baa665e0810e9e9910375eafb22a4d56da735689",
+      "data_version": "market-bf846e0bc4b4e751c99f",
+      "factor_as_of": "2025-04-29",
+      "factor_run_id": "market-factors-4928545fa1a3",
+      "backtest_reused": false,
+      "backtest_run_id": "market-qlib-aeb0d6ce65da",
+      "evaluation_reused": false,
+      "evaluation_run_id": "market-eval-520acdb7a09a"
+    },
+    "error_details": null,
+    "created_at": "2026-12-02T14:58:57.505797+00:00",
+    "started_at": "2026-12-02T14:58:57.974876+00:00",
+    "finished_at": "2026-12-02T14:59:13.268039+00:00",
+    "progress": {
+      "completed": 4,
+      "total": 4
+    }
+  },
+  "experiment": {
+    "id": "task-9d7403540a5d48d69ad1b4fb49bd2a53",
+    "kind": "experiment",
+    "name": "FQ89 combined full range 2a1915ce",
+    "status": "succeeded",
+    "stage": "finished",
+    "message": "计算完成",
+    "error": null,
+    "request": {
+      "data": {
+        "mode": "market_warehouse",
+        "codes": [
+          "000001.SZ",
+          "000333.SZ",
+          "000858.SZ",
+          "002415.SZ",
+          "600000.SH",
+          "600036.SH",
+          "600519.SH",
+          "601318.SH"
+        ],
+        "warehouse_id": "market-bf846e0bc4b4e751c99f"
+      },
+      "name": "FQ89 combined full range 2a1915ce",
+      "plan": {
+        "periods": {
+          "analysis": {
+            "end": "2026-11-13",
+            "start": "2020-01-02"
+          }
+        },
+        "candidates": [
+          {
+            "id": "base",
+            "name": "基准方案",
+            "factors": [
+              {
+                "name": "momentum",
+                "weight": 1,
+                "window": 20
+              }
+            ],
+            "neutralization": {
+              "mode": "off"
+            }
+          },
+          {
+            "id": "control_1",
+            "name": "仅波动率对照",
+            "factors": [
+              {
+                "name": "volatility",
+                "weight": 1,
+                "window": 10
+              }
+            ],
+            "neutralization": {
+              "mode": "off"
+            }
+          }
+        ],
+        "comparison": {
+          "baseline_id": "base",
+          "sample_mode": "common"
+        }
+      },
+      "backtest": {
+        "topk": 2,
+        "n_drop": 1,
+        "min_cost": 5,
+        "tax_mode": "historical",
+        "cost_mode": "legacy",
+        "open_cost": 0.001,
+        "close_cost": 0.001,
+        "impact_cost": 0.0005,
+        "risk_degree": 0.9,
+        "initial_cash": 200000,
+        "stamp_tax_rate": 0.0005,
+        "commission_rate": 0.0003,
+        "transfer_fee_rate": 1e-05,
+        "rebalance_frequency": "daily"
+      },
+      "evaluation": {
+        "groups": 2,
+        "horizons": [
+          1,
+          2,
+          5
+        ],
+        "min_cross_section": 3
+      }
+    },
+    "result": {
+      "reused": false,
+      "dataset_id": "historical-bf846e0bc4b4e751c99f12b3baa665e0810e9e9910375eafb22a4d56da735689",
+      "data_version": "market-bf846e0bc4b4e751c99f",
+      "experiment_run_id": "return-comparison-7e0b85612bb1",
+      "selected_candidate": null
+    },
+    "error_details": null,
+    "created_at": "2026-12-02T14:59:17.333745+00:00",
+    "started_at": "2026-12-02T14:59:17.630800+00:00",
+    "finished_at": "2026-12-02T15:03:43.691660+00:00",
+    "progress": {
+      "completed": 5,
+      "total": 5
+    }
+  }
+}

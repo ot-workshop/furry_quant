@@ -256,6 +256,17 @@ def test_referenced_purge_keeps_navigable_inline_reason(engine, removed, tmp_pat
         assert queue.list()["total"] == 0
 
 
+def isolate_purge_polling(page):
+    # Keep the interval cancellable while isolating the manual refresh request.
+    page.add_init_script("""
+        (() => {
+            const setInterval = window.setInterval.bind(window);
+            window.setInterval = (callback, delay, ...args) =>
+                setInterval(callback, delay === 2000 ? 2147483647 : delay, ...args);
+        })()
+    """)
+
+
 @pytest.mark.parametrize("width", [1440, 1366, 1024, 390, 320])
 @pytest.mark.parametrize("scheme", ["light", "dark"])
 def test_keyboard_refresh_moves_focus_to_failed_retry(engine, removed, tmp_path, browser, width, scheme):
@@ -268,11 +279,10 @@ def test_keyboard_refresh_moves_focus_to_failed_retry(engine, removed, tmp_path,
         browser.new_context(viewport={"width": width, "height": 800}, color_scheme=scheme) as context,
     ):
         page = context.new_page()
-        page.clock.install()
+        isolate_purge_polling(page)
         page.goto(origin + DETAIL)
         refresh = page.get_by_role("button", name="刷新状态")
         expect(refresh).to_be_visible()
-        page.clock.pause_at(page.evaluate("Date.now()") + 500)
         refresh.focus()
         queue.finish(task, "failed", error="回测工件摘要与登记不一致。")
         with page.expect_response(lambda value: value.url.endswith(API + "/lifecycle")):
@@ -291,11 +301,15 @@ def test_update_preserves_focus_on_surviving_control(engine, removed, tmp_path, 
     task = mutate(client, "purge", 1, RUN).json()["purge"]["task_id"]
     assert queue.claim() == task
     with serve(engine, tmp_path) as origin, browser.new_page() as page:
-        page.clock.install()
+        if move_after_refresh:
+            isolate_purge_polling(page)
+        else:
+            page.clock.install()
         page.goto(origin + DETAIL)
         task_link = page.get_by_role("link", name="查看删除任务")
         expect(task_link).to_be_visible()
-        page.clock.pause_at(page.evaluate("Date.now()") + 500)
+        if not move_after_refresh:
+            page.clock.pause_at(page.evaluate("Date.now()") + 500)
         task_link.focus()
         queue.finish(task, "failed", error="回测工件摘要与登记不一致。")
         if move_after_refresh:
@@ -304,11 +318,14 @@ def test_update_preserves_focus_on_surviving_control(engine, removed, tmp_path, 
                 task_link.focus()
                 route.continue_()
 
-            page.route("**/lifecycle", focus_elsewhere)
+            page.route("**/lifecycle", focus_elsewhere, times=1)
             refresh = page.get_by_role("button", name="刷新状态")
             refresh.focus()
-            refresh.press("Enter")
+            with page.expect_response(lambda value: value.url.endswith(API + "/lifecycle")) as refreshed:
+                refresh.press("Enter")
         else:
-            page.clock.run_for(2000)
+            with page.expect_response(lambda value: value.url.endswith(API + "/lifecycle")) as refreshed:
+                page.clock.run_for(2000)
+        assert refreshed.value.ok
         expect(page.get_by_text("删除失败可重试", exact=True)).to_be_visible()
         expect(task_link).to_be_focused()
