@@ -17,9 +17,10 @@ from finance_quant.application.experiment_tasks import (
     validate_selection_reference,
 )
 from finance_quant.application.mixed_research import has_saved_formulas, submit_mixed_research
+from finance_quant.application.monthly_weight_tasks import submit_monthly_weights
 from finance_quant.application.research_requests import lookup_snapshot_meta, validate_request
+from finance_quant.task_contracts import MONTHLY_WEIGHT_MODE, TaskStore
 from finance_quant.task_contracts import TaskConflict as TaskConflict
-from finance_quant.task_contracts import TaskStore
 
 
 class TaskService:
@@ -34,6 +35,8 @@ class TaskService:
         """The API owns no worker resources."""
 
     def submit(self, document: dict, key: str) -> dict[str, Any]:
+        if isinstance(document, dict) and document.get("weight_mode") == MONTHLY_WEIGHT_MODE:
+            return submit_monthly_weights(self, document, key)
         if has_saved_formulas(document):
             return submit_mixed_research(self, document, key)
         request, execution = validate_request(document, self.data_root, self.runs_root)

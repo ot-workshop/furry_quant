@@ -209,6 +209,7 @@ export interface BacktestList {
 }
 
 export interface BacktestDetail {
+  monthly_weights?: MonthlyWeightResult;
   formula_source?: import("./api/formulas").FormulaSource;
   universe_kind?: "market" | "index" | "custom";
   universe_label?: string;
@@ -270,6 +271,35 @@ export interface BacktestDetail {
   limitations?: string[] | null;
   metrics: BacktestMetrics | null;
   performance?: BacktestPerformance | null;
+}
+
+export interface MonthlyWeightResult {
+  plan_id: string;
+  rule_version: string;
+  snapshot_sha256: string;
+  availability_sha256: string;
+  signal_sha256: string;
+  months: Array<{
+    month: string;
+    first_execution: string;
+    cutoff_at: string;
+    training_evidence_cutoff_at: string;
+    weights: { momentum: number; volatility: number };
+    fallback_reason:
+      | "insufficient_common_days"
+      | "zero_positive_rank_ic"
+      | null;
+    valid_signal_days: number;
+    cost_yuan: number;
+    average_daily_turnover: number;
+  }>;
+  weight_switch_topk: Array<{
+    month: string;
+    signal_date: string;
+    execution_date: string;
+    added: string[];
+    removed: string[];
+  }>;
 }
 
 export interface TemporalAuditData {

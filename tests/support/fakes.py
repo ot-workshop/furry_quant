@@ -74,6 +74,11 @@ class MemoryTaskStore:
         with self._lock:
             return self._find_replay(key, fingerprint)
 
+    def find_research_replay(self, request, key):
+        fingerprint = submission_fingerprint("research", request, key)
+        with self._lock:
+            return self._find_replay(key, fingerprint)
+
     def create_experiment(self, request, execution, key, *, total):
         return self._create("experiment", request, execution, key, total)
 

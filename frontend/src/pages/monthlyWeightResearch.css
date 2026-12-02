@@ -1,0 +1,15 @@
+.monthly-weight-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 12px;
+}
+
+.monthly-weight-controls label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.monthly-weight-controls .ant-input-number {
+  width: 100%;
+}

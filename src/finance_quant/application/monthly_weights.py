@@ -132,18 +132,22 @@ def _plan_id(plan: dict) -> str:
     return "monthly-weights-" + canonical_json_sha256(plan)
 
 
-def plan_monthly_weights(path: Path, *, data_root: Path, store: ResultStore) -> str:
+def prepare_monthly_weights(
+    request: dict, *, data_root: Path, store: ResultStore, manifest_sha256=None, evidence_sha256=None
+) -> tuple:
+    """Validate frozen inputs and derive the plan used by the CLI and research Worker."""
     root = data_root.resolve()
-    request = _json(path.read_text(encoding="utf-8-sig"))
     if not isinstance(request, dict) or set(request) != {"research", "evidence"}:
         raise ValueError("Expected a research configuration and availability evidence")
     config = _config(request["research"], root, store)
     runtime = _runtime()
     frozen = freeze_market_snapshot(root, config.data.root)
+    if manifest_sha256 is not None and frozen.manifest_sha256 != manifest_sha256:
+        raise ValueError("排队期间月度权重样例快照发生变化")
     config = replace(config, data=replace(config.data, root=frozen.root))
     evidence_path = _path(root, request["evidence"])
-    inputs = _inputs(config, frozen, evidence_path)
-    training, _, signal_digests, changes, coverage, _, _ = _derive(inputs, config.backtest.topk)
+    inputs = _inputs(config, frozen, evidence_path, evidence_sha256)
+    training, signals, signal_digests, changes, coverage, _, _ = _derive(inputs, config.backtest.topk)
     shared = config.as_dict()
     plan = {
         "schema_version": 1,
@@ -161,7 +165,10 @@ def plan_monthly_weights(path: Path, *, data_root: Path, store: ResultStore) -> 
         "signal_sha256": signal_digests,
         "weight_switch_topk": changes,
     }
-    identifier = _plan_id(plan)
+    return _plan_id(plan), plan, config, inputs, signals
+
+
+def seal_monthly_plan(store: ResultStore, identifier: str, plan: dict) -> None:
     directory = _directory(store, identifier)
     directory.mkdir(parents=True, exist_ok=True)
     with FileLock(_path(directory, ".lock"), timeout=0):
@@ -170,6 +177,12 @@ def plan_monthly_weights(path: Path, *, data_root: Path, store: ResultStore) -> 
             atomic_json(target, plan)
         elif _json(_read(target)) != plan:
             raise ValueError("Existing monthly weights plan has changed")
+
+
+def plan_monthly_weights(path: Path, *, data_root: Path, store: ResultStore) -> str:
+    request = _json(path.read_text(encoding="utf-8-sig"))
+    identifier, plan, *_ = prepare_monthly_weights(request, data_root=data_root, store=store)
+    seal_monthly_plan(store, identifier, plan)
     return identifier
 
 
@@ -210,7 +223,8 @@ def _month_metrics(result, first: str, last: str) -> dict:
     }
 
 
-def _execute(identifier, plan, config, inputs, signals, scratch) -> dict:
+def execute_weight_variants(identifier, plan, config, inputs, signals, scratch):
+    """Execute each requested weight regime in one continuous Qlib account."""
     market, benchmark, sessions, _, months, _, _ = inputs
     # Unknown trading status is excluded from scoring/labels and blocks fills.
     execution_market = market.copy()
@@ -221,7 +235,6 @@ def _execute(identifier, plan, config, inputs, signals, scratch) -> dict:
     names = market.drop_duplicates("instrument").set_index("instrument")["name"].to_dict()
     options = asdict(config.backtest)
     del options["benchmark"]
-    variants = {}
     for variant, rows in signals.items():
         signal_sha = canonical_json_sha256(rows)
         if signal_sha != plan["signal_sha256"][variant]:
@@ -245,11 +258,20 @@ def _execute(identifier, plan, config, inputs, signals, scratch) -> dict:
             benchmark=to_qlib(config.data.benchmark),
             **options,
         )
-        accounts = {key: run[key] for key in ("equity", "positions", "trades", "orders", "qlib_report")}
-        metrics = run["summary"]["metrics"]
         summaries = [_month_metrics(run, month["first_execution"], month["last_execution"]) for month in months]
-        if not isclose(fsum(row["cost_yuan"] for row in summaries), metrics["total_cost_amount"], abs_tol=1e-7):
+        if not isclose(
+            fsum(row["cost_yuan"] for row in summaries), run["summary"]["metrics"]["total_cost_amount"], abs_tol=1e-7
+        ):
             raise ValueError("Monthly trade costs do not reconcile with the Qlib account")
+        yield variant, execution_binding, factor_id, rows, run, summaries
+
+
+def _execute(identifier, plan, config, inputs, signals, scratch) -> dict:
+    variants = {}
+    for variant, execution_binding, factor_id, rows, run, summaries in execute_weight_variants(
+        identifier, plan, config, inputs, signals, scratch
+    ):
+        accounts = {key: run[key] for key in ("equity", "positions", "trades", "orders", "qlib_report")}
         variants[variant] = {
             "binding": execution_binding,
             "factor_run_id": factor_id,
@@ -257,7 +279,7 @@ def _execute(identifier, plan, config, inputs, signals, scratch) -> dict:
             "account_sha256": canonical_json_sha256(accounts),
             "execution_sha256": canonical_json_sha256({"binding": execution_binding, "accounts": accounts}),
             "metadata": _json(json.dumps(run["metadata"], allow_nan=False)),
-            "metrics": metrics,
+            "metrics": run["summary"]["metrics"],
             "months": summaries,
             **accounts,
         }
