@@ -118,24 +118,47 @@ export function comparisonAdvice(
     mode === "independent"
       ? limits?.independent_passes
       : limits?.paired_or_split_passes;
+  const candidateFactors = candidates.map((candidate) =>
+    candidate.factors.filter((row) => row.enabled),
+  );
   const planWeight =
     passes === undefined
       ? null
       : passes *
-        candidates.reduce(
-          (sum, candidate) =>
-            sum + 1 + candidate.factors.filter((row) => row.enabled).length,
-          0,
-        );
-  if (warehouse && limits) {
-    if (calendarDays !== null && calendarDays > limits.max_calendar_days)
+        candidateFactors.reduce((sum, factors) => sum + 1 + factors.length, 0);
+  const longRange =
+    mode === "split" ||
+    limits?.long_range?.comparison_kind !== "return_comparison"
+      ? undefined
+      : limits.long_range;
+  const dataMode = market && !snapshot ? "market_warehouse" : form.sourceMode;
+  const eligibleForLongRange = Boolean(
+    longRange &&
+      dataMode === longRange.data_mode &&
+      (!longRange.requires_explicit_codes || form.sourceMode === "snapshot") &&
+      stockCount !== undefined &&
+      stockCount >= longRange.min_stocks &&
+      stockCount <= longRange.max_stocks &&
+      candidateFactors.length === longRange.candidate_count &&
+      candidateFactors.every(
+        (rows) =>
+          rows.length === longRange.factors_per_candidate &&
+          rows.every((row) => longRange.factor_names.includes(row.name)),
+      ),
+  );
+  const durationLimits = eligibleForLongRange ? longRange : limits;
+  if (warehouse && limits && durationLimits) {
+    if (
+      calendarDays !== null &&
+      calendarDays > durationLimits.max_calendar_days
+    )
       dateIssues.push(
-        `当前 ${calendarDays} 个自然日，上限 ${limits.max_calendar_days} 个自然日。请缩短回测区间。`,
+        `当前 ${calendarDays} 个自然日，上限 ${durationLimits.max_calendar_days} 个自然日。请缩短回测区间。`,
       );
     const totalSessions = warmup === null ? null : (sessions ?? 1) + warmup;
-    if (totalSessions !== null && totalSessions > limits.max_sessions)
+    if (totalSessions !== null && totalSessions > durationLimits.max_sessions)
       dateIssues.push(
-        `当前至少需要 ${totalSessions} 个含预热交易日，上限 ${limits.max_sessions} 个。请缩短区间或预热窗口。`,
+        `当前至少需要 ${totalSessions} 个含预热交易日，上限 ${durationLimits.max_sessions} 个。请缩短区间或预热窗口。`,
       );
     const next =
       mode === "common"
@@ -170,7 +193,18 @@ export function comparisonAdvice(
     ],
     holdingIssue,
     maxStocks,
-    dateLimit: warehouse ? limits?.max_calendar_days : undefined,
+    dateLimit: warehouse ? durationLimits?.max_calendar_days : undefined,
+    longRangeHint: longRange
+      ? eligibleForLongRange
+        ? `当前配置可使用多年范围，含预热最多 ${longRange.max_sessions} 个交易日。仓库文件和有效样本由后台复核。`
+        : `多年范围适用于共享行情仓库自选 ${longRange.min_stocks}–${longRange.max_stocks} 只股票，设置 ${longRange.candidate_count} 个方案，每个方案用 ${longRange.factors_per_candidate} 个允许的因子（${longRange.factor_names
+            .map(
+              (name) =>
+                options.factor_definitions.find((item) => item.name === name)
+                  ?.label ?? name,
+            )
+            .join("、")}）。`
+      : null,
     sessions,
     warmup,
   };

@@ -325,6 +325,18 @@ export interface WarehouseComparisonLimits {
   max_weighted_sessions: number;
   independent_passes: number;
   paired_or_split_passes: number;
+  long_range?: {
+    data_mode: "market_warehouse";
+    requires_explicit_codes: boolean;
+    comparison_kind: "return_comparison";
+    min_stocks: number;
+    max_stocks: number;
+    max_calendar_days: number;
+    max_sessions: number;
+    candidate_count: number;
+    factors_per_candidate: number;
+    factor_names: string[];
+  };
 }
 
 export interface ResearchOptions {
