@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useId, useMemo } from "react";
 import {
   Button,
   Card,
@@ -10,20 +10,26 @@ import {
   Space,
 } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
+import { useMediaQuery } from "../../app/useMediaQuery";
 import type { ResearchOptions } from "../../api/research";
 import { dataRange, tradingDates, type FormState } from "../form";
+import type { comparisonAdvice } from "../comparisonForm";
 import type { Update } from "./types";
 export function BacktestSection({
   form,
   options,
   update,
   earliest,
+  comparison,
 }: {
   form: FormState;
   options: ResearchOptions;
   update: Update;
   earliest: string | null;
+  comparison?: ReturnType<typeof comparisonAdvice>;
 }) {
+  const rangeId = useId();
+  const narrow = useMediaQuery("(max-width: 767px)");
   const dates = useMemo(
     () => new Set(tradingDates(form, options)),
     [form, options],
@@ -61,25 +67,115 @@ export function BacktestSection({
               "只能选择数据集内的交易日。"
             )
           }
+          validateStatus={comparison?.dateIssues.length ? "error" : undefined}
+          help={
+            comparison ? (
+              <div id={`${rangeId}-hint`}>
+                {comparison.dateLimit !== undefined ? (
+                  <div>
+                    当前数据源单次最多 {comparison.dateLimit} 个自然日。
+                  </div>
+                ) : null}
+                {comparison.sessions !== null ? (
+                  <div>
+                    已选 {comparison.sessions} 个交易日
+                    {comparison.warmup === null
+                      ? ""
+                      : `，预热需要 ${comparison.warmup} 个交易日`}
+                    。
+                  </div>
+                ) : null}
+                {comparison.dateIssues.length ? (
+                  <div role="status">{comparison.dateIssues.join(" ")}</div>
+                ) : null}
+              </div>
+            ) : undefined
+          }
         >
-          <DatePicker.RangePicker
-            value={[
-              form.start ? dayjs(form.start) : null,
-              form.end ? dayjs(form.end) : null,
-            ]}
-            disabledDate={disabledDate}
-            allowClear={false}
-            onChange={(values) =>
-              update({
-                start: values?.[0]?.format("YYYY-MM-DD") ?? "",
-                end: values?.[1]?.format("YYYY-MM-DD") ?? "",
-              })
-            }
-          />
+          {comparison && narrow ? (
+            <Space vertical style={{ width: "100%" }}>
+              {(
+                [
+                  ["start", "回测开始日期"],
+                  ["end", "回测结束日期"],
+                ] as const
+              ).map(([field, label]) => (
+                <div key={field}>
+                  <label htmlFor={`${rangeId}-${field}`}>{label}</label>
+                  <DatePicker
+                    id={`${rangeId}-${field}`}
+                    aria-describedby={`${rangeId}-hint`}
+                    value={form[field] ? dayjs(form[field]) : null}
+                    defaultPickerValue={
+                      range
+                        ? dayjs(field === "start" ? range.start : range.end)
+                        : undefined
+                    }
+                    minDate={range ? dayjs(range.start) : undefined}
+                    maxDate={range ? dayjs(range.end) : undefined}
+                    disabledDate={(day, info) =>
+                      info.type === "date" && disabledDate(day)
+                    }
+                    allowClear={false}
+                    popupAlign={{
+                      offset: [0, 0],
+                      overflow: {
+                        adjustX: false,
+                        shiftX: true,
+                        adjustY: true,
+                        shiftY: true,
+                      },
+                    }}
+                    onChange={(day) =>
+                      update({ [field]: day?.format("YYYY-MM-DD") ?? "" })
+                    }
+                    style={{ width: "100%" }}
+                  />
+                </div>
+              ))}
+            </Space>
+          ) : (
+            <>
+              <label className="sr-only" htmlFor={`${rangeId}-start`}>
+                回测开始日期
+              </label>
+              <label className="sr-only" htmlFor={`${rangeId}-end`}>
+                回测结束日期
+              </label>
+              <DatePicker.RangePicker
+                id={{ start: `${rangeId}-start`, end: `${rangeId}-end` }}
+                aria-describedby={comparison ? `${rangeId}-hint` : undefined}
+                value={[
+                  form.start ? dayjs(form.start) : null,
+                  form.end ? dayjs(form.end) : null,
+                ]}
+                disabledDate={disabledDate}
+                allowClear={false}
+                onChange={(values) =>
+                  update({
+                    start: values?.[0]?.format("YYYY-MM-DD") ?? "",
+                    end: values?.[1]?.format("YYYY-MM-DD") ?? "",
+                  })
+                }
+              />
+            </>
+          )}
         </Form.Item>
         <div className="grid-3">
-          <Form.Item label="目标持股数量">
+          <Form.Item
+            label="目标持股数量"
+            validateStatus={comparison?.holdingIssue ? "error" : undefined}
+            help={
+              comparison?.holdingIssue ? (
+                <span id={`${rangeId}-holding`}>{comparison.holdingIssue}</span>
+              ) : undefined
+            }
+          >
             <InputNumber
+              aria-label="目标持股数量"
+              aria-describedby={
+                comparison?.holdingIssue ? `${rangeId}-holding` : undefined
+              }
               min={1}
               max={300}
               value={form.topk}

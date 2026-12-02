@@ -24,6 +24,7 @@ from finance_quant.application.market_requests import (
     validate_pool_filters,
 )
 from finance_quant.application.research_readiness import validate_warmup
+from finance_quant.application.warehouse_comparison_limits import comparison_limits
 from finance_quant.checksums import file_sha256, sha256_bytes, sha256_text
 from finance_quant.configuration import BacktestConfig, DataConfig, ResearchConfig
 from finance_quant.data.benchmarks import benchmark_options
@@ -410,6 +411,7 @@ def research_options(
             **({"neutralization": neutralization.as_dict()} if neutralization.as_dict() != {"mode": "off"} else {}),
         },
         "limits": {"max_codes": MAX_CODES, "max_queued_tasks": 20},
+        "comparison_limits": comparison_limits(),
     }
 
 

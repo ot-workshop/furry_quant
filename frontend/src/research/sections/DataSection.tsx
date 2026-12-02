@@ -1,3 +1,4 @@
+import { useId } from "react";
 import {
   Button,
   Card,
@@ -9,6 +10,7 @@ import {
   Space,
   Typography,
 } from "antd";
+import type { ApiState } from "../../hooks/useApiResource";
 import type { ResearchOptions } from "../../api/research";
 import {
   customStocks,
@@ -19,17 +21,25 @@ import {
   selectedCoverage,
   type FormState,
 } from "../form";
+import type { comparisonAdvice, comparisonSuggestion } from "../comparisonForm";
 import type { Update } from "./types";
 
 export function DataSection({
   form,
   options,
   update,
+  comparison,
+  suggestion,
+  sourceRefresh,
 }: {
   form: FormState;
   options: ResearchOptions;
   update: Update;
+  comparison?: ReturnType<typeof comparisonAdvice>;
+  suggestion?: ReturnType<typeof comparisonSuggestion>;
+  sourceRefresh?: Pick<ApiState<unknown>, "reload" | "refreshing" | "error">;
 }) {
+  const stockHintId = useId();
   const historicalChoices = options.historical_indices ?? [];
   const marketChoices = options.market_universes ?? [];
   const stocks = customStocks(form, options);
@@ -43,6 +53,10 @@ export function DataSection({
         : null;
 
   function changeData(patch: Partial<FormState>) {
+    if (comparison) {
+      update(patch);
+      return;
+    }
     const next = { ...form, ...patch };
     const nextRange = dataRange(next, options);
     const earliest = earliestStart(next, options);
@@ -59,6 +73,10 @@ export function DataSection({
   }
 
   function chooseCustom(snapshotId: string) {
+    if (comparison) {
+      update({ snapshotId });
+      return;
+    }
     const available = new Set(
       customStocks({ ...form, snapshotId }, options).map((item) => item.code),
     );
@@ -73,10 +91,39 @@ export function DataSection({
   const countText = (value?: { covered: number; total: number }) =>
     value ? `${value.covered} / ${value.total} 只` : "未提供覆盖记录";
   return (
-    <Card title="1. 股票池与数据">
+    <Card
+      title="1. 股票池与数据"
+      extra={
+        sourceRefresh ? (
+          <Button
+            loading={sourceRefresh.refreshing}
+            onClick={sourceRefresh.reload}
+          >
+            刷新可用数据
+          </Button>
+        ) : null
+      }
+    >
+      {sourceRefresh?.error ? (
+        <Typography.Paragraph type="danger" role="status">
+          无法刷新可用数据，已保留填写内容。{sourceRefresh.error} 请重试。
+        </Typography.Paragraph>
+      ) : null}
+      {suggestion ? (
+        <Space wrap style={{ marginBottom: 12 }}>
+          <Typography.Text>
+            推荐先用 {suggestion.codes.length} 只股票，{suggestion.start} 至{" "}
+            {suggestion.end}。
+          </Typography.Text>
+          <Button onClick={() => update(suggestion)}>
+            使用推荐股票池和日期
+          </Button>
+        </Space>
+      ) : null}
       <Form layout="vertical">
         <Form.Item label="研究名称" required>
           <Input
+            aria-label="研究名称"
             value={form.name}
             maxLength={80}
             showCount
@@ -85,6 +132,7 @@ export function DataSection({
         </Form.Item>
         <Form.Item label="基础股票池">
           <Segmented
+            aria-label="基础股票池"
             value={form.sourceMode}
             onChange={(value) => {
               const sourceMode = value as FormState["sourceMode"];
@@ -94,8 +142,9 @@ export function DataSection({
                 !form.snapshotId &&
                 marketChoices.length
               ) {
-                patch.snapshotId = marketChoices[0].id;
-                patch.codes = [];
+                patch.snapshotId =
+                  (comparison && form.marketWarehouseId) || marketChoices[0].id;
+                if (!comparison) patch.codes = [];
               }
               changeData(patch);
             }}
@@ -128,6 +177,7 @@ export function DataSection({
         >
           {form.sourceMode === "snapshot" ? (
             <Select
+              aria-label="行情数据集"
               value={form.snapshotId || undefined}
               onChange={chooseCustom}
               placeholder="选择包含目标股票的数据集"
@@ -150,6 +200,7 @@ export function DataSection({
             />
           ) : form.sourceMode === "market_warehouse" ? (
             <Select
+              aria-label="行情数据集"
               value={form.marketWarehouseId || undefined}
               onChange={(marketWarehouseId: string) =>
                 changeData({ marketWarehouseId })
@@ -161,6 +212,7 @@ export function DataSection({
             />
           ) : (
             <Select
+              aria-label="历史成分版本"
               value={form.warehouseId || undefined}
               onChange={(warehouseId: string) => changeData({ warehouseId })}
               options={historicalChoices.map((item) => ({
@@ -170,13 +222,46 @@ export function DataSection({
             />
           )}
         </Form.Item>
-        {form.sourceMode === "snapshot" && stocks.length ? (
+        {comparison ? (
+          <div id={stockHintId}>
+            {comparison.maxStocks !== undefined ? (
+              <Typography.Paragraph type="secondary">
+                当前数据源单次比较最多 {comparison.maxStocks} 只。
+              </Typography.Paragraph>
+            ) : null}
+            {comparison.stockIssues.length ? (
+              <Typography.Paragraph type="danger" role="status">
+                {comparison.stockIssues.join(" ")}
+              </Typography.Paragraph>
+            ) : null}
+            {form.sourceMode === "market_warehouse" &&
+            selected &&
+            !suggestion ? (
+              <Button
+                style={{ marginBottom: 12 }}
+                onClick={() =>
+                  update({
+                    sourceMode: "snapshot",
+                    snapshotId: form.marketWarehouseId,
+                  })
+                }
+              >
+                在此仓库自选股票
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        {form.sourceMode === "snapshot" &&
+        (stocks.length || (comparison && form.codes.length)) ? (
           <Form.Item
             label={`自选股票（已选 ${form.codes.length} / ${stocks.length} 只）`}
             extra="从数据集中选择股票作为候选范围，再在筛选条件中设置每日准入规则。"
           >
             <Select
               mode="multiple"
+              aria-label="自选股票"
+              aria-describedby={comparison ? stockHintId : undefined}
+              status={comparison?.stockIssues.length ? "error" : undefined}
               value={form.codes}
               onChange={(codes: string[]) => update({ codes })}
               options={stocks.map((item) => ({
@@ -189,14 +274,17 @@ export function DataSection({
               placeholder="搜索股票名称或代码"
             />
             <Space style={{ marginTop: 8 }}>
-              <Button
-                size="small"
-                onClick={() =>
-                  update({ codes: stocks.map((item) => item.code) })
-                }
-              >
-                全选
-              </Button>
+              {comparison?.maxStocks === undefined ||
+              stocks.length <= comparison.maxStocks ? (
+                <Button
+                  size="small"
+                  onClick={() =>
+                    update({ codes: stocks.map((item) => item.code) })
+                  }
+                >
+                  全选
+                </Button>
+              ) : null}
               <Button size="small" onClick={() => update({ codes: [] })}>
                 清空
               </Button>
