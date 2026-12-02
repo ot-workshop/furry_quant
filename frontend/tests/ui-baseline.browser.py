@@ -6,7 +6,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -48,6 +48,7 @@ ADDED = {
     "/forward-registrations/new": "新建前瞻登记",
     "/forward-registrations/missing": "前瞻登记详情",
 }
+TASK_FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "ui-task-actions.json").read_text(encoding="utf-8"))
 EMPTY = {"items": [], "total": 0}
 STYLE = ("height", "fontSize", "fontWeight", "borderRadius", "color", "backgroundColor", "borderColor")
 BOX = """e => {
@@ -67,8 +68,7 @@ def input_fixtures():
     uri = json.dumps((folder / "fixtures.mjs").resolve().as_uri())
     javascript = f"import {{options}} from {uri}; console.log(JSON.stringify(options()))"
     options = json.loads(subprocess.check_output(["node", "--input-type=module", "-e", javascript], encoding="utf-8"))
-    fixed = json.loads((folder / "fixtures" / "ui-task-actions.json").read_text(encoding="utf-8"))
-    source, experiment = fixed["source"], fixed["experiment"]
+    source, experiment = TASK_FIXTURE["source"], TASK_FIXTURE["experiment"]
     tasks = [
         {**source, "id": "task-short", "name": "我的研究"},
         {**source, "id": "task-long", "name": "十年来动量因子与低波动组合的回测及评估" * 5},
@@ -177,21 +177,40 @@ def backtest_filters(page, width, record):
 
 
 def task_actions(page, width, record):
-    for identifier in ("task-short", "task-long", "task-single", "task-failed", "task-queued"):
+    research = TASK_FIXTURE["source"]["result"]
+    comparison = TASK_FIXTURE["experiment"]["result"]
+    factor_query = urlencode({"run": research["factor_run_id"], "date": research["factor_as_of"]})
+    research_links = {
+        "回测": f"/backtests/{research['backtest_run_id']}",
+        "因子评分": f"/factors?{factor_query}",
+        "因子评估": f"/evaluations/{research['evaluation_run_id']}",
+    }
+    links_by_task = {
+        "task-short": research_links,
+        "task-long": research_links,
+        "task-single": {"查看方案比较": f"/experiments/{comparison['experiment_run_id']}"},
+        "task-failed": {},
+        "task-queued": {},
+    }
+    for identifier, expected_links in links_by_task.items():
         row = page.locator(f'[data-task-id="{identifier}"]')
         details = row.get_by_role("button", name="详情", exact=True)
         expect(details).to_be_visible()
-        roles = {
-            "button": ("复用配置", "用此配置新建对照", "详情", "取消"),
-            "link": ("回测", "因子评分", "因子评估", "查看方案比较"),
-        }
         boxes = {}
-        for role, names in roles.items():
-            for name in names:
-                action = row.get_by_role(role, name=name, exact=True)
-                if action.count():
-                    boxes[name] = action.evaluate(BOX)
         record[identifier] = boxes
+        results = row.locator(".task-row-actions")
+        expect(
+            results.get_by_role("link"), f"{identifier}: expected result links {list(expected_links)}"
+        ).to_have_count(len(expected_links))
+        for name, href in expected_links.items():
+            link = results.get_by_role("link", name=name, exact=True)
+            expect(link, f"{identifier}: {name} must be visible").to_be_visible()
+            expect(link, f"{identifier}: {name} must open the fixture result").to_have_attribute("href", href)
+            boxes[name] = link.evaluate(BOX)
+        for name in ("复用配置", "用此配置新建对照", "详情", "取消"):
+            action = row.get_by_role("button", name=name, exact=True)
+            if action.count():
+                boxes[name] = action.evaluate(BOX)
         expected_height = 32 if width >= 1024 else 44
         assert {(box["fontSize"], box["height"]) for box in boxes.values()} == {("14px", expected_height)}, boxes
         if width >= 1024:
