@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Flex, Input } from "antd";
 import { formulaApi, type DraftResult } from "../api/formulas";
 import { describeError } from "../api/http";
+import { AppLink } from "../components/ui";
+import { paths } from "../app/routes";
 import { useApiResource } from "../hooks/useApiResource";
 
 const WINDOW_LABELS: Record<string, string> = {
@@ -13,14 +15,18 @@ const WINDOW_LABELS: Record<string, string> = {
 export default function FormulaDraftPanel({
   editorText,
   editorBusy,
+  description,
+  setDescription,
   apply,
 }: {
   editorText: string;
   editorBusy: boolean;
+  description: string;
+  setDescription: (description: string) => void;
   apply: (expression: string) => void;
 }) {
   const capability = useApiResource(formulaApi.draftStatus, []);
-  const [description, setDescription] = useState("");
+  const available = capability.data?.available === true && !capability.error;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<DraftResult | null>(null);
@@ -45,7 +51,14 @@ export default function FormulaDraftPanel({
   useEffect(reset, [editorText, editorBusy]);
 
   async function generate() {
-    if (active.current || !description.trim() || editorBusy) return;
+    if (
+      active.current ||
+      !available ||
+      capability.refreshing ||
+      !description.trim() ||
+      editorBusy
+    )
+      return;
     reset();
     const controller = new AbortController();
     active.current = controller;
@@ -66,49 +79,43 @@ export default function FormulaDraftPanel({
     }
   }
 
-  if (capability.loading) return null;
-  if (capability.error) {
-    return (
-      <Alert type="info" title="暂时无法确认草稿生成状态，可以继续手写公式。" />
-    );
-  }
-  if (!capability.data?.available) {
-    return (
-      <p className="formula-muted">模型草稿生成尚未配置，可以继续手写公式。</p>
-    );
-  }
-
   return (
-    <details
-      className="formula-draft"
-      onToggle={(event) => {
-        if (!event.currentTarget.open) reset();
-      }}
-    >
-      <summary>从研究想法生成草稿</summary>
-      <div className="formula-draft-body">
-        <label htmlFor="formula-idea">研究想法</label>
-        <Input.TextArea
-          id="formula-idea"
-          rows={3}
-          maxLength={1000}
-          value={description}
-          placeholder="例如，最近三个交易日的收盘均价越低越优先。"
-          aria-describedby="formula-idea-help"
-          onChange={(event) => {
-            reset();
-            setDescription(event.target.value);
-          }}
+    <section className="formula-draft-body" aria-label="生成公式草稿">
+      <label htmlFor="formula-idea">研究想法</label>
+      <Input.TextArea
+        id="formula-idea"
+        rows={3}
+        maxLength={1000}
+        value={description}
+        placeholder="例如，最近三个交易日的收盘均价越低越优先。"
+        aria-describedby="formula-idea-help"
+        onChange={(event) => {
+          reset();
+          setDescription(event.target.value);
+        }}
+      />
+      <p id="formula-idea-help" className="formula-muted">
+        生成时会将这段想法发送给已配置的模型。请核对表达式和方向，再加入编辑器。
+      </p>
+      {capability.loading ? <p role="status">正在检查推理配置…</p> : null}
+      {capability.error ? (
+        <Alert type="info" title="暂时无法确认推理配置，可以继续手写公式。" />
+      ) : null}
+      {!capability.loading && !capability.error && !available ? (
+        <Alert
+          type="info"
+          title="当前未配置推理服务。可以手写公式，或请管理员配置后重新检查。"
         />
-        <p id="formula-idea-help" className="formula-muted">
-          生成时会将这段想法发送给已配置的模型。请核对表达式和方向，再加入编辑器。
-        </p>
+      ) : null}
+      {available ? (
         <Flex gap={8} wrap className="formula-actions">
           <Button
             ref={generateButton}
             aria-label="生成草稿"
             loading={pending}
-            disabled={editorBusy || !description.trim()}
+            disabled={
+              editorBusy || capability.refreshing || !description.trim()
+            }
             onClick={generate}
           >
             生成草稿
@@ -124,64 +131,80 @@ export default function FormulaDraftPanel({
             </Button>
           ) : null}
         </Flex>
-        {pending ? (
-          <p className="formula-muted" role="status">
-            正在生成草稿…
-          </p>
-        ) : null}
-        {error ? <Alert type="error" title={error} /> : null}
-        {result?.kind === "clarification" ? (
-          <Alert
-            type="warning"
-            title="请补充研究想法"
-            description={result.question}
-          />
-        ) : null}
-        {result?.kind === "draft" ? (
-          <div className="formula-draft-review">
-            <p role="status">草稿已生成</p>
-            <code>{result.expression}</code>
-            <dl>
-              <div>
-                <dt>行情依赖</dt>
-                <dd>{result.fields.join("、") || "无"}</dd>
-              </div>
-              <div>
-                <dt>窗口</dt>
-                <dd>
-                  {result.windows
-                    .map(
-                      ({ operator, sessions }) =>
-                        `${WINDOW_LABELS[operator]} ${sessions} 日`,
-                    )
-                    .join("、") || "无"}
-                </dd>
-              </div>
-              <div>
-                <dt>原始方向</dt>
-                <dd>
-                  {result.direction === "lower"
-                    ? "越低越优先，公式已取负"
-                    : "越高越优先"}
-                </dd>
-              </div>
-              <div>
-                <dt>预热</dt>
-                <dd>{result.lookback} 个交易日</dd>
-              </div>
-            </dl>
-            <Button
-              disabled={editorBusy}
-              onClick={() => {
-                apply(result.expression);
-                reset();
-              }}
-            >
-              使用此草稿
+      ) : null}
+      {pending ? (
+        <p className="formula-muted" role="status">
+          正在生成草稿…
+        </p>
+      ) : null}
+      {error ? <Alert type="error" title={error} /> : null}
+      {(!capability.loading && !available) || error ? (
+        <Flex gap={8} wrap align="center" className="formula-actions">
+          <AppLink
+            to={paths.formulas()}
+            className="formula-entry-link"
+            focusHeading
+          >
+            手写公式
+          </AppLink>
+          {!available ? (
+            <Button loading={capability.refreshing} onClick={capability.reload}>
+              重新检查配置
             </Button>
-          </div>
-        ) : null}
-      </div>
-    </details>
+          ) : null}
+        </Flex>
+      ) : null}
+      {result?.kind === "clarification" ? (
+        <Alert
+          type="warning"
+          title="请补充研究想法"
+          description={result.question}
+        />
+      ) : null}
+      {result?.kind === "draft" ? (
+        <div className="formula-draft-review">
+          <p role="status">草稿已生成</p>
+          <code>{result.expression}</code>
+          <dl>
+            <div>
+              <dt>行情依赖</dt>
+              <dd>{result.fields.join("、") || "无"}</dd>
+            </div>
+            <div>
+              <dt>窗口</dt>
+              <dd>
+                {result.windows
+                  .map(
+                    ({ operator, sessions }) =>
+                      `${WINDOW_LABELS[operator]} ${sessions} 日`,
+                  )
+                  .join("、") || "无"}
+              </dd>
+            </div>
+            <div>
+              <dt>原始方向</dt>
+              <dd>
+                {result.direction === "lower"
+                  ? "越低越优先，公式已取负"
+                  : "越高越优先"}
+              </dd>
+            </div>
+            <div>
+              <dt>预热</dt>
+              <dd>{result.lookback} 个交易日</dd>
+            </div>
+          </dl>
+          <Button
+            disabled={editorBusy}
+            onClick={() => {
+              apply(result.expression);
+              reset();
+            }}
+          >
+            使用此草稿
+          </Button>
+        </div>
+      ) : null}
+    </section>
   );
 }

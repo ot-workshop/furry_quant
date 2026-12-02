@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useState } from "react";
 import { AppShell } from "./app/AppShell";
 import { useRoute, type Route } from "./app/routes";
 import { Loading } from "./components/ui";
@@ -26,7 +26,15 @@ const BacktestComparisonPage = lazy(
 );
 const DataPage = lazy(() => import("./pages/DataPage"));
 
-function Page({ route }: { route: Route }) {
+function Page({
+  route,
+  description,
+  setDescription,
+}: {
+  route: Route;
+  description: string;
+  setDescription: (description: string) => void;
+}) {
   const [first, second] = route.params;
   switch (route.section) {
     case "research":
@@ -39,10 +47,16 @@ function Page({ route }: { route: Route }) {
     case "tasks":
       return <TasksPage focus={route.search.get("focus")} />;
     case "formulas":
+    case "formula-from-text":
       return (
         <FormulaLibraryPage
-          id={first}
+          id={route.section === "formulas" ? first : undefined}
           revision={route.search.get("revision")}
+          draft={
+            route.section === "formula-from-text"
+              ? { description, setDescription }
+              : undefined
+          }
         />
       );
     case "forward-registrations":
@@ -85,10 +99,16 @@ function Page({ route }: { route: Route }) {
 
 export default function App() {
   const route = useRoute();
+  // Keep the original text for this tab when moving between the editor and other pages.
+  const [description, setDescription] = useState("");
   return (
     <AppShell>
       <Suspense fallback={<Loading rows={8} />}>
-        <Page route={route} />
+        <Page
+          route={route}
+          description={description}
+          setDescription={setDescription}
+        />
       </Suspense>
     </AppShell>
   );

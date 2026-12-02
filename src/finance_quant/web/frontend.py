@@ -44,6 +44,6 @@ def mount_frontend(app: FastAPI, frontend_dist: Path | None) -> None:
         candidate = (resolved_dist / route).resolve()
         if candidate.is_relative_to(resolved_dist) and candidate.is_file():
             return FileResponse(candidate)
-        if route.split("/")[0] in FRONTEND_ROUTES:
+        if route == "factor-build/from-text" or route.split("/")[0] in FRONTEND_ROUTES:
             return FileResponse(resolved_dist / "index.html")
         raise HTTPException(404, "页面不存在")

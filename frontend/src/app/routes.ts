@@ -4,6 +4,7 @@ export type Section =
   | "dashboard"
   | "research"
   | "formulas"
+  | "formula-from-text"
   | "forward-registrations"
   | "tasks"
   | "backtests"
@@ -61,10 +62,22 @@ export function parseRoute(path: string): Route {
     }
   }
   return {
-    section: SECTIONS[head] ?? "dashboard",
+    section:
+      url.pathname === "/factor-build/from-text"
+        ? "formula-from-text"
+        : (SECTIONS[head] ?? "dashboard"),
     params,
     search: url.searchParams,
   };
+}
+
+/** Consume the heading focus request after the lazy page has rendered. */
+export function focusNavigationHeading(heading: HTMLElement | null) {
+  if (!heading || !window.history.state?.focusHeading) return;
+  const state = { ...window.history.state };
+  delete state.focusHeading;
+  window.history.replaceState(state, "");
+  heading.focus({ preventScroll: true });
 }
 
 export function useRoute(): Route {
@@ -142,6 +155,7 @@ export const paths = {
     `/research/new${fromTask ? `?from=${encode(fromTask)}` : ""}`,
   formulas: (id?: string, revision?: number) =>
     `/formulas${id ? `/${encode(id)}` : ""}${revision ? `?revision=${revision}` : ""}`,
+  formulaFromText: () => "/factor-build/from-text",
   forwardRegistrations: () => "/forward-registrations",
   newForwardRegistration: () => "/forward-registrations/new",
   forwardRegistration: (id: string) => `/forward-registrations/${encode(id)}`,

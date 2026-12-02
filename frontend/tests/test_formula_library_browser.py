@@ -159,6 +159,8 @@ def test_formula_library_primary_paths(engine, library, tmp_path, browser, width
         expect(page).to_have_url(saved_url + "?revision=1")
         expect(expression).to_have_value(ORIGINAL["expression"])
         expect(button(page, "保存修改")).to_have_count(0)
+        assert page.reload().status == 200
+        expect(expression).to_have_value(ORIGINAL["expression"])
         page.goto(saved_url)
 
         activate(page, button(page, "删除公式"), mobile)

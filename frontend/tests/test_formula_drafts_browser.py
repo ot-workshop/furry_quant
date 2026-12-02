@@ -19,6 +19,7 @@ from support.formula_inference import MEAN_FORMULA, MEAN_IDEA, RETURN_FORMULA, R
 
 pytestmark = pytest.mark.skipif(os.environ.get("FINANCE_QUANT_TEST_POSTGRES") != "1", reason="isolated PostgreSQL")
 FORMULAS = "/api/v1/formulas"
+FROM_TEXT = "/factor-build/from-text"
 
 
 def storage_counts(engine):
@@ -51,13 +52,36 @@ def test_research_idea_to_editable_formula(engine, library, tmp_path, browser, w
         ) as context,
     ):
         page = context.new_page()
-        page.goto(origin + "/research/new")
-        entry_link = page.get_by_role("link", name="使用已保存公式")
+        page.goto(origin)
         if mobile:
+            page.get_by_role("button", name="打开导航").tap()
+            menu = page.get_by_role("dialog", name="量化研究台")
+        else:
+            menu = page.locator(".app-sider")
+        library_link = menu.get_by_role("link", name="公式库", exact=True)
+        entry_link = menu.get_by_role("link", name="中文转公式", exact=True)
+        expect(entry_link).to_be_visible()
+        if mobile:
+            assert entry_link.bounding_box()["height"] >= 44
+            screen(page, f"factor-nav-{width}", full_page=False)
             entry_link.tap()
         else:
-            activate(page, entry_link, False)
-        activate(page, page.get_by_text("从研究想法生成草稿", exact=True), mobile)
+            library_link.focus()
+            page.keyboard.press("Tab")
+            expect(entry_link).to_be_focused()
+            page.keyboard.press("Enter")
+        expect(page).to_have_url(origin + FROM_TEXT)
+        title = page.get_by_role("heading", name="中文转公式", exact=True)
+        expect(title).to_be_focused()
+        if mobile:
+            expect(menu).not_to_be_visible()
+            page.get_by_role("button", name="打开导航").tap()
+        expect(entry_link).to_have_attribute("aria-current", "page")
+        if mobile:
+            page.keyboard.press("Escape")
+            expect(menu).not_to_be_visible()
+        assert page.reload().status == 200
+        expect(title).to_be_visible()
         page.get_by_role("textbox", name="研究想法", exact=True).fill(idea)
         activate(page, button(page, "生成草稿"), mobile)
         panel = page.locator(".formula-draft-review")
@@ -74,7 +98,6 @@ def test_research_idea_to_editable_formula(engine, library, tmp_path, browser, w
         screen(page, f"idea-draft-{width}")
         if mobile:
             for target in (
-                page.locator(".formula-draft summary"),
                 button(page, "生成草稿"),
                 button(page, "使用此草稿"),
             ):
@@ -151,8 +174,7 @@ def test_late_response_and_clarification_leave_editor_intact(engine, library, tm
         page.add_init_script("""const originalFetch = window.fetch;
           window.fetch = (url, options) => originalFetch(url,
             url === '/api/v1/formulas/draft' ? {...options, signal: undefined} : options);""")
-        page.goto(origin + "/formulas")
-        activate(page, page.get_by_text("从研究想法生成草稿", exact=True), False)
+        page.goto(origin + FROM_TEXT)
         description = page.get_by_role("textbox", name="研究想法", exact=True)
         description.fill(RETURN_IDEA)
         generate = button(page, "生成草稿")
@@ -167,6 +189,32 @@ def test_late_response_and_clarification_leave_editor_intact(engine, library, tm
         page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
         expect(formula).to_have_value("close / open - 1")
         expect(button(page, "使用此草稿")).to_have_count(0)
+
+        release.clear()
+        generate.press("Enter")
+        expect(button(page, "停止等待")).to_be_visible()
+        button(page, "停止等待").press("Enter")
+        expect(generate).to_be_focused()
+        with page.expect_response(lambda response: response.url.endswith("/formulas/draft")) as stopped:
+            release.set()
+        assert stopped.value.finished() is None
+        expect(formula).to_have_value("close / open - 1")
+        expect(button(page, "使用此草稿")).to_have_count(0)
+
+        release.clear()
+        generate.press("Enter")
+        expect(button(page, "停止等待")).to_be_visible()
+        page.get_by_role("button", name="打开导航").click()
+        page.get_by_role("link", name="公式库", exact=True).click()
+        expect(page).to_have_url(origin + "/formulas")
+        with page.expect_response(lambda response: response.url.endswith("/formulas/draft")) as left:
+            release.set()
+        assert left.value.finished() is None
+        page.go_back()
+        expect(description).to_have_value(RETURN_IDEA)
+        expect(formula).to_have_value("")
+        expect(button(page, "使用此草稿")).to_have_count(0)
+        formula.fill("close / open - 1")
 
         description.fill(ambiguous)
         activate(page, generate, False)
@@ -186,17 +234,70 @@ def test_late_response_and_clarification_leave_editor_intact(engine, library, tm
         fit(page)
 
 
+def test_recheck_and_retry_are_explicit(engine, library, tmp_path, browser):
+    release = Event()
+    with (
+        inference_server({RETURN_IDEA: ModelReply.draft(RETURN_FORMULA, gate=release)}, timeout=1) as (model, received),
+        serve(engine, tmp_path, data_root=tmp_path / "data", formula_inference=model) as origin,
+        browser.new_context(viewport={"width": 390, "height": 800}) as context,
+    ):
+        page = context.new_page()
+        # Simulate the capability change while using the real HTTP endpoint and model after recheck.
+        page.route(f"**{FORMULAS}/draft/status", lambda route: route.fulfill(json={"available": False}), times=1)
+        page.goto(origin + FROM_TEXT)
+        description = page.get_by_role("textbox", name="研究想法")
+        description.fill(RETURN_IDEA)
+        button(page, "重新检查配置").press("Enter")
+        generate = button(page, "生成草稿")
+        expect(generate).to_be_enabled()
+        expect(description).to_have_value(RETURN_IDEA)
+        assert received == []
+        generate.press("Enter")
+        expect(page.get_by_text("模型响应超时。", exact=False)).to_be_visible()
+        expect(page.get_by_role("link", name="手写公式", exact=True)).to_be_visible()
+        expect(description).to_have_value(RETURN_IDEA)
+        release.set()
+        generate.press("Enter")
+        expect(page.get_by_text("草稿已生成", exact=True)).to_be_visible()
+        assert len(received) == 2
+        assert storage_counts(engine) == (0, 0, 0)
+
+
 def test_unconfigured_model_keeps_handwriting_available(engine, library, tmp_path, browser):
     with serve(engine, tmp_path, data_root=tmp_path / "data") as origin:
         page = browser.new_page(viewport={"width": 390, "height": 800})
         try:
-            page.goto(origin + "/formulas")
-            expect(page.get_by_text("模型草稿生成尚未配置，可以继续手写公式。", exact=True)).to_be_visible()
+            assert page.goto(origin + FROM_TEXT).status == 200
+            description = page.get_by_role("textbox", name="研究想法")
+            description.fill(MEAN_IDEA)
+            expect(page.get_by_text("当前未配置推理服务。", exact=False)).to_be_visible()
+            recheck = button(page, "重新检查配置")
+            status_url = f"**{FORMULAS}/draft/status"
+            page.route(status_url, lambda route: route.fulfill(status=503), times=1)
+            recheck.press("Enter")
+            expect(page.get_by_text("暂时无法确认推理配置", exact=False)).to_be_visible()
+            expect(description).to_have_value(MEAN_IDEA)
+            recheck.press("Enter")
+            expect(page.get_by_text("当前未配置推理服务。", exact=False)).to_be_visible()
+            expect(description).to_have_value(MEAN_IDEA)
+            fit(page)
+            screen(page, "idea-unconfigured-390")
+            page.get_by_role("link", name="手写公式", exact=True).press("Enter")
+            expect(page).to_have_url(origin + "/formulas")
+            expect(page.get_by_role("heading", name="公式库", exact=True)).to_be_focused()
+            button(page, "手写公式").press("Enter")
+            expect(page.get_by_role("textbox", name="表达式", exact=True)).to_be_focused()
             page.get_by_role("textbox", name="表达式", exact=True).fill("close")
             button(page, "校验表达式").press("Enter")
             expect(page.get_by_text("表达式校验通过", exact=True)).to_be_visible()
+            page.get_by_role("link", name="中文转公式", exact=True).press("Enter")
+            expect(description).to_have_value(MEAN_IDEA)
+            page.go_back()
+            expect(page).to_have_url(origin + "/formulas")
+            page.go_forward()
+            expect(description).to_have_value(MEAN_IDEA)
+            for path in (FROM_TEXT + "/unknown", "/factor-build/unknown", "/api/v1/unknown", "/assets/missing.js"):
+                assert page.request.get(origin + path).status == 404
             assert storage_counts(engine) == (0, 0, 0)
-            fit(page)
-            screen(page, "idea-unconfigured-390")
         finally:
             page.close()

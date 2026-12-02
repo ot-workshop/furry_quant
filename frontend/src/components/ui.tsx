@@ -31,12 +31,14 @@ export function AppLink({
   children,
   className,
   returnFocusId,
+  focusHeading,
   "aria-current": current,
 }: {
   to: string;
   children: ReactNode;
   className?: string;
   returnFocusId?: string;
+  focusHeading?: boolean;
   "aria-current"?: "page";
 }) {
   return (
@@ -54,7 +56,7 @@ export function AppLink({
         )
           return;
         event.preventDefault();
-        navigate(to, { returnFocusId });
+        navigate(to, { returnFocusId, focusHeading });
       }}
     >
       {children}
