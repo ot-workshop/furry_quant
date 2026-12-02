@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from math import isfinite
 
+from finance_quant.application.formula_search import sealed_candidate, search_snapshot, verified_sample
 from finance_quant.application.manual_formula import (
     EVALUATION_ID,
     REPLAY_KEY,
@@ -17,11 +18,12 @@ from finance_quant.application.task_context import TaskContext, attach_outputs, 
 from finance_quant.configuration import BacktestConfig, DataConfig, ResearchConfig
 from finance_quant.data.market import load_frozen_snapshot
 from finance_quant.data.validation_config import CrosscheckConfig
-from finance_quant.persistence.formula_library import active_revision
+from finance_quant.persistence.formula_library import active_revision, publish_revision
 from finance_quant.persistence.tasks import lock_submissions
 from finance_quant.research.manual_formula import MANUAL_FORMULA, ExpressionVersion, read_formula_version
 from finance_quant.research.market_factors import calculate_factor_values
 from finance_quant.research.registry import FactorConfig, FactorSpec
+from finance_quant.task_contracts import TaskConflict
 
 PREVIEW = "formula_preview"
 RUN = "formula_research"
@@ -41,21 +43,54 @@ def validate_draft(expression) -> dict:
     }
 
 
-def revision_document(document) -> dict:
-    _fields(document, ("name", "expression"), ("revision", "source"), "公式")
-    name = document["name"]
+def _formula_name(name) -> str:
     if not isinstance(name, str) or not name.strip() or len(name) > 80 or any(ord(c) < 32 for c in name):
         raise ValueError("公式名称须为 1 至 80 个字符，不含换行")
+    return name.strip()
+
+
+def revision_document(document) -> dict:
+    _fields(document, ("name", "expression"), ("revision", "source"), "公式")
+    name = _formula_name(document["name"])
     source = document.get("source", "manual")
     if source not in ("manual", "model"):
         raise ValueError("公式来源无效")
     return {
-        "name": name.strip(),
+        "name": name,
         "expression": document["expression"],
         "source": source,
         "removed": False,
         **validate_draft(document["expression"]),
     }
+
+
+def save_search_candidate(connection, service, document, key):
+    _fields(document, ("name", "search_task_id", "formula_id", "preview_task_id"), label="候选保存")
+    name = _formula_name(document["name"])
+
+    def prepare():
+        expression, version, source = sealed_candidate(
+            connection, service, document["search_task_id"], document["formula_id"]
+        )
+        preview = service.store.get(document["preview_task_id"], connection=connection)
+        output = (preview["result"] or {}).get("formula_preview")
+        if (
+            preview["status"] != "succeeded"
+            or not output
+            or output.get("source") != source
+            or output["formula_id"] != version.id
+            or output["data_version"] != source["sample"]["data_version"]
+        ):
+            raise TaskConflict("请先成功试算同一次搜索中的这个候选")
+        verified_sample(service.data_root, source["sample"], check_quotes=True)
+        return {
+            **revision_document({"name": name, "expression": expression}),
+            "source": "template",
+            "template_source": {**source, "preview_task_id": preview["id"]},
+        }
+
+    with connection.begin():
+        return publish_revision(connection, entry_id=None, expected=None, document=document, key=key, prepare=prepare)
 
 
 def revision_number(value) -> int:
@@ -95,7 +130,10 @@ def _replay_source(store, identifier) -> dict:
 
 def submit_formula_task(connection, service, result_store, mode, document, key, *, entry_id=None):
     """Freeze the requested inputs and enqueue via the existing research queue."""
-    if mode == PREVIEW:
+    candidate_preview = mode == PREVIEW and isinstance(document, dict) and "search_task_id" in document
+    if candidate_preview:
+        _fields(document, ("search_task_id", "formula_id"), label="候选试算")
+    elif mode == PREVIEW:
         _fields(document, ("expression", "snapshot_id"), label="试算")
         draft = validate_draft(document["expression"])
     elif mode == RUN:
@@ -118,7 +156,7 @@ def submit_formula_task(connection, service, result_store, mode, document, key, 
     if mode == REPLAY:
         _replay_source(result_store, document["evaluation_id"])
         execution = {"mode": mode, "evaluation_id": document["evaluation_id"]}
-    else:
+    elif not candidate_preview:
         data, pin = _snapshot(service.data_root, document["snapshot_id"])
         execution = {"mode": mode, **pin, "data": data}
 
@@ -127,7 +165,18 @@ def submit_formula_task(connection, service, result_store, mode, document, key, 
         retry = store.find_research_replay(receipt_request, key, connection=connection)
         if retry is not None:
             return retry
-        if mode == RUN:
+        if candidate_preview:
+            _, version, source = sealed_candidate(
+                connection, service, document["search_task_id"], document["formula_id"]
+            )
+            verified_sample(service.data_root, source["sample"])
+            execution = {
+                "mode": mode,
+                **search_snapshot(source["sample"]),
+                "formula_version": json.dumps(version.as_dict(), allow_nan=False),
+                "search_source": source,
+            }
+        elif mode == RUN:
             row = active_revision(connection, entry_id, expected)
             if default_backtest.topk > len(data["codes"]):
                 raise ValueError("持仓数不能超过股票池大小")
@@ -139,6 +188,8 @@ def submit_formula_task(connection, service, result_store, mode, document, key, 
                 "expression": row["expression"],
                 "formula_id": row["formula_id"],
             }
+            if "template_source" in row:
+                source["template_source"] = row["template_source"]
             execution.update(
                 formula_source=json.dumps(source, ensure_ascii=False, allow_nan=False),
                 formula_version=json.dumps(row["formula_version"], allow_nan=False),
@@ -163,7 +214,9 @@ def execute_formula_task(context: TaskContext, execution: dict) -> dict:
             raise ValueError("重放结果与原评估编号不一致")
         return _result_links(result)
 
-    frozen = load_frozen_snapshot(context.data_root, execution)
+    source = execution.get("search_source")
+    data_root = verified_sample(context.data_root, source["sample"]) if source else context.data_root
+    frozen = load_frozen_snapshot(data_root, execution)
     market, _, calendar, manifest = frozen.inputs
     version = read_formula_version(json.loads(execution["formula_version"]))
     if not isinstance(version, ExpressionVersion):
@@ -184,7 +237,12 @@ def execute_formula_task(context: TaskContext, execution: dict) -> dict:
             }
             for row in frame.loc[frame.date.isin(dates)].sort_values(["date", "instrument"]).itertuples()
         ]
-        return {"formula_preview": {"formula_id": version.id, "data_version": manifest["id"], "rows": rows}}
+        preview = {"formula_id": version.id, "data_version": manifest["id"], "rows": rows}
+        if source:
+            if version.id != source["formula_id"] or manifest["id"] != source["sample"]["data_version"]:
+                raise ValueError("试算公式或数据版本与原候选不一致")
+            preview["source"] = source
+        return {"formula_preview": preview}
 
     data = DataConfig(
         frozen.root,

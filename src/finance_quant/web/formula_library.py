@@ -14,9 +14,11 @@ from finance_quant.application.formula_library import (
     RUN,
     revision_document,
     revision_number,
+    save_search_candidate,
     submit_formula_task,
     validate_draft,
 )
+from finance_quant.application.formula_search import search_options, submit_search
 from finance_quant.application.research_requests import _fields
 from finance_quant.persistence.formula_library import active_formulas, formula_history, publish_revision
 from finance_quant.task_contracts import TaskConflict
@@ -61,6 +63,10 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
         except SQLAlchemyError:
             raise HTTPException(503, "公式库暂不可读") from None
         return {"items": items}
+
+    @router.get("/search/options")
+    def formula_search_options():
+        return search_options(service.data_root)
 
     @router.get("/{entry_id}")
     def history(entry_id: str):
@@ -122,7 +128,12 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
 
     @router.post("", status_code=201)
     async def save(request: Request):
-        return await write(request, mutate)
+        def save_formula(connection, body, key):
+            if isinstance(body, dict) and "search_task_id" in body:
+                return save_search_candidate(connection, service, body, key)
+            return mutate(connection, body, key)
+
+        return await write(request, save_formula)
 
     @router.post("/{entry_id}/edit")
     async def edit(entry_id: str, request: Request):
@@ -139,6 +150,10 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
                 conn, service, result_store, mode, body, key, entry_id=entry_id
             ),
         )
+
+    @router.post("/search", status_code=202)
+    async def search(request: Request):
+        return await write(request, lambda connection, body, key: submit_search(connection, service, body, key))
 
     @router.post("/preview", status_code=202)
     async def preview(request: Request):

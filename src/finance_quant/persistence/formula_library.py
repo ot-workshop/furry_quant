@@ -60,7 +60,7 @@ def active_revision(connection, entry_id, expected) -> dict:
     return entry
 
 
-def publish_revision(connection, *, entry_id, expected, document, key) -> dict:
+def publish_revision(connection, *, entry_id, expected, document, key, prepare=None) -> dict:
     """Check an idempotency key before an optimistic-revision conflict."""
     fingerprint = submission_fingerprint(
         "formula_library", {"id": entry_id, "revision": expected, "data": document}, key
@@ -71,6 +71,8 @@ def publish_revision(connection, *, entry_id, expected, document, key) -> dict:
         if retry["fingerprint"] != fingerprint:
             raise TaskConflict("同一次保存或删除的参数已改变，请重新提交")
         return _public(retry)
+    if prepare is not None:
+        document = prepare()
     if entry_id is None:
         entry_id = "saved-formula-" + uuid4().hex
         revision = 1
@@ -81,6 +83,11 @@ def publish_revision(connection, *, entry_id, expected, document, key) -> dict:
             document = {**current, "removed": True}
             for field in ("id", "revision", "created_at"):
                 del document[field]
+        elif current.get("template_source"):
+            if current["formula_id"] == document["formula_id"]:
+                document = {**document, "source": "template", "template_source": current["template_source"]}
+            else:
+                document = {**document, "source": "manual"}
     row = (
         connection.execute(
             revisions.insert()
