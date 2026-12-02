@@ -276,7 +276,7 @@ def test_recheck_recovery_respects_current_focus(engine, tmp_path, browser, widt
         inference_server({}) as (model, received),
         serve(engine, tmp_path, data_root=tmp_path / "data", formula_inference=model) as origin,
     ):
-        for move_focus in (False, True):
+        for focus_target in ("recheck", "expression", "handwrite"):
             with browser.new_context(viewport={"width": width, "height": 800}) as context:
                 page = context.new_page()
                 page.route(f"**{status_path}", lambda route: route.fulfill(json={"available": False}), times=1)
@@ -289,22 +289,26 @@ def test_recheck_recovery_respects_current_focus(engine, tmp_path, browser, widt
                 page.route(f"**{status_path}", lambda route: waiting.append(route), times=1)
                 with page.expect_request(lambda request: request.url.endswith(status_path)):
                     recheck.press("Enter")
-                if move_focus:
-                    expression = page.get_by_role("textbox", name="表达式", exact=True)
-                    expression.focus()
-                    expect(expression).to_be_focused()
+                generate = button(page, "生成草稿")
+                if focus_target == "expression":
+                    target = page.get_by_role("textbox", name="表达式", exact=True)
+                elif focus_target == "handwrite":
+                    target = page.get_by_role("link", name="手写公式", exact=True)
                 else:
+                    target = generate
                     expect(recheck).to_be_visible()
+                if focus_target != "recheck":
+                    target.focus()
+                    expect(target).to_be_focused()
                 assert len(waiting) == 1
                 with page.expect_response(lambda response: response.url.endswith(status_path)) as recovery:
                     waiting[0].continue_()
                 assert recovery.value.json() == {"available": True}
-                generate = button(page, "生成草稿")
                 expect(generate).to_be_enabled()
-                expect(expression if move_focus else generate).to_be_focused()
+                expect(target).to_be_focused()
                 expect(page.get_by_text("推理配置已恢复，可以生成草稿。", exact=True)).to_be_visible()
                 expect(description).to_have_value(RETURN_IDEA)
-                if not move_focus:
+                if focus_target == "recheck":
                     screen(page, f"idea-configuration-recovered-{width}")
         assert received == []
 

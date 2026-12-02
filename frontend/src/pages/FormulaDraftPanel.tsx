@@ -167,7 +167,10 @@ export default function FormulaDraftPanel({
         </p>
       ) : null}
       {error ? <Alert type="error" title={error} /> : null}
-      {(!capability.loading && !available) || recheckRequested || error ? (
+      {(!capability.loading && !available) ||
+      recheckRequested ||
+      configurationRecovered ||
+      error ? (
         <Flex gap={8} wrap align="center" className="formula-actions">
           <AppLink
             to={paths.formulas()}
