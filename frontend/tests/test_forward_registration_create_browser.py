@@ -433,6 +433,63 @@ def test_create_form_shows_real_rejections(engine, tmp_path, browser, setup_regi
     assert _rows(engine, forward_attempt) == _rows(engine, research_task) == []
 
 
+@pytest.mark.parametrize("width", (1440, 390, 320))
+def test_confirmation_name_during_spinner_exit(engine, tmp_path, browser, setup_registration, width):
+    _, _, signal, _, _, _, _ = setup_registration
+    with serve(engine, tmp_path) as origin, browser.new_context(viewport={"width": width, "height": 840}) as context:
+        page = context.new_page()
+        open_source(page, origin)
+        # Hold the icon's normal exit transition so the assertion observes the
+        # enabled button with its fading ornament still in the DOM.
+        page.add_style_tag(
+            content=""".forward-create-submit .ant-btn-loading-icon-motion-leave-active {
+                transition-duration: 8s !important;
+            }"""
+        )
+        button = page.locator(".forward-create-submit button[type=submit]")
+        icon = button.locator('[role="img"][aria-label="loading"]')
+        feedback = page.locator(".forward-create-feedback[role=alert]")
+        submissions = []
+        waiting_names = []
+
+        def track(route):
+            expect(button).to_be_disabled()
+            expect(button).to_have_text("正在确认登记")
+            expect(icon).to_be_attached()
+            page.wait_for_function("""() => {
+                const icon = document.querySelector('.forward-create-submit .ant-btn-loading-icon');
+                return icon && Number(getComputedStyle(icon).opacity) === 1 && icon.offsetWidth > 0;
+            }""")
+            waiting_names.append(button.aria_snapshot())
+            response = route.fetch()
+            submissions.append(
+                (response.status, route.request.header_value("idempotency-key"), route.request.post_data_json["name"])
+            )
+            route.fulfill(response=response)
+
+        page.route("**" + API, track)
+        fill(page, "维护期间首次确认", signal)
+        expect(form(page)).to_be_enabled()
+        with write_gate(engine, exclusive=True):
+            form(page).click()
+            expect(feedback).to_contain_text("数据维护期间暂停写入")
+            expect(feedback).to_be_focused()
+            expect(button).to_be_enabled()
+            expect(icon).to_be_attached()
+            expect(button).to_have_accessible_name("确认登记", timeout=1000)
+            page.get_by_label("登记名称").fill("维护期间改名确认")
+            form(page).click()
+            expect(feedback).to_contain_text("数据维护期间暂停写入")
+            expect(feedback).to_be_focused()
+        assert [item[0] for item in submissions] == [409, 409]
+        assert len({item[1] for item in submissions if item[1]}) == 2
+        assert [item[2] for item in submissions] == ["维护期间首次确认", "维护期间改名确认"]
+        assert len(waiting_names) == 2 and all('button "正在确认登记"' in item for item in waiting_names)
+        assert_fits(page)
+        screen(page, f"confirm-accessible-name-{width}")
+    assert _rows(engine, forward_registration) == []
+
+
 INVALID_RECEIPTS = {
     "invalid-receipt": "unknown",
     "invalid-calendar-day": "2026-02-30T12:00:00+08:00",
