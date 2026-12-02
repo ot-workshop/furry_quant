@@ -11,6 +11,7 @@ import type {
   ResearchFactor,
   ResearchOptions,
   ResearchRequest,
+  SavedResearchFormula,
   Snapshot,
   SourceMode,
   UniverseFilters,
@@ -29,6 +30,8 @@ export const FAMILY_ORDER = [
 export const DRAFT_KEY = "finance-quant.research-draft.v2";
 export const INDUSTRY_LEVELS: IndustryLevel[] = ["L1", "L2", "L3"];
 const SUPPORTED_CODE = /^(60\d{4}\.SH|(00|30)\d{4}\.SZ)$/;
+export const SAVED_FORMULA_SCOPE =
+  "已保存公式可用于受管固定股票池快照。请关闭动态筛选后使用。";
 
 export interface FactorRow {
   /** Instance key: the factor name, or ``name_N`` for an additional window. */
@@ -41,6 +44,7 @@ export interface FactorRow {
   skip: number | null;
   baselineWindow: number | null;
   missingPolicy?: "zero" | "neutral" | "exclude";
+  savedFormula?: SavedResearchFormula;
 }
 
 export interface FormState {
@@ -217,7 +221,58 @@ export function factorRows(
       });
     }
   }
+  for (const config of configs)
+    if (config.saved_formula)
+      rows.push(
+        savedFormulaRow(config.saved_formula, round(config.weight * 100)),
+      );
   return rows;
+}
+
+export function savedFormulaRow(
+  formula: SavedResearchFormula,
+  weight = 0,
+): FactorRow {
+  const {
+    id,
+    revision,
+    name,
+    source,
+    expression,
+    formula_id,
+    lookback,
+    template_source,
+  } = formula;
+  return {
+    key: id.replace("saved-formula-", "saved_formula_"),
+    name: "manual_formula",
+    enabled: true,
+    weight,
+    window: null,
+    skip: null,
+    baselineWindow: null,
+    savedFormula: {
+      id,
+      revision,
+      name,
+      source,
+      expression,
+      formula_id,
+      lookback,
+      ...(template_source ? { template_source } : {}),
+    },
+  };
+}
+
+export function canMixSavedFormulas(
+  form: FormState,
+  options: ResearchOptions,
+): boolean {
+  return (
+    form.sourceMode === "snapshot" &&
+    !form.filtersEnabled &&
+    Boolean(snapshotOf(options, form.snapshotId))
+  );
 }
 
 /** Whether the selected dataset holds financial statements for at least two stocks. */
@@ -526,6 +581,10 @@ export function requiredHistory(
   if (form.filtersEnabled && form.universeFilters.min_avg_amount !== null)
     spans.push(form.universeFilters.amount_window - 1);
   for (const row of form.factors.filter((item) => item.enabled)) {
+    if (row.savedFormula) {
+      spans.push(row.savedFormula.lookback);
+      continue;
+    }
     const definition = definitions.find((item) => item.name === row.name);
     if (!definition || definition.default_window == null) {
       spans.push(0);
@@ -625,13 +684,22 @@ export function buildFactors(
   const result: ResearchFactor[] = [];
   for (const row of enabled) {
     const definition = definitions.find((item) => item.name === row.name);
-    const label = definition?.label ?? row.name;
+    const label = row.savedFormula?.name ?? definition?.label ?? row.name;
+    if (!(row.weight > 0 && row.weight <= 100))
+      errors.push(`${label}的权重需在 0–100% 之间且大于 0。`);
+    if (row.savedFormula) {
+      result.push({
+        name: row.name,
+        id: row.key,
+        weight: round(row.weight / 100),
+        saved_formula: row.savedFormula,
+      });
+      continue;
+    }
     if (!definition) {
       errors.push(`不支持的因子：${row.name}`);
       continue;
     }
-    if (!(row.weight > 0 && row.weight <= 100))
-      errors.push(`${label}的权重需在 0–100% 之间且大于 0。`);
     const factor: ResearchFactor = {
       name: row.name,
       weight: round(row.weight / 100),
@@ -877,12 +945,30 @@ export function checkDates(
 export function buildRequest(
   form: FormState,
   options: ResearchOptions,
+  currentFormulas?: SavedResearchFormula[],
 ): BuildResult {
   const errors: string[] = [];
   const name = form.name.trim();
   if (!name || name.length > 80) errors.push("请填写 1–80 个字符的研究名称。");
   const data = buildData(form, options, errors);
   const factors = buildFactors(form, options.factor_definitions, errors);
+  const saved = factors.flatMap((factor) =>
+    factor.saved_formula ? [factor.saved_formula] : [],
+  );
+  if (saved.length) {
+    if (!canMixSavedFormulas(form, options)) errors.push(SAVED_FORMULA_SCOPE);
+    else if (!currentFormulas) errors.push("已保存公式仅在新建研究中可用。");
+    else if (
+      saved.some(
+        (entry) =>
+          !currentFormulas.some(
+            ({ id, revision }) =>
+              id === entry.id && revision === entry.revision,
+          ),
+      )
+    )
+      errors.push("请选择当前有效的已保存公式版本后再提交。");
+  }
   const coverage = financialCoverage(form, options);
   const hasFinancialVersion = Boolean(options.financial_data?.version);
   if (
@@ -1004,7 +1090,12 @@ export function mergeDraft(
     const known = new Set(options.factor_definitions.map((d) => d.name));
     merged.factors = draft.factors.filter(
       (row): row is FactorRow =>
-        typeof row?.key === "string" && known.has(row.name),
+        typeof row?.key === "string" &&
+        (known.has(row.name) ||
+          (typeof row.savedFormula?.id === "string" &&
+            typeof row.savedFormula.name === "string" &&
+            Number.isInteger(row.savedFormula.revision) &&
+            Number.isInteger(row.savedFormula.lookback))),
     );
     for (const row of base.factors)
       if (!merged.factors.some((item) => item.name === row.name))

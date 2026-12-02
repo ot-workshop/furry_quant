@@ -6,7 +6,8 @@ import {
   RocketOutlined,
   UndoOutlined,
 } from "@ant-design/icons";
-import { describeError, newIdempotencyKey } from "../api/http";
+import { ApiError, describeError, newIdempotencyKey } from "../api/http";
+import { formulaApi } from "../api/formulas";
 import {
   researchApi,
   type ResearchOptions,
@@ -80,6 +81,7 @@ function ResearchForm({
   marketVersion: string | null;
 }) {
   const { message } = App.useApp();
+  const formulaCatalog = useApiResource(formulaApi.list, []);
   const [form, setForm] = useState<FormState>(() => {
     const draft = fromTask || marketVersion ? null : readDraft();
     let initial = draft
@@ -144,7 +146,10 @@ function ResearchForm({
 
   useEffect(() => saveDraft(form), [form]);
 
-  const built = useMemo(() => buildRequest(form, options), [form, options]);
+  const built = useMemo(
+    () => buildRequest(form, options, formulaCatalog.data?.items ?? []),
+    [form, options, formulaCatalog.data],
+  );
   const update = (patch: Partial<FormState>) => {
     setSubmitError(null);
     setForm((current) => pruneFactors({ ...current, ...patch }, options));
@@ -167,6 +172,12 @@ function ResearchForm({
       navigate(paths.tasks(task.id));
     } catch (error) {
       setSubmitError(describeError(error));
+      if (
+        error instanceof ApiError &&
+        error.status === 409 &&
+        built.request.factors.some((factor) => factor.saved_formula)
+      )
+        formulaCatalog.reload();
     } finally {
       setSubmitting(false);
     }
@@ -236,6 +247,7 @@ function ResearchForm({
             options={options}
             update={update}
             setForm={setForm}
+            formulaCatalog={formulaCatalog}
           />
           <BacktestSection
             form={form}

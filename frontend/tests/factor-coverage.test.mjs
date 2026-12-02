@@ -23,6 +23,7 @@ const { createRoot } = await import("react-dom/client");
 const { ConfigProvider } = await import("antd");
 const { hints, coverage, forms, experiments, sections } = await load({ sections: "./src/research/sections/FactorSection", experiments: "./src/pages/ExperimentNewPage", hints: "./src/components/FactorDataHint", coverage: "./src/research/factor-coverage", forms: "./src/research/form" });
 const config = options();
+const formulaCatalog = { data: null, loading: false, error: null };
 const definition = config.factor_definitions.find((d) => d.name === "momentum");
 const state = forms.defaultForm(config);
 const row = state.factors.find((r) => r.name === "momentum");
@@ -144,7 +145,7 @@ test("earnings policy selector changes the coverage request and shows real zero 
   function Form() {
     const [form, setForm] = React.useState(state);
     current = form;
-    return React.createElement(sections.FactorSection, { form, options: config, setForm,
+    return React.createElement(sections.FactorSection, { form, options: config, setForm, formulaCatalog,
       update: (patch) => setForm((value) => ({ ...value, ...patch })) });
   }
   try {
@@ -198,7 +199,7 @@ test("gross selector and request round trip retain policy, weights and pinned in
   function Form() {
     const [state, setForm] = React.useState(form);
     current = state;
-    return React.createElement(sections.FactorSection, {form: state, options, setForm, update: (patch) => setForm((value) => ({...value, ...patch}))});
+    return React.createElement(sections.FactorSection, {form: state, options, setForm, formulaCatalog, update: (patch) => setForm((value) => ({...value, ...patch}))});
   }
   try {
     await act(async () => root.render(React.createElement(ConfigProvider, null, React.createElement(Form))));
@@ -216,6 +217,41 @@ test("gross selector and request round trip retain policy, weights and pinned in
     const restored = forms.factorRows([{name: "gross_margin_ttm", weight: 0.5, missing_policy: "exclude"}], options.factor_definitions);
     assert.equal(restored.find((r) => r.name === "gross_margin_ttm").missingPolicy, "exclude");
   } finally { await act(async () => root.unmount()); }
+});
+
+test("removing a saved formula restores focus to the selector or the section title", async () => {
+  const entry = {
+    id: "saved-formula-example", revision: 1, name: "开盘动量",
+    expression: "open", formula_id: "example", source: "manual", lookback: 0,
+  };
+  const initial = { ...state, factors: [...state.factors, forms.savedFormulaRow(entry, 45)] };
+  const selector = 'input[role="combobox"][aria-label="添加已保存公式"]';
+  for (const items of [[entry], []]) {
+    const root = createRoot(document.getElementById("root"));
+    function Form() {
+      const [form, setForm] = React.useState(initial);
+      return React.createElement(sections.FactorSection, {
+        form, options: config, setForm,
+        formulaCatalog: { ...formulaCatalog, data: { items } },
+        update: (patch) => setForm((current) => ({ ...current, ...patch })),
+      });
+    }
+    try {
+      await act(async () => root.render(React.createElement(ConfigProvider, null, React.createElement(Form))));
+      const remove = document.querySelector('button[aria-label="移除 开盘动量 · 第 1 版"]');
+      assert.ok(remove);
+      assert.equal(document.querySelector(selector).disabled, true);
+      await act(async () => {
+        remove.focus();
+        remove.click();
+      });
+      assert.equal(remove.isConnected, false);
+      if (items.length) assert.equal(document.activeElement, document.querySelector(selector));
+      else assert.equal(document.activeElement.textContent, "已保存公式");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  }
 });
 
 after(() => { dom.window.close(); setTimeout(() => process.exit(), 200).unref(); });

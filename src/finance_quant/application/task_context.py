@@ -7,8 +7,9 @@ from finance_quant.application.research_requests import project_snapshot
 from finance_quant.checksums import file_sha256
 from finance_quant.configuration import DataConfig
 from finance_quant.data.financials import FinancialBinding, financial_root
-from finance_quant.data.market import load_market
+from finance_quant.data.market import freeze_market_snapshot, load_frozen_snapshot, load_market
 from finance_quant.data.market_universe import market_roots
+from finance_quant.data.symbols import to_qlib
 from finance_quant.data.validation_config import CrosscheckConfig
 
 
@@ -63,6 +64,30 @@ def prepare_snapshot(context: TaskContext, request: dict, execution: dict):
         raise ValueError("排队期间数据版本发生变化，请刷新数据列表后重新提交")
     root = project_snapshot(snapshot_dir, tuple(request["data"]["codes"]), context.data_root)
     market, _, calendar, manifest = load_market(root)
+    data, dataset_record = snapshot_context(context, request, root, manifest)
+    return market, calendar, manifest, data, dataset_record
+
+
+def prepare_bound_snapshot(context: TaskContext, request: dict, execution: dict):
+    """Verify the queued parent before materializing the selected stock pool."""
+    parent = load_frozen_snapshot(context.data_root, execution)
+    codes = tuple(request["data"]["codes"])
+    root = project_snapshot(parent.root, codes, context.data_root, frozen_parent=parent)
+    frozen = parent if root == parent.root else freeze_market_snapshot(context.data_root, root)
+    if frozen is not parent:
+        market, _, _, manifest = parent.inputs
+        stocks = {to_qlib(code) for code in codes}
+        expected = market.loc[market.instrument.isin(stocks)].reset_index(drop=True)
+        projected, _, _, projection = frozen.inputs
+        if not projected.reset_index(drop=True).equals(expected) or any(
+            projection["files"][name] != manifest["files"][name] for name in ("benchmark.parquet", "calendar.parquet")
+        ):
+            raise ValueError("派生快照与冻结行情不一致，请重新提交")
+    data, dataset_record = snapshot_context(context, request, root, frozen.inputs[3])
+    return frozen, data, dataset_record
+
+
+def snapshot_context(context, request, root, manifest):
     data = DataConfig(
         root,
         manifest["start"],
@@ -72,7 +97,7 @@ def prepare_snapshot(context: TaskContext, request: dict, execution: dict):
         CrosscheckConfig(manifest.get("cross_validation", {}).get("mode", "off")),
     )
     dataset_record = register_snapshot_dataset(root, request, context.repository, context.storage_root)
-    return market, calendar, manifest, data, dataset_record
+    return data, dataset_record
 
 
 def prepare_warehouse(context: TaskContext, request: dict, execution: dict):

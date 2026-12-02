@@ -18,7 +18,7 @@ import {
 } from "../components/resultList";
 import { useApiResource } from "../hooks/useApiResource";
 import type { EvaluationMetadata } from "../types";
-import { factorLabel, formatDateTime } from "../utils/format";
+import { factorConfigLabel, formatDateTime } from "../utils/format";
 
 export default function EvaluationListPage() {
   const isMobile = useMediaQuery("(max-width: 767px)");
@@ -64,7 +64,7 @@ export default function EvaluationListPage() {
                     <CollapsibleTagList
                       tags={row.factor_config.map((f, idx) => ({
                         key: f.id ?? `${f.name}-${idx}`,
-                        label: `${factorLabel(f.name)}${f.window ? ` ${f.window}日` : ""}`,
+                        label: factorConfigLabel(f),
                       }))}
                     />
                   ),
@@ -109,7 +109,7 @@ export default function EvaluationListPage() {
                           desktop
                           tags={row.factor_config.map((f, idx) => ({
                             key: f.id ?? `${f.name}-${idx}`,
-                            label: `${factorLabel(f.name)}${f.window ? ` ${f.window}日` : ""}`,
+                            label: factorConfigLabel(f),
                           }))}
                         />
                       ),

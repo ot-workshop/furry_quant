@@ -16,6 +16,7 @@ import {
   type BacktestLifecycleReceipt,
 } from "../api/backtestLifecycle";
 import { api } from "../api/client";
+import { expressionText } from "../api/formulas";
 import { navigate, paths } from "../app/routes";
 import { TemporalAuditPanel } from "../components/audit";
 import { FormulaArtifactSource } from "../components/FormulaArtifactSource";
@@ -31,6 +32,7 @@ import {
 } from "../components/backtest";
 import { DrawdownChart, EquityChart } from "../components/charts";
 import {
+  AppLink,
   EmptyState,
   ErrorState,
   Loading,
@@ -44,8 +46,10 @@ import { useApiResource } from "../hooks/useApiResource";
 import type { BacktestDetail } from "../types";
 import { positionDates } from "./backtestDates";
 import {
+  factorConfigLabel,
   formatDateTime,
   formatMetricValue,
+  formatWeight,
   metricLabel,
   REBALANCE_LABELS,
   SIGNED_METRICS,
@@ -363,6 +367,8 @@ export default function BacktestDetailPage({
 
 function SettingsPanel({ detail }: { detail: BacktestDetail }) {
   const config = detail.config ?? {};
+  const factors = detail.provenance?.factors;
+  const showMix = factors?.some((factor) => factor.saved_formula);
   const limitations = [
     ...toTextList(detail.limitations),
     ...toTextList(
@@ -395,7 +401,11 @@ function SettingsPanel({ detail }: { detail: BacktestDetail }) {
               key: "factor",
               label: "因子批次",
               children:
-                typeof config.factor_run_id === "string" ? (
+                showMix && typeof config.factor_run_id === "string" ? (
+                  <AppLink to={paths.factors({ run: config.factor_run_id })}>
+                    查看因子评分
+                  </AppLink>
+                ) : typeof config.factor_run_id === "string" ? (
                   <MonoId value={config.factor_run_id} />
                 ) : (
                   "—"
@@ -410,6 +420,28 @@ function SettingsPanel({ detail }: { detail: BacktestDetail }) {
           ]}
         />
       </Section>
+      {showMix ? (
+        <Section title="冻结因子配置">
+          <Descriptions
+            size="small"
+            column={1}
+            items={factors?.map((factor) => ({
+              key: factor.id ?? factor.name,
+              label: factorConfigLabel(factor),
+              children: (
+                <Flex gap={8} wrap>
+                  <span>{formatWeight(factor.weight)}</span>
+                  {factor.saved_formula ? (
+                    <Typography.Text code>
+                      {expressionText(factor.saved_formula.expression)}
+                    </Typography.Text>
+                  ) : null}
+                </Flex>
+              ),
+            }))}
+          />
+        </Section>
+      ) : null}
       <Section title="运行参数">
         <Descriptions
           size="small"

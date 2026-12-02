@@ -152,8 +152,8 @@ class PgTaskStore:
             count = connection.execute(select(func.count()).select_from(task)).scalar_one()
             return {"items": self._public_with_attempts(connection, rows), "total": count}
 
-    def create(self, request, execution, key, *, connection=None):
-        return self._create("research", request, execution, key, 4, connection=connection)
+    def create(self, request, execution, key, *, connection=None, submission=None):
+        return self._create("research", request, execution, key, 4, connection=connection, submission=submission)
 
     def find_research_replay(self, request, key, *, connection):
         """Resolve a research key within a caller's submission transaction."""
@@ -191,8 +191,8 @@ class PgTaskStore:
     def create_backtest_purge(self, request, execution, key, *, connection):
         return self._create(BACKTEST_PURGE_KIND, request, execution, key, 1, connection=connection)
 
-    def _create(self, kind, request, execution, key, total, *, connection=None):
-        fingerprint = submission_fingerprint(kind, request, key)
+    def _create(self, kind, request, execution, key, total, *, connection=None, submission=None):
+        fingerprint = submission_fingerprint(kind, request if submission is None else submission, key)
         json.dumps(execution, allow_nan=False)
         if connection is not None:
             return self._create_in(connection, kind, request, fingerprint, execution, key, total)
