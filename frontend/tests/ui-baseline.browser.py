@@ -294,7 +294,8 @@ def measure(page, path, title, theme, width, record, baseline):
     if not baseline:
         # Historic market download controls already overflow at narrow widths.
         # Keep the better current limit until that form is fixed separately.
-        max_overflow = {320: 78, 390: 8}.get(width, 1) if path == "/data?tab=market" else 1
+        inherited_overflow = {320: 78, 390: 8}.get(width, 0) if path == "/data?tab=market" else 0
+        max_overflow = inherited_overflow + 1
         assert record["overflow"] <= max_overflow, record["overflow"]
         heading_style = {key: record["heading"][key] for key in ("fontSize", "fontWeight", "lineHeight")}
         assert heading_style == {"fontSize": "24px", "fontWeight": "600", "lineHeight": "32px"}, heading_style

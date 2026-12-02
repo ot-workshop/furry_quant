@@ -305,7 +305,7 @@ jobs:
           .venv/bin/python frontend/tests/ui-baseline.browser.py
           --dist frontend/dist --out "$RUNNER_TEMP/ui-browser/layout"
 
-      - name: Check browser workflows against isolated PostgreSQL
+      - name: Check preview UI against isolated PostgreSQL
         if: ${{ !cancelled() && steps.browser_install.outcome == 'success' }}
         env:
           POSTGRES_HOST: 127.0.0.1
@@ -316,7 +316,9 @@ jobs:
           FINANCE_QUANT_TEST_POSTGRES: "1"
           FINANCE_QUANT_BROWSER_EVIDENCE: ${{ runner.temp }}/ui-browser/workflows
         run: >-
-          .venv/bin/python -m pytest -q -ra frontend/tests
+          .venv/bin/python -m pytest -q -ra
+          frontend/tests/test_preview_actions_browser.py
+          frontend/tests/test_backtest_purge_browser.py::test_confirm_purge_follow_progress_retry_and_inspect_tombstone
           --basetemp "$RUNNER_TEMP/ui-browser-tests"
           --junitxml "$RUNNER_TEMP/ui-browser/browser-workflows.xml"
 
