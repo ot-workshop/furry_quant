@@ -5,6 +5,10 @@
   align-items: start;
 }
 
+.formula-workspace-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .formula-main,
 .formula-fields {
   display: grid;
@@ -29,16 +33,15 @@
   font-weight: 600;
 }
 
-.formula-draft {
-  border-block-end: 1px solid var(--ant-color-border-secondary);
-  padding-block-end: 8px;
+.formula-entry-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 4px;
 }
 
-.formula-draft summary {
-  align-content: center;
+.formula-handwrite {
   min-height: 44px;
-  cursor: pointer;
-  font-weight: 600;
 }
 
 .formula-draft-body,
@@ -46,6 +49,11 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
+}
+
+.formula-draft-body {
+  border-block-end: 1px solid var(--ant-color-border-secondary);
+  padding-block-end: 12px;
 }
 
 .formula-draft-review {

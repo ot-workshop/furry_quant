@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Badge,
   Button,
@@ -26,6 +26,7 @@ import {
   MoonOutlined,
   PlusCircleOutlined,
   SunOutlined,
+  TranslationOutlined,
   UnorderedListOutlined,
 } from "@ant-design/icons";
 import { researchApi } from "../api/research";
@@ -39,44 +40,71 @@ const COMPACT_QUERY = "(max-width: 767px)";
 /** Below this width the header keeps icon-only actions so they never crowd. */
 const NARROW_QUERY = "(max-width: 479px)";
 
-const MENU: MenuProps["items"] = [
-  { key: "dashboard", icon: <DashboardOutlined />, label: "工作台" },
-  {
-    type: "group",
-    label: "研究",
-    children: [
-      { key: "research", icon: <PlusCircleOutlined />, label: "新建研究" },
-      { key: "formulas", icon: <FunctionOutlined />, label: "公式库" },
-      { key: "experiments", icon: <ApartmentOutlined />, label: "方案比较" },
-      { key: "compare", icon: <DiffOutlined />, label: "差异对照" },
-      {
-        key: "forward-registrations",
-        icon: <FileSearchOutlined />,
-        label: "前瞻登记",
-      },
-      { key: "tasks", icon: <UnorderedListOutlined />, label: "任务中心" },
-    ],
-  },
-  {
-    type: "group",
-    label: "结果",
-    children: [
-      { key: "backtests", icon: <LineChartOutlined />, label: "回测" },
-      { key: "factors", icon: <BarChartOutlined />, label: "因子评分" },
-      { key: "evaluations", icon: <FundOutlined />, label: "因子评估" },
-    ],
-  },
-  {
-    type: "group",
-    label: "数据",
-    children: [{ key: "data", icon: <DatabaseOutlined />, label: "数据管理" }],
-  },
-];
+function menuItems(section: Section): MenuProps["items"] {
+  const factorLink = (key: Section, label: string) => (
+    <a href={TARGETS[key]} aria-current={section === key ? "page" : undefined}>
+      {label}
+    </a>
+  );
+  return [
+    { key: "dashboard", icon: <DashboardOutlined />, label: "工作台" },
+    {
+      type: "group",
+      label: "研究",
+      children: [
+        { key: "research", icon: <PlusCircleOutlined />, label: "新建研究" },
+        { key: "experiments", icon: <ApartmentOutlined />, label: "方案比较" },
+        { key: "compare", icon: <DiffOutlined />, label: "差异对照" },
+        {
+          key: "forward-registrations",
+          icon: <FileSearchOutlined />,
+          label: "前瞻登记",
+        },
+        { key: "tasks", icon: <UnorderedListOutlined />, label: "任务中心" },
+      ],
+    },
+    {
+      type: "group",
+      label: "因子构建",
+      children: [
+        {
+          key: "formulas",
+          className: "factor-nav-item",
+          icon: <FunctionOutlined />,
+          label: factorLink("formulas", "公式库"),
+        },
+        {
+          key: "formula-from-text",
+          className: "factor-nav-item",
+          icon: <TranslationOutlined />,
+          label: factorLink("formula-from-text", "中文转公式"),
+        },
+      ],
+    },
+    {
+      type: "group",
+      label: "结果",
+      children: [
+        { key: "backtests", icon: <LineChartOutlined />, label: "回测" },
+        { key: "factors", icon: <BarChartOutlined />, label: "因子评分" },
+        { key: "evaluations", icon: <FundOutlined />, label: "因子评估" },
+      ],
+    },
+    {
+      type: "group",
+      label: "数据",
+      children: [
+        { key: "data", icon: <DatabaseOutlined />, label: "数据管理" },
+      ],
+    },
+  ];
+}
 
 const TARGETS: Record<Section, string> = {
   dashboard: paths.dashboard(),
   research: paths.newResearch(),
   formulas: paths.formulas(),
+  "formula-from-text": paths.formulaFromText(),
   "forward-registrations": paths.forwardRegistrations(),
   tasks: paths.tasks(),
   backtests: paths.backtests(),
@@ -133,6 +161,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const route = useRoute();
   const [collapsed, setCollapsed] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
+  const factorTarget = useRef<string | null>(null);
+  const content = useRef<HTMLDivElement>(null);
   const compact = useMediaQuery(COMPACT_QUERY);
   const narrow = useMediaQuery(NARROW_QUERY);
   const tasks = useApiResource((signal) => researchApi.tasks(signal), [], {
@@ -141,9 +171,35 @@ export function AppShell({ children }: { children: ReactNode }) {
   const active = (tasks.data?.items ?? []).filter(
     (t) => t.status === "queued" || t.status === "running",
   ).length;
-  const go = (key: string) => {
-    setNavOpen(false);
-    navigate(TARGETS[key as Section]);
+  const items = useMemo(() => menuItems(route.section), [route.section]);
+  const goToFactor = (path: string) => {
+    if (path === window.location.pathname + window.location.search) {
+      content.current?.querySelector<HTMLElement>(".page-heading h3")?.focus();
+      return;
+    }
+    navigate(path, { focusHeading: true });
+  };
+  const go: MenuProps["onClick"] = ({ key, domEvent }) => {
+    const path = TARGETS[key as Section];
+    if (key === "formulas" || key === "formula-from-text") {
+      if (
+        domEvent.metaKey ||
+        domEvent.ctrlKey ||
+        domEvent.shiftKey ||
+        domEvent.altKey
+      )
+        return;
+      domEvent.preventDefault();
+      if (compact) {
+        factorTarget.current = path;
+        setNavOpen(false);
+      } else {
+        goToFactor(path);
+      }
+      return;
+    }
+    if (compact) setNavOpen(false);
+    navigate(path);
   };
 
   return (
@@ -171,8 +227,8 @@ export function AppShell({ children }: { children: ReactNode }) {
             className="app-menu"
             mode="inline"
             selectedKeys={[route.section]}
-            items={MENU}
-            onClick={({ key }) => navigate(TARGETS[key as Section])}
+            items={items}
+            onClick={go}
           />
         </Layout.Sider>
       )}
@@ -180,6 +236,13 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Drawer
           open={navOpen}
           onClose={() => setNavOpen(false)}
+          afterOpenChange={(open) => {
+            if (open || !factorTarget.current) return;
+            const target = factorTarget.current;
+            factorTarget.current = null;
+            // AntD restores focus to the trigger when the closing animation ends.
+            requestAnimationFrame(() => goToFactor(target));
+          }}
           placement="left"
           size="min(280px, 85vw)"
           title="量化研究台"
@@ -189,9 +252,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           <Menu
             mode="inline"
             selectedKeys={[route.section]}
-            items={MENU}
+            items={items}
             style={{ borderInlineEnd: 0 }}
-            onClick={({ key }) => go(key)}
+            onClick={go}
           />
         </Drawer>
       ) : null}
@@ -244,7 +307,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           </Flex>
         </Layout.Header>
         <Layout.Content className="app-content">
-          <div className="app-content-inner">{children}</div>
+          <div ref={content} className="app-content-inner">
+            {children}
+          </div>
         </Layout.Content>
       </Layout>
     </Layout>

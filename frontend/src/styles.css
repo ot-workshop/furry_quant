@@ -46,6 +46,15 @@ body {
   overscroll-behavior: contain;
 }
 
+.app-nav-drawer .factor-nav-item {
+  height: 44px;
+  line-height: 44px;
+}
+
+.factor-nav-item .ant-menu-title-content > a {
+  display: block;
+}
+
 .brand {
   display: flex;
   flex-shrink: 0;

@@ -18,7 +18,7 @@ import {
 } from "../api/formulas";
 import { describeError, newIdempotencyKey } from "../api/http";
 import { researchApi, type ResearchTask, type Snapshot } from "../api/research";
-import { navigate, paths } from "../app/routes";
+import { focusNavigationHeading, navigate, paths } from "../app/routes";
 import {
   AppLink,
   ErrorState,
@@ -37,6 +37,11 @@ type EditorFocus = {
   target: "heading" | "version" | "removed";
 };
 
+interface DraftDescription {
+  description: string;
+  setDescription: (description: string) => void;
+}
+
 const REASONS: Record<string, string> = {
   warmup: "历史不足",
   window_missing: "窗口内有缺值",
@@ -51,12 +56,15 @@ const REASONS: Record<string, string> = {
 export default function FormulaLibraryPage({
   id,
   revision,
+  draft,
 }: {
   id?: string;
   revision: string | null;
+  draft?: DraftDescription;
 }) {
   const focusRequest = useRef<EditorFocus | null>(null);
-  const library = useApiResource(formulaApi.list, []);
+  const fromText = Boolean(draft);
+  const library = useApiResource(fromText ? null : formulaApi.list, [fromText]);
   const history = useApiResource(
     id ? (signal) => formulaApi.history(id, signal) : null,
     [id],
@@ -80,16 +88,25 @@ export default function FormulaLibraryPage({
   return (
     <>
       <PageHeader
-        title="公式库"
+        title={draft ? "中文转公式" : "公式库"}
+        headingRef={(heading) => focusNavigationHeading(heading)}
         extra={
           id ? (
             <Button
               className="formula-new-button"
-              onClick={() => navigate(paths.formulas(), { focusHeading: true })}
+              onClick={() => navigate(paths.formulas())}
             >
               新建公式
             </Button>
-          ) : null
+          ) : draft ? null : (
+            <AppLink
+              to={paths.formulaFromText()}
+              focusHeading
+              className="formula-entry-link"
+            >
+              中文转公式
+            </AppLink>
+          )
         }
       />
       {health.data?.read_only ? (
@@ -99,7 +116,13 @@ export default function FormulaLibraryPage({
           description="可以查看公式和版本，也可以校验表达式。"
         />
       ) : null}
-      <div className="formula-workspace">
+      <div
+        className={
+          fromText
+            ? "formula-workspace formula-workspace-single"
+            : "formula-workspace"
+        }
+      >
         {id && !selected ? (
           history.error || history.data ? (
             <ErrorState
@@ -118,32 +141,35 @@ export default function FormulaLibraryPage({
             samples={samples}
             sampleState={options}
             readOnly={health.data?.read_only === true}
+            draft={draft}
             focusRequest={focusRequest}
             refresh={refresh}
           />
         )}
-        <Card title="已保存公式" className="formula-sidebar">
-          {library.error ? (
-            <ErrorState message={library.error} onRetry={library.reload} />
-          ) : null}
-          {library.loading ? <Loading rows={3} /> : null}
-          {library.data?.items.length === 0 ? (
-            <p className="formula-muted">保存后，公式会出现在这里。</p>
-          ) : null}
-          <ul className="formula-list">
-            {library.data?.items.map((entry) => (
-              <li key={entry.id}>
-                <AppLink
-                  to={paths.formulas(entry.id)}
-                  aria-current={entry.id === id ? "page" : undefined}
-                >
-                  <span>{entry.name}</span>
-                  <small>第 {entry.revision} 版</small>
-                </AppLink>
-              </li>
-            ))}
-          </ul>
-        </Card>
+        {draft ? null : (
+          <Card title="已保存公式" className="formula-sidebar">
+            {library.error ? (
+              <ErrorState message={library.error} onRetry={library.reload} />
+            ) : null}
+            {library.loading ? <Loading rows={3} /> : null}
+            {library.data?.items.length === 0 ? (
+              <p className="formula-muted">保存后，公式会出现在这里。</p>
+            ) : null}
+            <ul className="formula-list">
+              {library.data?.items.map((entry) => (
+                <li key={entry.id}>
+                  <AppLink
+                    to={paths.formulas(entry.id)}
+                    aria-current={entry.id === id ? "page" : undefined}
+                  >
+                    <span>{entry.name}</span>
+                    <small>第 {entry.revision} 版</small>
+                  </AppLink>
+                </li>
+              ))}
+            </ul>
+          </Card>
+        )}
       </div>
     </>
   );
@@ -156,6 +182,7 @@ function FormulaEditor({
   samples,
   sampleState,
   readOnly,
+  draft,
   focusRequest,
   refresh,
 }: {
@@ -165,6 +192,7 @@ function FormulaEditor({
   samples: Snapshot[];
   sampleState: { loading: boolean; error: string | null; reload: () => void };
   readOnly: boolean;
+  draft?: DraftDescription;
   focusRequest: RefObject<EditorFocus | null>;
   refresh: () => void;
 }) {
@@ -326,8 +354,18 @@ function FormulaEditor({
       <Card
         title={
           <h2 ref={heading} tabIndex={-1} className="formula-card-heading">
-            {entry ? entry.name : "新建公式"}
+            {entry ? entry.name : draft ? "公式编辑器" : "新建公式"}
           </h2>
+        }
+        extra={
+          entry || draft ? null : (
+            <Button
+              className="formula-handwrite"
+              onClick={() => expressionInput.current?.focus()}
+            >
+              手写公式
+            </Button>
+          )
         }
         className="formula-surface"
       >
@@ -379,8 +417,9 @@ function FormulaEditor({
               }
             />
           ) : null}
-          {!entry ? (
+          {draft ? (
             <FormulaDraftPanel
+              {...draft}
               editorText={text}
               editorBusy={Boolean(busy)}
               apply={(draft) => {
