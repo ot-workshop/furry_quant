@@ -15,8 +15,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: rc1
-            revision: bd848d045ce66f535ef2b9c635a1b395a48ada56
           - label: fixed
             revision: 9f5a5b27d2d7344cb3a919ece83c8789373ae538
     services:
@@ -77,18 +75,20 @@ jobs:
           .venv/bin/python -m playwright install --with-deps chromium
           npm --prefix frontend ci --no-audit --no-fund
 
-      - name: Apply the isolated browser experiment
+      - name: Install the exact PR test changes
         run: |
-          .venv/bin/python ../diagnostics/scripts/preview_refresh_readiness.py
+          cp ../diagnostics/frontend/tests/test_backtest_purge_browser.py frontend/tests/test_backtest_purge_browser.py
+          git hash-object frontend/tests/test_backtest_purge_browser.py
           git diff | tee "$FINANCE_QUANT_BROWSER_EVIDENCE/intervention.patch"
           npm --prefix frontend run build
-      - name: Compare identical PostgreSQL browser cases
+      - name: Run the PR PostgreSQL browser cases
         run: |
           set -o pipefail
-          .venv/bin/python -m pytest -vv -ra -s --tb=short -p preview_browser_diagnostics \
+          .venv/bin/python -m pytest -vv -ra -s --tb=short \
+            frontend/tests/test_preview_actions_browser.py \
+            frontend/tests/test_backtest_purge_browser.py::test_confirm_purge_follow_progress_retry_and_inspect_tombstone \
             frontend/tests/test_backtest_purge_browser.py::test_keyboard_refresh_moves_focus_to_failed_retry \
-            'frontend/tests/test_backtest_purge_browser.py::test_update_preserves_focus_on_surviving_control[True]' \
-            'frontend/tests/test_forward_registration_create_browser.py::test_create_form_shows_real_rejections[maintenance]' \
+            frontend/tests/test_backtest_purge_browser.py::test_update_preserves_focus_on_surviving_control \
             --basetemp "$RUNNER_TEMP/ui-browser-tests" \
             --junitxml "$FINANCE_QUANT_BROWSER_EVIDENCE/results.xml" \
             2>&1 | tee "$FINANCE_QUANT_BROWSER_EVIDENCE/browser.log"
