@@ -354,6 +354,15 @@ function ExperimentForm({
                     <DatePicker
                       id={`${splitHint}-${key}`}
                       aria-describedby={splitHint}
+                      popupAlign={{
+                        offset: [0, 0],
+                        overflow: {
+                          adjustX: false,
+                          shiftX: true,
+                          adjustY: true,
+                          shiftY: true,
+                        },
+                      }}
                       value={splits[key] ? dayjs(splits[key]) : null}
                       defaultPickerValue={first ? dayjs(first) : undefined}
                       minDate={first ? dayjs(first) : undefined}

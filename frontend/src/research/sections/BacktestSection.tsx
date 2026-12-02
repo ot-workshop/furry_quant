@@ -10,6 +10,7 @@ import {
   Space,
 } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
+import { useMediaQuery } from "../../app/useMediaQuery";
 import type { ResearchOptions } from "../../api/research";
 import { dataRange, tradingDates, type FormState } from "../form";
 import type { comparisonAdvice } from "../comparisonForm";
@@ -28,6 +29,7 @@ export function BacktestSection({
   comparison?: ReturnType<typeof comparisonAdvice>;
 }) {
   const rangeId = useId();
+  const narrow = useMediaQuery("(max-width: 767px)");
   const dates = useMemo(
     () => new Set(tradingDates(form, options)),
     [form, options],
@@ -90,28 +92,74 @@ export function BacktestSection({
             ) : undefined
           }
         >
-          <label className="sr-only" htmlFor={`${rangeId}-start`}>
-            回测开始日期
-          </label>
-          <label className="sr-only" htmlFor={`${rangeId}-end`}>
-            回测结束日期
-          </label>
-          <DatePicker.RangePicker
-            id={{ start: `${rangeId}-start`, end: `${rangeId}-end` }}
-            aria-describedby={comparison ? `${rangeId}-hint` : undefined}
-            value={[
-              form.start ? dayjs(form.start) : null,
-              form.end ? dayjs(form.end) : null,
-            ]}
-            disabledDate={disabledDate}
-            allowClear={false}
-            onChange={(values) =>
-              update({
-                start: values?.[0]?.format("YYYY-MM-DD") ?? "",
-                end: values?.[1]?.format("YYYY-MM-DD") ?? "",
-              })
-            }
-          />
+          {comparison && narrow ? (
+            <Space vertical style={{ width: "100%" }}>
+              {(
+                [
+                  ["start", "回测开始日期"],
+                  ["end", "回测结束日期"],
+                ] as const
+              ).map(([field, label]) => (
+                <div key={field}>
+                  <label htmlFor={`${rangeId}-${field}`}>{label}</label>
+                  <DatePicker
+                    id={`${rangeId}-${field}`}
+                    aria-describedby={`${rangeId}-hint`}
+                    value={form[field] ? dayjs(form[field]) : null}
+                    defaultPickerValue={
+                      range
+                        ? dayjs(field === "start" ? range.start : range.end)
+                        : undefined
+                    }
+                    minDate={range ? dayjs(range.start) : undefined}
+                    maxDate={range ? dayjs(range.end) : undefined}
+                    disabledDate={(day, info) =>
+                      info.type === "date" && disabledDate(day)
+                    }
+                    allowClear={false}
+                    popupAlign={{
+                      offset: [0, 0],
+                      overflow: {
+                        adjustX: false,
+                        shiftX: true,
+                        adjustY: true,
+                        shiftY: true,
+                      },
+                    }}
+                    onChange={(day) =>
+                      update({ [field]: day?.format("YYYY-MM-DD") ?? "" })
+                    }
+                    style={{ width: "100%" }}
+                  />
+                </div>
+              ))}
+            </Space>
+          ) : (
+            <>
+              <label className="sr-only" htmlFor={`${rangeId}-start`}>
+                回测开始日期
+              </label>
+              <label className="sr-only" htmlFor={`${rangeId}-end`}>
+                回测结束日期
+              </label>
+              <DatePicker.RangePicker
+                id={{ start: `${rangeId}-start`, end: `${rangeId}-end` }}
+                aria-describedby={comparison ? `${rangeId}-hint` : undefined}
+                value={[
+                  form.start ? dayjs(form.start) : null,
+                  form.end ? dayjs(form.end) : null,
+                ]}
+                disabledDate={disabledDate}
+                allowClear={false}
+                onChange={(values) =>
+                  update({
+                    start: values?.[0]?.format("YYYY-MM-DD") ?? "",
+                    end: values?.[1]?.format("YYYY-MM-DD") ?? "",
+                  })
+                }
+              />
+            </>
+          )}
         </Form.Item>
         <div className="grid-3">
           <Form.Item
