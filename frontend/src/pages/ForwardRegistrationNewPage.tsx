@@ -1,4 +1,5 @@
-import { Button, Input } from "antd";
+import { Button, DatePicker, Input, Select } from "antd";
+import dayjs from "dayjs";
 import {
   useEffect,
   useRef,
@@ -12,7 +13,7 @@ import {
   type ForwardSource,
 } from "../api/forwardRegistrations";
 import { navigate, paths } from "../app/routes";
-import { PageHeader, Section } from "../components/ui";
+import { AppLink, PageHeader, Section } from "../components/ui";
 import { useApiResource } from "../hooks/useApiResource";
 import { useForwardRegistrationSubmission } from "../hooks/useForwardRegistrationSubmission";
 import "./forwardRegistration.css";
@@ -269,7 +270,21 @@ export default function ForwardRegistrationNewPage() {
         headingRef={heading}
         back={{ to: paths.forwardRegistrations(), label: "返回登记列表" }}
       />
-      <form noValidate onSubmit={formSubmit} onChange={clearRejection}>
+      <form
+        noValidate
+        onSubmit={formSubmit}
+        onChange={clearRejection}
+        onKeyDown={(event) => {
+          // The picker handles Enter to accept a date. Do not submit the registration too.
+          if (
+            event.key === "Enter" &&
+            event.target instanceof HTMLInputElement &&
+            event.target.id === "forward-create-signal"
+          ) {
+            event.preventDefault();
+          }
+        }}
+      >
         {(waiting || unconfirmed || rejection || localError) && (
           <div
             ref={message}
@@ -300,16 +315,25 @@ export default function ForwardRegistrationNewPage() {
 
         <Section title={<h2 id="forward-source-title">受管来源</h2>}>
           <p className="forward-create-hint">
-            行情覆盖区间供选源参考。提交时由服务端复核受管清单、交易日历和预热。
+            从已就绪、通过清单校验的受管行情快照选择。提交时还会复核交易日历和预热。
           </p>
           {sources.loading ? (
             <p role="status">正在加载受管来源</p>
           ) : !sources.error && items?.length === 0 && !chosen ? (
-            <p role="status">
-              {sources.data?.has_more || sourceOffset > 0
-                ? "本页暂无可用受管来源"
-                : "暂无可用受管来源"}
-            </p>
+            sources.data?.has_more || sourceOffset > 0 ? (
+              <p role="status">本页暂无可用受管来源</p>
+            ) : (
+              <div className="forward-source-help">
+                <p role="status">暂无可用受管来源</p>
+                <p className="forward-create-hint">
+                  请先在数据管理发布自选行情，再用该固定行情快照完成一次研究。研究完成后回来刷新来源。
+                </p>
+                <div className="forward-create-tools">
+                  <AppLink to={paths.data("datasets")}>查看研究数据集</AppLink>
+                  <AppLink to={paths.newResearch()}>新建研究</AppLink>
+                </div>
+              </div>
+            )
           ) : null}
           {selectedOption && (!selectedVisible || sourceLost) && (
             <p>
@@ -429,12 +453,17 @@ export default function ForwardRegistrationNewPage() {
               hint="须在信号日北京时间 00:00 前完成确认。入场日、退出日和日历版本由服务端冻结，登记后可在详情查看。"
             >
               {(props) => (
-                <Input
+                <DatePicker
                   {...props}
-                  required
-                  type="date"
-                  value={signalDate}
-                  onChange={(event) => setSignalDate(event.target.value)}
+                  disabled={locked}
+                  status={props["aria-invalid"] ? "error" : undefined}
+                  value={signalDate ? dayjs(signalDate) : null}
+                  format="YYYY-MM-DD"
+                  placeholder="选择信号日"
+                  onChange={(value) => {
+                    clearRejection();
+                    setSignalDate(value?.format("YYYY-MM-DD") ?? "");
+                  }}
                 />
               )}
             </Field>
@@ -526,16 +555,20 @@ export default function ForwardRegistrationNewPage() {
               problem={problem("direction")}
             >
               {(props) => (
-                <select
+                <Select<ForwardRegistrationRequest["factor_direction"]>
                   {...props}
+                  disabled={locked}
+                  status={props["aria-invalid"] ? "error" : undefined}
                   value={direction}
-                  onChange={(event) =>
-                    setDirection(event.target.value === "low" ? "low" : "high")
-                  }
-                >
-                  <option value="high">高值优先</option>
-                  <option value="low">低值优先</option>
-                </select>
+                  options={[
+                    { value: "high", label: "高值优先" },
+                    { value: "low", label: "低值优先" },
+                  ]}
+                  onChange={(value) => {
+                    clearRejection();
+                    setDirection(value);
+                  }}
+                />
               )}
             </Field>
           </fieldset>

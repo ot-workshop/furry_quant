@@ -27,22 +27,13 @@
 }
 
 .forward-create-field > label {
-  font-weight: 600;
-}
-
-.forward-create .ant-input,
-.forward-create select {
-  min-height: 44px;
-}
-
-.forward-create select {
-  width: 100%;
   color: var(--ant-color-text);
-  background: var(--ant-color-bg-container);
-  padding: 0 10px;
-  border: 1px solid var(--ant-color-border);
-  border-radius: var(--ant-border-radius);
-  font: inherit;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.forward-create-field :is(.ant-picker, .ant-select) {
+  width: 100%;
 }
 
 .forward-create fieldset {
@@ -57,7 +48,8 @@
 }
 
 .forward-create .ant-input,
-.forward-create select,
+.forward-create .ant-picker,
+.forward-create .ant-select,
 .forward-create button,
 .forward-create summary,
 .forward-source-list input,
@@ -134,10 +126,21 @@
   padding-block-end: 8px;
 }
 
+.forward-source-help,
 .forward-source-controls {
   display: grid;
   gap: 8px;
   scroll-margin-block: 72px 16px;
+}
+
+.forward-source-help {
+  margin-block: 12px;
+}
+
+.forward-source-help a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
 }
 
 .forward-create-tools,
@@ -199,6 +202,8 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .forward-create-field :is(.ant-input, .ant-picker, .ant-select),
+  .forward-source-help a,
   .forward-stock-list button {
     min-height: 44px;
   }

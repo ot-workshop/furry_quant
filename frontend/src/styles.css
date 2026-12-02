@@ -1009,6 +1009,24 @@ body {
   min-width: 0;
 }
 
+.task-row-results {
+  display: contents;
+}
+
+@media (min-width: 768px) {
+  .task-row-interactive .task-row-results:not(:empty) {
+    display: flex;
+    justify-content: flex-end;
+    flex: 0 0 auto;
+    max-width: 100%;
+    margin-inline-start: auto;
+  }
+
+  .task-row-interactive .task-row-results .ant-space {
+    justify-content: flex-end;
+  }
+}
+
 .numeric-token {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -1384,7 +1402,7 @@ body {
   }
 
   .dashboard-metrics .ant-card > .ant-card-body {
-    padding: 16px;
+    padding: 12px 16px;
   }
 
   .dashboard-metrics .ant-statistic .ant-statistic-title {
@@ -1396,11 +1414,6 @@ body {
     font-size: 24px;
     line-height: 28px;
     font-variant-numeric: tabular-nums;
-  }
-
-  /* Preserve room for both manifest notices when the summary PR is present. */
-  .dashboard-metrics:has(.dashboard-dataset-breakdown) .ant-card-body {
-    padding-block: 5px;
   }
 
   .dashboard-metrics

@@ -74,6 +74,11 @@ export default function ReturnComparisonNew({
     () => {
       const initial = restored?.form ?? defaultForm(options);
       const rows = initial.factors;
+      const enabled = rows.filter((row) => row.enabled);
+      const alternative =
+        enabled.length === 1 && enabled[0].name === "momentum"
+          ? { name: "volatility", window: 10, label: "仅波动率对照" }
+          : { name: "momentum", window: 20, label: "仅动量对照" };
       return [
         {
           id: "base",
@@ -88,11 +93,17 @@ export default function ReturnComparisonNew({
         },
         {
           id: "control_1",
-          name: options.industry_data ? "行业处理对照" : "仅动量对照",
+          name: options.industry_data ? "行业处理对照" : alternative.label,
           factors: options.industry_data
             ? rows.map((row) => ({ ...row }))
             : factorRows(
-                [{ name: "momentum", weight: 1, window: 20 }],
+                [
+                  {
+                    name: alternative.name,
+                    weight: 1,
+                    window: alternative.window,
+                  },
+                ],
                 options.factor_definitions,
               ),
           neutralization: {
