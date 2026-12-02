@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Flex, Input } from "antd";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Alert, Button, Flex, Input, type GetRef } from "antd";
 import { formulaApi, type DraftResult } from "../api/formulas";
 import { describeError } from "../api/http";
 import { AppLink } from "../components/ui";
@@ -28,10 +28,14 @@ export default function FormulaDraftPanel({
   const capability = useApiResource(formulaApi.draftStatus, []);
   const available = capability.data?.available === true && !capability.error;
   const [pending, setPending] = useState(false);
+  const [recheckRequested, setRecheckRequested] = useState(false);
+  const [configurationRecovered, setConfigurationRecovered] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<DraftResult | null>(null);
   const active = useRef<AbortController | null>(null);
+  const descriptionInput = useRef<GetRef<typeof Input.TextArea>>(null);
   const generateButton = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
+  const recheckButton = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
 
   function reset() {
     active.current?.abort();
@@ -49,6 +53,17 @@ export default function FormulaDraftPanel({
     [],
   );
   useEffect(reset, [editorText, editorBusy]);
+  useLayoutEffect(() => {
+    if (!recheckRequested || !available || capability.refreshing) return;
+    // Keep the recheck button mounted until we can inspect its focus.
+    if (document.activeElement === recheckButton.current) {
+      const generate = generateButton.current;
+      if (generate?.matches(":enabled")) generate.focus();
+      else descriptionInput.current?.focus();
+    }
+    setRecheckRequested(false);
+    setConfigurationRecovered(true);
+  }, [recheckRequested, available, capability.refreshing]);
 
   async function generate() {
     if (
@@ -60,6 +75,7 @@ export default function FormulaDraftPanel({
     )
       return;
     reset();
+    setConfigurationRecovered(false);
     const controller = new AbortController();
     active.current = controller;
     setPending(true);
@@ -83,6 +99,7 @@ export default function FormulaDraftPanel({
     <section className="formula-draft-body" aria-label="生成公式草稿">
       <label htmlFor="formula-idea">研究想法</label>
       <Input.TextArea
+        ref={descriptionInput}
         id="formula-idea"
         rows={3}
         maxLength={1000}
@@ -106,6 +123,16 @@ export default function FormulaDraftPanel({
           type="info"
           title="当前未配置推理服务。可以手写公式，或请管理员配置后重新检查。"
         />
+      ) : null}
+      {recheckRequested && capability.refreshing ? (
+        <p className="formula-muted" role="status">
+          正在重新检查推理配置…
+        </p>
+      ) : null}
+      {configurationRecovered ? (
+        <p className="formula-muted" role="status">
+          推理配置已恢复，可以生成草稿。
+        </p>
       ) : null}
       {available ? (
         <Flex gap={8} wrap className="formula-actions">
@@ -140,7 +167,7 @@ export default function FormulaDraftPanel({
         </p>
       ) : null}
       {error ? <Alert type="error" title={error} /> : null}
-      {(!capability.loading && !available) || error ? (
+      {(!capability.loading && !available) || recheckRequested || error ? (
         <Flex gap={8} wrap align="center" className="formula-actions">
           <AppLink
             to={paths.formulas()}
@@ -149,11 +176,16 @@ export default function FormulaDraftPanel({
           >
             手写公式
           </AppLink>
-          {!available ? (
+          {!available || recheckRequested ? (
             <Button
+              ref={recheckButton}
               aria-label="重新检查配置"
-              disabled={capability.refreshing}
-              onClick={capability.reload}
+              aria-disabled={capability.refreshing}
+              onClick={() => {
+                if (capability.refreshing) return;
+                setRecheckRequested(true);
+                capability.reload();
+              }}
             >
               重新检查配置
             </Button>
