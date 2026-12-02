@@ -267,6 +267,7 @@
   .formula-run input,
   .formula-fields .formula-select,
   .formula-fields .ant-input,
+  .formula-search-refresh.ant-btn,
   .formula-new-button.ant-btn,
   .formula-delete-dialog .ant-modal-footer .ant-btn,
   .formula-delete-dialog .ant-modal-close {

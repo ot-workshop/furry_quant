@@ -170,6 +170,7 @@ function SearchForm() {
             title={options.data.reason ?? "当前没有已登记的合成样例。"}
             action={
               <Button
+                className="formula-search-refresh"
                 aria-label="刷新"
                 autoInsertSpace={false}
                 disabled={options.refreshing}
@@ -191,6 +192,8 @@ function SearchForm() {
             <label htmlFor="formula-search-sample">已登记样例</label>
             <Select
               id="formula-search-sample"
+              className="formula-select"
+              virtual={false}
               value={sample.sample_id}
               options={samples.map((item) => ({
                 value: item.sample_id,
@@ -288,9 +291,22 @@ function SearchTask({
 }
 
 function TaskStatusText({ task }: { task: ResearchTask }): ReactNode {
-  if (task.status === "queued") return <p role="status">等待工作进程启动。</p>;
-  if (task.status === "running") return <p role="status">{task.message}</p>;
-  return null;
+  let message: string | null = null;
+  if (task.status === "queued") {
+    message = "等待工作进程启动。";
+  } else if (task.status === "running") {
+    message = task.message;
+  } else if (
+    task.status === "succeeded" &&
+    task.result?.formula_search?.outcome === "complete"
+  ) {
+    message = "候选搜索已完成。";
+  }
+  return (
+    <p className="formula-muted" role="status" aria-atomic="true">
+      {message}
+    </p>
+  );
 }
 
 function SampleBudget({ sample, budget }: FormulaSearchInputs) {
@@ -506,7 +522,13 @@ function SearchResult({
             {linkedPreview && preview.data ? (
               <StatusTag status={preview.data.status} />
             ) : null}
-            {loadingPreview ? <p role="status">等待候选试算结果…</p> : null}
+            <p className="formula-muted" role="status" aria-atomic="true">
+              {candidate
+                ? "候选试算已完成。"
+                : loadingPreview
+                  ? "等待候选试算结果…"
+                  : null}
+            </p>
             {linkedPreview && preview.data?.error ? (
               <Alert type="warning" title={preview.data.error} />
             ) : null}

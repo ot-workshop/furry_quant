@@ -79,6 +79,51 @@ def lose_first_post(page, path, status):
     return keys
 
 
+def refresh_and_choose_sample(page, data, width):
+    expect(page.get_by_text("合成样例缺失或已变更", exact=False)).to_be_visible()
+    expect(button(page, "开始生成候选")).to_have_count(0)
+    refresh = button(page, "刷新")
+    refresh_bounds = refresh.bounding_box()
+    assert refresh_bounds["width"] >= 44 and refresh_bounds["height"] >= 44
+    screen(page, f"search-unavailable-{width}")
+
+    sample = install_sample(data)
+    refresh.tap()
+    combobox = page.get_by_role("combobox", name="已登记样例")
+    selector = page.locator(".ant-select").filter(has=combobox)
+    expect(selector).to_be_visible()
+    assert selector.bounding_box()["height"] >= 44
+    selector.tap()
+    option = page.get_by_role("option", name=SAMPLE_ID, exact=True)
+    expect(option).to_be_visible()
+    screen(page, f"search-choose-{width}")
+    option.tap()
+    expect(option).to_be_hidden()
+    start = button(page, "开始生成候选")
+    expect(start).to_be_enabled()
+    assert start.bounding_box()["height"] >= 44
+    return sample
+
+
+def observe_status(status):
+    return status.evaluate_handle("""node => {
+        const messages = [node.textContent];
+        const observer = new MutationObserver(() => messages.push(node.textContent));
+        observer.observe(node, {subtree: true, childList: true, characterData: true});
+        return {node, messages, observer};
+    }""")
+
+
+def check_status_transition(status, observation, waiting, complete):
+    expect(status).to_have_text(complete)
+    assert status.evaluate("(node, observation) => node === observation.node", observation)
+    messages = observation.evaluate("observation => observation.messages")
+    assert messages[0] == waiting
+    assert messages.count(waiting) == 1
+    assert messages.count(complete) == 1
+    observation.evaluate("observation => observation.observer.disconnect()")
+
+
 def test_synthetic_search_and_explicit_save(browser_database, tmp_path_factory, monkeypatch, browser):
     engine = browser_database
     root = tmp_path_factory.mktemp("search") / "s"
@@ -91,13 +136,8 @@ def test_synthetic_search_and_explicit_save(browser_database, tmp_path_factory, 
     ):
         page = context.new_page()
         open_from_dashboard(page, origin, mobile=True)
-        expect(page.get_by_text("合成样例缺失或已变更", exact=False)).to_be_visible()
-        expect(button(page, "开始生成候选")).to_have_count(0)
-        screen(page, "search-unavailable-320")
-        install_sample(data)
-        button(page, "刷新").tap()
+        refresh_and_choose_sample(page, data, 320)
         start = button(page, "开始生成候选")
-        expect(start).to_be_enabled()
         expect(page.get_by_text("4 只股票 · 40 个交易日", exact=False)).to_be_visible()
         expect(page.get_by_text("12 个验证名额", exact=False)).to_be_visible()
         fit(page)
@@ -109,12 +149,22 @@ def test_synthetic_search_and_explicit_save(browser_database, tmp_path_factory, 
         assert len(start_keys) == 2 and start_keys[0] == start_keys[1]
         page.unroute(f"**{FORMULAS}/search")
         expect(page).to_have_url(origin + GENERATE + f"?task={task_id}")
-        expect(page.get_by_text("等待工作进程启动。", exact=True)).to_be_visible()
+        search_status = page.locator("main").get_by_role("status")
+        search_waiting = "等待工作进程启动。"
+        expect(search_status).to_have_text(search_waiting)
+        search_observation = observe_status(search_status)
+        task_center = page.get_by_role("link", name="任务中心", exact=True)
+        task_center.focus()
+        for _ in range(2):
+            with page.expect_response(lambda response: response.url.endswith(f"{TASKS}/{task_id}")):
+                pass
         assert client.get(TASKS).json()["total"] == 1
 
         drain(engine, root, runs, data)
         result = client.get(f"{TASKS}/{task_id}").json()["result"]["formula_search"]
         expect(page.get_by_text("已完成 12 / 12", exact=False)).to_be_visible()
+        check_status_transition(search_status, search_observation, search_waiting, "候选搜索已完成。")
+        expect(task_center).to_be_focused()
         assert result["outcome"] == "complete"
         assert len(result["candidates"]) == 6
         for fold, days, score in ((1, 3, "0.225"), (2, 2, "0.45")):
@@ -133,9 +183,19 @@ def test_synthetic_search_and_explicit_save(browser_database, tmp_path_factory, 
         expect(page.get_by_role("heading", name="候选试算")).to_be_focused()
         assert parse_qs(urlsplit(page.url).query)["preview"] == [preview_id]
         expect(button(page, "保存公式")).to_have_count(0)
+        preview_status = page.locator("#formula-search-preview").get_by_role("status")
+        preview_waiting = "等待候选试算结果…"
+        expect(preview_status).to_have_text(preview_waiting)
+        preview_observation = observe_status(preview_status)
+        task_center.focus()
+        for _ in range(2):
+            with page.expect_response(lambda response: response.url.endswith(f"{TASKS}/{preview_id}")):
+                pass
         drain(engine, root, runs, data)
         values = page.locator(".formula-preview li")
         expect(values).to_have_count(20)
+        check_status_transition(preview_status, preview_observation, preview_waiting, "候选试算已完成。")
+        expect(task_center).to_be_focused()
         assert float(values.first.locator("code").inner_text()) == pytest.approx(11.11 / 10.72 - 1)
         assert client.get(FORMULAS).json() == {"items": []}
         screen(page, "search-preview-320")
@@ -195,7 +255,6 @@ def test_search_terminal_states_do_not_offer_preview(browser_database, tmp_path_
     engine = browser_database
     root = tmp_path_factory.mktemp("terminal") / "s"
     client, runs, data = service(monkeypatch, root, engine, migrate=True)
-    sample = install_sample(data)
     script = root / "injected_scores.py"
 
     def drain_with_scores(source):
@@ -215,12 +274,13 @@ def test_search_terminal_states_do_not_offer_preview(browser_database, tmp_path_
 
     with (
         serve(engine, root, data_root=data) as origin,
-        browser.new_context(viewport={"width": 390, "height": 800}) as context,
+        browser.new_context(viewport={"width": 390, "height": 800}, is_mobile=True, has_touch=True) as context,
     ):
         page = context.new_page()
         page.goto(origin + GENERATE)
+        sample = refresh_and_choose_sample(page, data, 390)
         start = button(page, "开始生成候选")
-        task_id = queued(page, start.click, FORMULAS + "/search")
+        task_id = queued(page, start.tap, FORMULAS + "/search")
         drain_with_scores("def scores(*args):\n    return {}\n")
         no_result = client.get(f"{TASKS}/{task_id}").json()["result"]["formula_search"]
         assert no_result["outcome"] == "no_comparable_candidates"
