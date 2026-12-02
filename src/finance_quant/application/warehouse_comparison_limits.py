@@ -12,7 +12,7 @@ from finance_quant.application import market_download
 from finance_quant.checksums import file_sha256, sha256_bytes
 from finance_quant.data.index_universe import historical_codes
 from finance_quant.data.market_universe import SCHEMA, market_roots
-from finance_quant.data.warehouse_files import warehouse_files
+from finance_quant.data.warehouse_files import MARKET_PROJECTION_DESCRIPTOR, MarketProjection, warehouse_files
 from finance_quant.research.experiments import ExperimentPlan
 from finance_quant.research.universe import parse_filters
 
@@ -176,7 +176,19 @@ def _parquet_size(paths, *, initial=(0, 0)):
 
 
 def check_warehouse(data_root: Path, data: dict, plan: ExperimentPlan, *, execution: dict | None = None):
-    """Resolve the submitted content ID and admit only bounded reads from that version."""
+    """Check the legacy whole-warehouse admission budget."""
+    root, digest, _ = _check_warehouse(data_root, data, plan, execution=execution)
+    return root, digest
+
+
+def check_market_projection(data_root: Path, data: dict, plan: ExperimentPlan) -> MarketProjection:
+    """Admit an explicit stock set and return the exact files to freeze."""
+    _, _, selected = _check_warehouse(data_root, data, plan, project_market=True)
+    assert selected is not None
+    return selected
+
+
+def _check_warehouse(data_root, data, plan, *, execution=None, project_market=False):
     max_sessions = check_submission(data, plan)
     root, digest, raw, schema = _pinned_manifest(data_root, data, execution)
     manifest = json.loads(raw)
@@ -190,9 +202,23 @@ def check_warehouse(data_root: Path, data: dict, plan: ExperimentPlan, *, execut
     if required - refs.keys():
         raise ValueError("历史仓库缺少已冻结的参考文件，请重新发布该版本")
     _limit("整仓文件数", len(refs) + len(assets) + 1, MAX_WAREHOUSE_FILES, "选择较小的仓库")
-    files = {relative: (path, sha) for path, relative, sha in warehouse_files(root, manifest)}
+    codes = None
+    if project_market:
+        codes = tuple(sorted(data["codes"]))
+        if not is_market or len(codes) < 2 or len(set(codes)) != len(codes) or set(codes) - assets.keys():
+            raise ValueError("自选股票须至少两只、不重复，且位于所选行情覆盖范围内")
+    declared = tuple(warehouse_files(root, manifest, codes=codes))
+    files = {relative: (path, sha) for path, relative, sha in declared}
+    projection = None
     total_bytes = len(raw) + sum(path.stat().st_size for path, _ in files.values())
-    _limit("整仓冻结字节数", total_bytes, MAX_WAREHOUSE_BYTES, "选择较小的仓库")
+    if codes is not None:
+        if files.keys() & {Path("manifest.json"), Path(MARKET_PROJECTION_DESCRIPTOR)}:
+            raise ValueError("历史仓库包含保留的冻结文件路径")
+        projection = MarketProjection(root, raw, digest, codes, declared)
+        _limit("所选冻结文件数", len(files) + 2, MAX_WAREHOUSE_FILES, "减少所选股票数")
+        _limit("所选冻结字节数", total_bytes + len(projection.descriptor), MAX_WAREHOUSE_BYTES, "减少所选股票数")
+    else:
+        _limit("整仓冻结字节数", total_bytes, MAX_WAREHOUSE_BYTES, "选择较小的仓库")
     reference_paths = [files[Path("reference") / name][0] for name in refs]
     reference_size = _parquet_size(reference_paths)
 
@@ -236,4 +262,4 @@ def check_warehouse(data_root: Path, data: dict, plan: ExperimentPlan, *, execut
         "减少股票、交易日、候选方案或因子，或切换到独立样本",
     )
     _parquet_size((files[Path(assets[code]["file"])][0] for code in pool), initial=reference_size)
-    return root, digest
+    return root, digest, projection

@@ -19,6 +19,7 @@ from finance_quant.data.warehouse_files import warehouse_files
 
 from .database import make_engine
 from .schema import MARKET_TABLES, data_release, data_revision, dataset, source_check
+from .warehouse_projection import publish_market_projection
 
 
 def json_value(value):
@@ -250,7 +251,7 @@ class MarketRepository:
     def register_snapshot(self, snapshot_root, storage_root, *, request):
         """Register an immutable file snapshot as a reproducible research input."""
         record = snapshot_dataset_record(snapshot_root, storage_root, request=request)
-        self._register_dataset(record)
+        self.register_dataset(record)
         return record
 
     def freeze_historical_warehouse(self, warehouse_root, storage_root, *, expected_sha, request):
@@ -308,15 +309,25 @@ class MarketRepository:
             "status": "ready",
             "path": destination,
         }
-        self._register_dataset(record)
+        self.register_dataset(record)
         return record
 
-    def _register_dataset(self, record):
+    def freeze_market_projection(self, projection, storage_root, *, request, max_bytes):
+        """Publish the complete projected files. The worker commits the dataset and task together."""
+        return {
+            **publish_market_projection(projection, Path(storage_root), max_bytes=max_bytes),
+            "request": json_value(request),
+        }
+
+    def register_dataset(self, record, *, connection=None):
+        if connection is None:
+            with self.engine.begin() as own:
+                self.register_dataset(record, connection=own)
+            return
         values = {key: record[key] for key in ("id", "request", "manifest", "relative_path", "status")}
-        with self.engine.begin() as connection:
-            statement = insert(dataset).values(values)
-            connection.execute(statement.on_conflict_do_nothing(index_elements=["id"]))
-            saved = connection.execute(select(dataset).where(dataset.c.id == record["id"])).mappings().one()
+        statement = insert(dataset).values(values)
+        connection.execute(statement.on_conflict_do_nothing(index_elements=["id"]))
+        saved = connection.execute(select(dataset).where(dataset.c.id == record["id"])).mappings().one()
         for key in ("manifest", "relative_path", "status"):
             if saved[key] != values[key]:
                 raise ValueError(f"Dataset {record['id']} conflicts with its existing registration")

@@ -29,7 +29,13 @@ from finance_quant.application.selection_experiments import (
     verify_queued_selection,
 )
 from finance_quant.application.task_context import attach_outputs, prepare_snapshot, prepare_warehouse
-from finance_quant.application.warehouse_comparison_limits import WAREHOUSE_SCHEMAS, check_submission, check_warehouse
+from finance_quant.application.warehouse_comparison_limits import (
+    MAX_WAREHOUSE_BYTES,
+    WAREHOUSE_SCHEMAS,
+    check_market_projection,
+    check_submission,
+    check_warehouse,
+)
 from finance_quant.checksums import file_sha256
 from finance_quant.configuration import BacktestConfig, DataConfig, EvaluationConfig, _normalize_codes
 from finance_quant.data.execution_universe import validate_execution_universe
@@ -202,15 +208,15 @@ def validate_experiment_inputs(
     result_store=None,
     frozen_snapshot: FrozenMarketSnapshot | None = None,
     reference_versions: dict | None = None,
+    warehouse_source: tuple[Path, str] | None = None,
 ) -> tuple[dict, dict]:
     """Validate the experiment without publishing any research artefacts."""
 
     plan = validate_experiment_document(document)
     data = document["data"]
     mode = data.get("mode") if isinstance(data, dict) else None
-    warehouse_source = (
-        check_warehouse(data_root, data, plan) if isinstance(mode, str) and mode in WAREHOUSE_SCHEMAS else None
-    )
+    if warehouse_source is None and isinstance(mode, str) and mode in WAREHOUSE_SCHEMAS:
+        warehouse_source = check_warehouse(data_root, data, plan)
     references_frozen = reference_versions is not None
     bound = selection_validation(
         result_store,
@@ -377,6 +383,8 @@ def run_experiment_task(context, request: dict, execution: dict) -> dict:
     comparison_sample = None
     comparison_source = None
     frozen_snapshot = None
+    projection = None
+    dataset_record = None
     if pending:
         # Legacy fully prepared tasks skip this branch. New fixed-pool tasks must
         # provide a verified leaf; a missing pin must not fall back to the registry.
@@ -388,6 +396,13 @@ def run_experiment_task(context, request: dict, execution: dict) -> dict:
             if isinstance(data, dict) and data.get("mode") == "snapshot"
             else None
         )
+        if (
+            context.repository is not None
+            and isinstance(data, dict)
+            and data.get("mode") == "market_warehouse"
+            and data.get("codes") is not None
+        ):
+            projection = check_market_projection(context.data_root, data, validate_experiment_document(request))
         request, execution = validate_experiment_inputs(
             request,
             context.data_root,
@@ -395,6 +410,7 @@ def run_experiment_task(context, request: dict, execution: dict) -> dict:
             result_store=context.result_store_factory(None),
             frozen_snapshot=frozen_snapshot,
             reference_versions=execution.get(REFERENCE_KEY),
+            warehouse_source=(projection.root, projection.manifest_sha256) if projection else None,
         )
     if execution.get("prepare_state") == "prepared":
         # A prepared payload belongs to this worker's own single write; seeing it again means
@@ -438,11 +454,28 @@ def run_experiment_task(context, request: dict, execution: dict) -> dict:
         # for this still-pending running task. A second write is a conflict, so projection
         # and registration can never run twice for one task.
         saved = {**execution, "prepare_state": "prepared"}
-        context.store.save_prepared(context.identifier, saved)
+        if projection is not None:
+            if execution["manifest_sha256"] != projection.manifest_sha256 or request["data"]["codes"] != list(
+                projection.codes
+            ):
+                raise ValueError("准备阶段的股票池或仓库清单发生变化")
+            repository = context.repository
+            dataset_record = repository.freeze_market_projection(
+                projection, context.storage_root, request=request["data"], max_bytes=MAX_WAREHOUSE_BYTES
+            )
+            saved["frozen_dataset_id"] = dataset_record["id"]
+            with repository.engine.begin() as connection:
+                repository.register_dataset(dataset_record, connection=connection)
+                context.store.save_prepared(context.identifier, saved, connection=connection)
+        else:
+            context.store.save_prepared(context.identifier, saved)
         execution = saved
     dynamic = request["data"]["mode"] != "snapshot" or "filters" in request["data"]
     if execution["mode"] != "snapshot":
-        root, dataset_record = prepare_warehouse(context, request, execution)
+        if dataset_record is None:
+            root, dataset_record = prepare_warehouse(context, request, execution)
+        else:
+            root = dataset_record["path"]
         data = dynamic_data(root, request)
     else:
         _, _, manifest, data, dataset_record = prepare_snapshot(context, request, execution)
@@ -468,6 +501,7 @@ def run_experiment_task(context, request: dict, execution: dict) -> dict:
         factor_selection=evidence,
         comparison_sample=comparison_sample,
         comparison_source=comparison_source,
+        frozen_dataset_id=execution.get("frozen_dataset_id"),
     )
     result = {
         "experiment_run_id": completed["run_id"],

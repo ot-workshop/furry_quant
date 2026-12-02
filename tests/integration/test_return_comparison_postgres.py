@@ -1,5 +1,6 @@
 """Isolated PostgreSQL queue, frozen inputs and paired comparison artifacts."""
 
+import json
 import os
 
 import pytest
@@ -20,9 +21,17 @@ from finance_quant.persistence.tasks import PgTaskStore
 pytestmark = pytest.mark.skipif(os.environ.get("FINANCE_QUANT_TEST_POSTGRES") != "1", reason="isolated PostgreSQL only")
 
 
-@pytest.mark.parametrize("mode", ["snapshot", "index_warehouse", "market_warehouse"])
+@pytest.mark.parametrize("mode", ["snapshot", "index_warehouse", "market_warehouse", "market_projection"])
 def test_paired_comparison_keeps_datasets_and_old_results_immutable(engine, tmp_path, workspace, monkeypatch, mode):
-    data, runs, document = setup_comparison(tmp_path, workspace, mode, monkeypatch)
+    pool_mode = "market_warehouse" if mode == "market_projection" else mode
+    data, runs, document = setup_comparison(tmp_path, workspace, pool_mode, monkeypatch)
+    if mode == "market_projection":
+        manifest_path = next(data.glob("shared-market/versions/*/market-view/manifest.json"))
+        original = json.loads(manifest_path.read_bytes())
+        codes = sorted(original["assets"])
+        document["data"]["codes"] = codes[:-1]
+        # A full-warehouse probe or freeze would touch this missing unselected leaf.
+        (manifest_path.parent / original["assets"][codes[-1]]["file"]).unlink()
     queue = PgTaskStore(runs, engine=engine)
     service = TaskService(runs, data, task_store=queue)
     store = PgResultStore(runs, engine=engine, storage_root=tmp_path)
@@ -53,6 +62,18 @@ def test_paired_comparison_keeps_datasets_and_old_results_immutable(engine, tmp_
         saved = client.get("/api/v1/experiments/" + task["result"]["experiment_run_id"]).json()
         assert saved["metadata"]["dataset_id"] == task["result"]["dataset_id"]
         assert saved["selection"] is None and len(saved["rows"]) == 4
+        if mode == "market_projection":
+            assert saved["metadata"]["data_version"] == document["data"]["warehouse_id"]
+            assert saved["metadata"]["provenance"]["frozen_dataset_id"] == task["result"]["dataset_id"]
+            with engine.connect() as connection:
+                pinned = (
+                    connection.execute(select(dataset).where(dataset.c.id == task["result"]["dataset_id"]))
+                    .mappings()
+                    .one()
+                )
+            assert pinned["manifest"]["codes"] == document["data"]["codes"]
+            assert pinned["manifest"]["kind"] == "historical_market_projection"
+            assert queue.get(identifier, private=True)["execution"]["frozen_dataset_id"] == pinned["id"]
         for row in saved["rows"]:
             for category, key in (
                 ("factors", "factor_run_id"),
@@ -61,6 +82,8 @@ def test_paired_comparison_keeps_datasets_and_old_results_immutable(engine, tmp_
             ):
                 artifact = store.get(category, row[key], hydrate=False)
                 assert artifact["metadata"]["dataset_id"] == saved["metadata"]["dataset_id"]
+                if mode == "market_projection":
+                    assert artifact["metadata"]["provenance"]["frozen_dataset_id"] == task["result"]["dataset_id"]
         report = client.get(f"/api/v1/experiments/{saved['metadata']['id']}/report")
         assert report.status_code == 200 and "共同样本" in report.text
         if first is None:

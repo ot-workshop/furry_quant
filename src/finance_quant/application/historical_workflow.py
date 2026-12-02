@@ -101,6 +101,7 @@ def run_historical_research(
     financials=None,
     scoring_universe=None,
     references_frozen=False,
+    frozen_dataset_id: str | None = None,
 ):
     stage = stage or (lambda *args: None)
     runs_root = Path(runs_root)
@@ -128,6 +129,7 @@ def run_historical_research(
         "factors": config.as_list(),
         "market_rules": RULE_VERSION,
         "membership_policy": meta["membership_policy"],
+        **({"frozen_dataset_id": frozen_dataset_id} if frozen_dataset_id else {}),
         **financial_provenance(financials, config),
     }
     provenance["neutralization"] = neutralization.as_dict()
