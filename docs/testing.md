@@ -227,7 +227,7 @@ README 的默认 Vite 将 `/api` 代理到 `127.0.0.1:8000`，可能连接现有
 
 测试负责人记录 PR head、base、实际检出 SHA、各必要 job 的 run URL 和结论。GitHub PR workflow 默认可能检出合并测试提交，应说明它与 head/base 的关系，不能只抄 PR head 当作实际运行版本。初次 PR 和后续提交都需核验；无结果、跳过必要路径、取消、超时或旧提交通过均不能算当前通过。
 
-`full-tests.yml` 保留 `test`、`backup-restore` 两个后端检查作业，覆盖 PR 开启/后续提交、`master` push 与手动触发。`test` job 分开运行非集成测试及 PostgreSQL 集成（排除 `tests/integration/test_backup_updates.py`），并校验集成执行数和零跳过。六个备份恢复集成用例由 Linux `backup-restore` Compose job 执行：工作流明确要求 `tests/integration/test_backup_updates.py` 恰好 6 项、零跳过、零失败。用例数变化时同时核对测试文件与 workflow 断言，再更新本节；不要将此处描述成两个备份恢复用例。只有同一 PR 的过期运行可被并发取消，主干/手动运行各自保留。workflow 的触发、分组和覆盖调整需随对应 PR 同步此处，并核实真实 run。发布另核合并提交的检查、镜像来源和目标机 digest 拉取；本地回归、PR CI、发布产物与线上冒烟是不同证据，职责见[协作指南](contributing.md)。
+`full-tests.yml` 保留 `test`、`backup-restore` 两个后端检查作业，覆盖 PR 开启/后续提交、`master` push 与手动触发。`test` job 分开运行非集成测试及 PostgreSQL 集成（排除 `tests/integration/test_backup_updates.py`），并校验集成执行数和零跳过。七个备份恢复集成用例由 Linux `backup-restore` Compose job 执行，包括显式股票池冻结结果的备份恢复。工作流要求 `tests/integration/test_backup_updates.py` 恰好 7 项、零跳过、零失败。用例数变化时同时核对测试文件与 workflow 断言，再更新本节；不要将此处描述成两个备份恢复用例。只有同一 PR 的过期运行可被并发取消，主干/手动运行各自保留。workflow 的触发、分组和覆盖调整需随对应 PR 同步此处，并核实真实 run。发布另核合并提交的检查、镜像来源和目标机 digest 拉取；本地回归、PR CI、发布产物与线上冒烟是不同证据，职责见[协作指南](contributing.md)。
 
 ## Playwright 页面显示检查
 
