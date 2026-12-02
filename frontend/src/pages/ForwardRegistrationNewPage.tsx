@@ -120,6 +120,7 @@ export default function ForwardRegistrationNewPage() {
       }),
     );
   const waiting = state.kind === "waiting";
+  const confirmLabel = waiting ? "正在确认登记" : "确认登记";
   const unconfirmed = state.kind === "unconfirmed";
   const locked = waiting || unconfirmed;
 
@@ -584,10 +585,11 @@ export default function ForwardRegistrationNewPage() {
               <Button
                 type="primary"
                 htmlType="submit"
+                aria-label={confirmLabel}
                 loading={waiting}
                 disabled={locked || !canConfirm}
               >
-                {waiting ? "正在确认登记" : "确认登记"}
+                {confirmLabel}
               </Button>
             </div>
           </Section>
