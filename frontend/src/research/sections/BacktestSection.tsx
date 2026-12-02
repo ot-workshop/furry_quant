@@ -76,6 +76,9 @@ export function BacktestSection({
                     当前数据源单次最多 {comparison.dateLimit} 个自然日。
                   </div>
                 ) : null}
+                {comparison.longRangeHint ? (
+                  <div>{comparison.longRangeHint}</div>
+                ) : null}
                 {comparison.sessions !== null ? (
                   <div>
                     已选 {comparison.sessions} 个交易日

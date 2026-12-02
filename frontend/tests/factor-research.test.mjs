@@ -171,6 +171,61 @@ test("warehouse recommendation uses eligible analysis dates and keeps manual cod
   assert.equal(comparison.comparisonSuggestion({ ...manual, codes: ["601398.SH", "601939.SH"] }, config, candidates, "split"), null);
 });
 
+test("published long-range budget only applies to the eligible explicit return comparison", () => {
+  const { config, state } = workspace("market_warehouse");
+  const pool = config.market_universes[0];
+  pool.trading_dates = tradingDates("2023-01-02", "2025-06-30");
+  pool.data_start = "2023-01-02";
+  pool.start = "2023-02-01";
+  pool.codes = Array.from({ length: 9 }, (_, index) => `${600000 + index}.SH`);
+  pool.codes_count = pool.codes.length;
+  config.comparison_limits = {
+    max_stocks: 384,
+    max_calendar_days: 366,
+    max_sessions: 243,
+    max_plan_weight: 60,
+    max_weighted_sessions: 622080,
+    independent_passes: 3,
+    paired_or_split_passes: 5,
+    long_range: {
+      data_mode: "market_warehouse",
+      requires_explicit_codes: true,
+      comparison_kind: "return_comparison",
+      min_stocks: 2,
+      max_stocks: 8,
+      max_calendar_days: 2508,
+      max_sessions: 1684,
+      candidate_count: 2,
+      factors_per_candidate: 1,
+      factor_names: ["momentum", "volatility"],
+    },
+  };
+  const explicit = {
+    ...state,
+    sourceMode: "snapshot",
+    snapshotId: pool.id,
+    codes: pool.codes.slice(0, 8),
+    start: pool.start,
+  };
+  const candidates = ["momentum", "volatility"].map((name) => ({
+    id: name,
+    name,
+    factors: form.factorRows([{ name, weight: 1, window: 20 }], config.factor_definitions),
+  }));
+  const advice = (value, mode = "common", plans = candidates) =>
+    comparison.comparisonAdvice(value, config, plans, mode);
+  assert.equal(advice(explicit).dateLimit, 2508);
+  assert.deepEqual(advice(explicit).dateIssues, []);
+  assert.equal(advice(explicit, "independent").dateLimit, 2508);
+  assert.equal(advice(explicit, "split").dateLimit, 366);
+  assert.equal(advice({ ...explicit, codes: pool.codes }).dateLimit, 366);
+  assert.equal(advice({ ...explicit, sourceMode: "market_warehouse" }).dateLimit, 366);
+  assert.equal(advice({ ...explicit, sourceMode: "index_warehouse" }).dateLimit, 366);
+  assert.equal(advice(explicit, "common", [...candidates, candidates[0]]).dateLimit, 366);
+  config.comparison_limits.long_range.max_sessions = 300;
+  assert.match(advice(explicit).dateIssues[0], /含预热交易日，上限 300/);
+});
+
 const palette = {
   text: "#eee",
   muted: "#aaa",
