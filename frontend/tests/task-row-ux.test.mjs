@@ -165,7 +165,7 @@ test("TaskTable restores head arrow button, single-toggle row click, keyboard En
     assert.equal(arrowBtn.getAttribute("aria-expanded"), "true");
 
     // 4. Clicking result link does NOT collapse row.
-    const resultLink = row.querySelector(".task-row-meta a");
+    const resultLink = row.querySelector(".task-row-actions a");
     assert.ok(resultLink);
     await act(async () =>
       resultLink.dispatchEvent(

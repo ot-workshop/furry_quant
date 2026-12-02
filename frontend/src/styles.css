@@ -670,6 +670,12 @@ body {
 .task-row-main {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+}
+
+.task-row-summary {
+  display: flex;
+  flex-direction: column;
   gap: 3px;
   min-width: 0;
 }
@@ -1013,20 +1019,6 @@ body {
   display: contents;
 }
 
-@media (min-width: 768px) {
-  .task-row-interactive .task-row-results:not(:empty) {
-    display: flex;
-    justify-content: flex-end;
-    flex: 0 0 auto;
-    max-width: 100%;
-    margin-inline-start: auto;
-  }
-
-  .task-row-interactive .task-row-results .ant-space {
-    justify-content: flex-end;
-  }
-}
-
 .numeric-token {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -1085,6 +1077,33 @@ body {
 
 .task-row-actions .ant-btn-sm {
   padding-inline: 4px;
+}
+
+.task-row-interactive .task-row-actions {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.task-row-interactive .task-row-actions .ant-btn {
+  line-height: var(--ant-line-height);
+}
+
+@media (min-width: 768px) {
+  .task-row-interactive .task-row-main {
+    flex-flow: row wrap;
+    align-items: flex-start;
+    gap: 4px 12px;
+  }
+
+  .task-row-interactive .task-row-summary {
+    flex: 1 1 auto;
+    max-width: 100%;
+  }
+
+  .task-row-interactive .task-row-actions {
+    justify-content: flex-end;
+    margin-inline-start: auto;
+  }
 }
 
 .sr-only {
@@ -1212,7 +1231,8 @@ body {
   .task-row-failed {
     padding-inline-start: 10px;
   }
-  .task-row-main {
+  .task-row-main,
+  .task-row-summary {
     flex-direction: column;
     align-items: stretch;
     gap: 2px;
@@ -1261,6 +1281,9 @@ body {
     order: 3;
     flex-wrap: wrap;
     justify-content: flex-start;
+  }
+  .task-row-interactive .task-row-actions .ant-btn {
+    min-height: 44px;
   }
   .task-reason-clamped {
     -webkit-line-clamp: 3;

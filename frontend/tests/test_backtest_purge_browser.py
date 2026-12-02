@@ -97,9 +97,44 @@ def contrast_at_least_45(control):
     return contrast
 
 
+def assert_purge_opener(page, opener, width, scheme):
+    color = opener.evaluate("node => getComputedStyle(node).backgroundColor")
+    channels = [float(value) for value in re.findall(r"[\d.]+", color)]
+    assert len(channels) == 3 and channels[0] > 2 * max(channels[1:]), color
+    print(f"{width}px {scheme} opener {color} contrast {contrast_at_least_45(opener):.2f}:1")
+    opener.scroll_into_view_if_needed()
+    screen(page, f"purge-opener-{width}-{scheme}", full_page=False)
+    if width > 390:
+        shadow = opener.evaluate("node => getComputedStyle(node).boxShadow")
+        opener.hover()
+        expect(opener).not_to_have_css("box-shadow", shadow)
+        expect(opener).to_have_css("background-color", color)
+        contrast_at_least_45(opener)
+        screen(page, f"purge-hover-{width}-{scheme}", full_page=False)
+        page.mouse.move(0, 0)
+        opener.focus()
+        page.keyboard.press("Shift+Tab")
+        page.keyboard.press("Tab")
+        expect(opener).to_be_focused()
+        assert opener.evaluate(
+            "node => node.matches(':focus-visible') && getComputedStyle(node).outlineStyle !== 'none'"
+        )
+        contrast_at_least_45(opener)
+        screen(page, f"purge-focus-{width}-{scheme}", full_page=False)
+
+
 @pytest.mark.parametrize(
     ("width", "scheme"),
-    [(1440, "light"), (1366, "dark"), (1024, "light"), (390, "light"), (390, "dark"), (320, "light"), (320, "dark")],
+    [
+        (1440, "light"),
+        (1440, "dark"),
+        (1366, "dark"),
+        (1024, "light"),
+        (390, "light"),
+        (390, "dark"),
+        (320, "light"),
+        (320, "dark"),
+    ],
 )
 def test_confirm_purge_follow_progress_retry_and_inspect_tombstone(engine, removed, tmp_path, browser, width, scheme):
     store, queue = removed
@@ -117,7 +152,7 @@ def test_confirm_purge_follow_progress_retry_and_inspect_tombstone(engine, remov
         page.goto(origin + DETAIL)
         expect(page.get_by_text("已移出", exact=True)).to_be_visible()
         opener = page.locator("#root").get_by_role("button", name="彻底删除", exact=True)
-        contrast_at_least_45(opener)
+        assert_purge_opener(page, opener, width, scheme)
         activate(opener, mobile)
         dialog = page.get_by_role("dialog", name="彻底删除")
         cancel = dialog.get_by_role("button", name="取消", exact=True)

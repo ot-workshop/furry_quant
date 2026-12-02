@@ -1,9 +1,10 @@
-.backtest-purge-action.ant-btn.ant-btn-dangerous:not(:disabled) {
-  color: var(--ant-color-text);
-}
-
+.backtest-purge-action.ant-btn-primary.ant-btn-dangerous:not(:disabled),
 .backtest-purge-confirm.ant-btn-primary.ant-btn-dangerous:not(:disabled) {
   background: var(--ant-color-error-active);
   border-color: var(--ant-color-error-active);
   color: var(--ant-color-text-light-solid);
+}
+
+.backtest-purge-action.ant-btn-primary.ant-btn-dangerous:not(:disabled):hover {
+  box-shadow: 0 0 0 2px var(--ant-color-error-border);
 }

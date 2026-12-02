@@ -138,6 +138,7 @@ export default function FormulaDraftPanel({
         <Flex gap={8} wrap className="formula-actions">
           <Button
             ref={generateButton}
+            type="primary"
             aria-label={error ? "重试生成草稿" : "生成草稿"}
             disabled={
               pending ||
@@ -174,7 +175,7 @@ export default function FormulaDraftPanel({
         <Flex gap={8} wrap align="center" className="formula-actions">
           <AppLink
             to={paths.formulas()}
-            className="formula-entry-link"
+            button={{ type: "default" }}
             focusHeading
           >
             手写公式
