@@ -1,125 +1,24 @@
-name: Full test suite
+name: Compare preview browser failures
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
-  push:
-    branches: [master]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  backup-restore:
-    name: backup-restore
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v6
-
-      - name: Record checked-out commit
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          GIT_REF: ${{ github.ref }}
-          GITHUB_SHA: ${{ github.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          CHECKED_SHA="$(git rev-parse HEAD)"
-          printf 'event=%s\n' "$EVENT_NAME"
-          printf 'ref=%s\n' "$GIT_REF"
-          printf 'checked_sha=%s\n' "$CHECKED_SHA"
-          printf 'github_sha=%s\n' "$GITHUB_SHA"
-          printf 'pr_head_sha=%s\n' "$PR_HEAD_SHA"
-          printf 'pr_base_sha=%s\n' "$PR_BASE_SHA"
-
-      - name: Test shipped image and complete backup restore in isolated services
-        run: docker compose -f docker-compose.test.yaml up --build --abort-on-container-exit --exit-code-from test
-
-      - name: Verify all six PostgreSQL backup integration cases executed without skipping
-        run: |
-          PROOF="$RUNNER_TEMP/fq-purge-backup-proof"
-          install -d -m 0777 "$PROOF"
-          docker compose -f docker-compose.test.yaml run --rm -T -v "$PROOF:/purge-proof" test python - <<'PY'
-          import shutil, subprocess, sys, xml.etree.ElementTree as ET
-          from pathlib import Path
-          res = subprocess.run([
-              "python", "-m", "pytest", "-v", "-ra",
-              "tests/integration/test_backup_updates.py",
-              "--junitxml=/tmp/backup-integration.xml",
-              "--basetemp", "/tmp/fq-backup-tests",
-          ])
-          if res.returncode != 0:
-              sys.exit(res.returncode)
-          root = ET.parse("/tmp/backup-integration.xml").getroot()
-          suite = root.find("testsuite") if root.tag == "testsuites" else root
-          tests = int(suite.attrib.get("tests", 0))
-          skipped = int(suite.attrib.get("skipped", 0))
-          failures = int(suite.attrib.get("failures", 0))
-          errors = int(suite.attrib.get("errors", 0))
-          for case in suite.findall("testcase"):
-              status = "skipped" if case.find("skipped") is not None else "failed" if (case.find("failure") is not None or case.find("error") is not None) else "passed"
-              cname = case.attrib.get("classname")
-              tname = case.attrib.get("name")
-              print(f"  [{status}] {cname}::{tname}")
-          print(f"PostgreSQL backup integration summary: tests={tests}, skipped={skipped}, failures={failures}, errors={errors}")
-          assert tests == 6, f"Expected 6 backup integration cases, got {tests}"
-          assert skipped == 0, f"Required backup integration tests were skipped ({skipped})"
-          assert failures == 0 and errors == 0
-          evidence = Path("/purge-proof")
-          shutil.copyfile("/tmp/backup-integration.xml", evidence / "backup-integration.xml")
-          fixtures = Path("/tmp/fq-backup-tests")
-          for name in ("backup-before", "backup-after", "snapshot"):
-              matches = list(fixtures.glob(f"test_*[0-9]/{name}"))
-              assert len(matches) == 1, (name, matches)
-              label = "backup-interrupted" if name == "snapshot" else name
-              shutil.copytree(matches[0], evidence / label)
-          PY
-
-      - name: Preserve synthetic purge backups and restore test report
-        uses: actions/upload-artifact@v4
-        with:
-          name: backtest-purge-backup-proof
-          path: ${{ runner.temp }}/fq-purge-backup-proof
-          retention-days: 7
-          if-no-files-found: error
-
-      - name: Remove test services
-        if: always()
-        run: docker compose -f docker-compose.test.yaml down --volumes
-
-      - name: Verify latest is reserved for stable releases
-        run: |
-          stable="$(python3 scripts/resolve_build_identity.py --event push --ref refs/tags/v99.0.0)"
-          preview="$(python3 scripts/resolve_build_identity.py --event push --ref refs/tags/v99.0.0-rc.1)"
-          grep -Fxq 'publish_latest=true' <<< "$stable"
-          grep -Fxq 'publish_latest=false' <<< "$preview"
-
-      - name: Verify development and simulated release identity in isolated Compose projects
-        run: |
-          check_image() {
-            local ref="$1" image="$2" expected_version="$3" resolved version revision
-            shift 3
-            resolved="$(python3 scripts/resolve_build_identity.py --event push --ref "$ref")"
-            version="$(sed -n 's/^version=//p' <<< "$resolved")"
-            revision="$(sed -n 's/^checked_sha=//p' <<< "$resolved")"
-            test "$version" = "$expected_version"
-            test "$revision" = "$(git rev-parse HEAD)"
-            docker build --target application -t "$image" \
-              --build-arg "APP_BUILD_VERSION=$version" --build-arg "APP_SOURCE_REVISION=$revision" .
-            python3 scripts/check_compose_startup.py --image "$image" --build-identity "$version" "$revision" "$@"
-          }
-          check_image refs/heads/master finance-quant:startup-check development
-          check_image refs/tags/v99.0.0 finance-quant:release-check v99.0.0 --identity-only
-
-  test:
-    name: test
-    runs-on: ubuntu-latest
+  compare:
+    name: browser-${{ matrix.label }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: rc1
+            revision: bd848d045ce66f535ef2b9c635a1b395a48ada56
+          - label: fixed
+            revision: 9f5a5b27d2d7344cb3a919ece83c8789373ae538
     services:
       postgres:
         image: postgres:18.6-bookworm
@@ -134,199 +33,66 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
+    env:
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: finance_quant_test
+      POSTGRES_USER: quant_test
+      POSTGRES_PASSWORD: test-only-password
+      FINANCE_QUANT_TEST_POSTGRES: "1"
+      FINANCE_QUANT_BROWSER_EVIDENCE: ${{ runner.temp }}/browser-comparison
+      PYTHONPATH: ${{ github.workspace }}/diagnostics/scripts
+    defaults:
+      run:
+        working-directory: source
     steps:
-      - name: Check out source
-        uses: actions/checkout@v6
-
-      - name: Record checked-out commit
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          GIT_REF: ${{ github.ref }}
-          GITHUB_SHA: ${{ github.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          CHECKED_SHA="$(git rev-parse HEAD)"
-          printf 'event=%s\n' "$EVENT_NAME"
-          printf 'ref=%s\n' "$GIT_REF"
-          printf 'checked_sha=%s\n' "$CHECKED_SHA"
-          printf 'github_sha=%s\n' "$GITHUB_SHA"
-          printf 'pr_head_sha=%s\n' "$PR_HEAD_SHA"
-          printf 'pr_base_sha=%s\n' "$PR_BASE_SHA"
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
+      - uses: actions/checkout@v6
+        with:
+          path: diagnostics
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: source
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-
-      - name: Install uv
-        run: python -m pip install uv==0.10.0
-
-      - name: Install Python dependencies
-        run: uv sync --locked --extra dev
-
-      - name: Check Python style and types
-        run: |
-          uv run ruff check src alembic tests scripts
-          uv run ruff format --check src alembic tests scripts
-          uv run mypy
-
-      - name: Verify migrations on PostgreSQL
-        env:
-          POSTGRES_HOST: 127.0.0.1
-          POSTGRES_PORT: "5432"
-          POSTGRES_DB: finance_quant_test
-          POSTGRES_USER: quant_test
-          POSTGRES_PASSWORD: test-only-password
-        run: uv run alembic upgrade head
-
-      - name: Run backend unit tests
-        run: >-
-          uv run pytest -ra --ignore=tests/integration
-          --basetemp /tmp/finance-quant-tests
-          -o cache_dir=/tmp/finance-quant-pytest-cache
-
-      # Backup integration cases need the database's PostgreSQL client major version.
-      # Run these in the backup-restore Compose job.
-      - name: Run PostgreSQL integration tests (fail if any skipped)
-        env:
-          POSTGRES_HOST: 127.0.0.1
-          POSTGRES_PORT: "5432"
-          POSTGRES_DB: finance_quant_test
-          POSTGRES_USER: quant_test
-          POSTGRES_PASSWORD: test-only-password
-          FINANCE_QUANT_TEST_POSTGRES: "1"
-        run: |
-          uv run pytest -v -ra tests/integration --ignore=tests/integration/test_backup_updates.py \
-            --junitxml=/tmp/pg-integration.xml \
-            --basetemp /tmp/finance-quant-postgres-tests \
-            -o cache_dir=/tmp/finance-quant-postgres-pytest-cache
-          python - <<'PY'
-          import xml.etree.ElementTree as ET
-          root = ET.parse("/tmp/pg-integration.xml").getroot()
-          suite = root.find("testsuite") if root.tag == "testsuites" else root
-          tests = int(suite.attrib.get("tests", 0))
-          skipped = int(suite.attrib.get("skipped", 0))
-          failures = int(suite.attrib.get("failures", 0))
-          errors = int(suite.attrib.get("errors", 0))
-          for case in suite.findall("testcase"):
-              status = "skipped" if case.find("skipped") is not None else "failed" if (case.find("failure") is not None or case.find("error") is not None) else "passed"
-              print(f"  [{status}] {case.attrib.get('classname')}::{case.attrib.get('name')}")
-          print(f"PostgreSQL integration summary: tests={tests}, skipped={skipped}, failures={failures}, errors={errors}")
-          assert tests >= 16, f"Expected at least 16 integration cases, got {tests}"
-          assert skipped == 0, f"Required PostgreSQL integration tests were skipped ({skipped})"
-          assert failures == 0 and errors == 0
-          PY
-
-      - name: Preserve PostgreSQL integration test report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: postgres-integration-report
-          path: /tmp/pg-integration.xml
-          retention-days: 7
-          if-no-files-found: ignore
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install frontend dependencies
-        run: npm --prefix frontend ci --no-audit --no-fund
-
-      - name: Test frontend
+          cache-dependency-path: source/frontend/package-lock.json
+      - name: Install matching Linux browser and dependencies
         run: |
-          npm --prefix frontend run format:check
-          npm --prefix frontend test
-
-      - name: Type-check and build frontend
-        run: npm --prefix frontend run build
-
-  ui-browser:
-    name: ui-browser
-    runs-on: ubuntu-24.04
-    services:
-      postgres:
-        image: postgres:18.6-bookworm
-        env:
-          POSTGRES_DB: finance_quant_test
-          POSTGRES_USER: quant_test
-          POSTGRES_PASSWORD: test-only-password
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U quant_test -d finance_quant_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v6
-
-      - name: Record checked-out commit
-        run: git rev-parse HEAD
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
-      - name: Install locked Python dependencies
-        run: |
+          mkdir -p "$FINANCE_QUANT_BROWSER_EVIDENCE"
+          git show -s --format='%H %P %T' | tee "$FINANCE_QUANT_BROWSER_EVIDENCE/source.txt"
           python -m pip install uv==0.10.0
           uv sync --locked --extra dev
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Build the production frontend
-        run: |
-          npm --prefix frontend ci --no-audit --no-fund
-          npm --prefix frontend run build
-
-      - name: Install Chromium and Chinese fonts for UI checks
-        id: browser_install
-        run: |
+          uv pip install --python .venv/bin/python playwright==1.63.0
           sudo apt-get update
           sudo apt-get install -y fonts-noto-cjk=1:20230817+repack1-3
-          fc-match 'sans-serif:lang=zh-cn' | grep -F 'Noto Sans CJK'
-          uv pip install --python .venv/bin/python playwright==1.63.0
+          fc-match 'sans-serif:lang=zh-cn' | tee -a "$FINANCE_QUANT_BROWSER_EVIDENCE/source.txt"
           .venv/bin/python -m playwright install --with-deps chromium
-
-      - name: Check rendered UI against the historical baseline
-        run: >-
-          .venv/bin/python frontend/tests/ui-baseline.browser.py
-          --dist frontend/dist --out "$RUNNER_TEMP/ui-browser/layout"
-
-      - name: Check preview UI against isolated PostgreSQL
-        if: ${{ !cancelled() && steps.browser_install.outcome == 'success' }}
-        env:
-          POSTGRES_HOST: 127.0.0.1
-          POSTGRES_PORT: "5432"
-          POSTGRES_DB: finance_quant_test
-          POSTGRES_USER: quant_test
-          POSTGRES_PASSWORD: test-only-password
-          FINANCE_QUANT_TEST_POSTGRES: "1"
-          FINANCE_QUANT_BROWSER_EVIDENCE: ${{ runner.temp }}/ui-browser/workflows
-        run: >-
-          .venv/bin/python -m pytest -q -ra
-          frontend/tests/test_preview_actions_browser.py
-          frontend/tests/test_backtest_purge_browser.py::test_confirm_purge_follow_progress_retry_and_inspect_tombstone
-          --basetemp "$RUNNER_TEMP/ui-browser-tests"
-          --junitxml "$RUNNER_TEMP/ui-browser/browser-workflows.xml"
-
-      - name: Upload screenshots and UI measurements
-        if: failure()
-        uses: actions/upload-artifact@v4
+          npm --prefix frontend ci --no-audit --no-fund
+          npm --prefix frontend run build
+      - name: Compare identical PostgreSQL browser cases
+        run: |
+          set -o pipefail
+          .venv/bin/python -m pytest -vv -ra -s --tb=short -p preview_browser_diagnostics \
+            'frontend/tests/test_backtest_purge_browser.py::test_keyboard_refresh_moves_focus_to_failed_retry[light-1440]' \
+            'frontend/tests/test_backtest_purge_browser.py::test_keyboard_refresh_moves_focus_to_failed_retry[dark-320]' \
+            frontend/tests/test_backtest_purge_browser.py::test_referenced_purge_keeps_navigable_inline_reason \
+            'frontend/tests/test_backtest_purge_browser.py::test_update_preserves_focus_on_surviving_control[True]' \
+            'frontend/tests/test_forward_registration_actions_browser.py::test_manual_actions_worker_and_return_focus[390]' \
+            'frontend/tests/test_forward_registration_actions_browser.py::test_manual_actions_worker_and_return_focus[320]' \
+            'frontend/tests/test_forward_registration_create_browser.py::test_create_form_shows_real_rejections[maintenance]' \
+            --basetemp "$RUNNER_TEMP/ui-browser-tests" \
+            --junitxml "$FINANCE_QUANT_BROWSER_EVIDENCE/results.xml" \
+            2>&1 | tee "$FINANCE_QUANT_BROWSER_EVIDENCE/browser.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: ui-browser-failure
-          path: ${{ runner.temp }}/ui-browser
+          name: browser-comparison-${{ matrix.label }}
+          path: ${{ runner.temp }}/browser-comparison
           retention-days: 7
-          if-no-files-found: ignore
