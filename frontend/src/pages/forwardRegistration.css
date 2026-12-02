@@ -66,17 +66,14 @@
 }
 
 .forward-create-link {
-  min-height: 44px;
-  padding: 0 16px;
-  border-radius: var(--ant-border-radius);
-  background: var(--ant-color-primary);
-  color: var(--ant-color-text-light-solid);
-  font-weight: 600;
+  scroll-margin-top: 68px;
+  scroll-margin-bottom: 12px;
 }
 
-.forward-create-link:hover {
-  background: var(--ant-color-primary-hover);
-  color: var(--ant-color-text-light-solid);
+@media (max-width: 767px) {
+  .forward-create-link {
+    min-height: 44px;
+  }
 }
 
 .forward-name {

@@ -138,6 +138,7 @@ export default function FormulaDraftPanel({
         <Flex gap={8} wrap className="formula-actions">
           <Button
             ref={generateButton}
+            type="primary"
             aria-label={error ? "重试生成草稿" : "生成草稿"}
             disabled={
               pending ||

@@ -20,6 +20,7 @@ import {
   Tag,
   Tooltip,
   Typography,
+  type ButtonProps,
 } from "antd";
 import { ArrowLeftOutlined, InfoCircleOutlined } from "@ant-design/icons";
 import { navigate } from "../app/routes";
@@ -30,6 +31,7 @@ export function AppLink({
   to,
   children,
   className,
+  button,
   returnFocusId,
   focusHeading,
   "aria-current": current,
@@ -37,30 +39,34 @@ export function AppLink({
   to: string;
   children: ReactNode;
   className?: string;
+  button?: Pick<ButtonProps, "type" | "icon">;
   returnFocusId?: string;
   focusHeading?: boolean;
   "aria-current"?: "page";
 }) {
-  return (
-    <a
-      href={to}
-      id={returnFocusId}
-      className={className}
-      aria-current={current}
-      onClick={(event: MouseEvent<HTMLAnchorElement>) => {
-        if (
-          event.metaKey ||
-          event.ctrlKey ||
-          event.shiftKey ||
-          event.button !== 0
-        )
-          return;
-        event.preventDefault();
-        navigate(to, { returnFocusId, focusHeading });
-      }}
-    >
+  const linkProps = {
+    href: to,
+    id: returnFocusId,
+    className,
+    "aria-current": current,
+    onClick: (event: MouseEvent<HTMLAnchorElement>) => {
+      if (
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.button !== 0
+      )
+        return;
+      event.preventDefault();
+      navigate(to, { returnFocusId, focusHeading });
+    },
+  };
+  return button ? (
+    <Button {...linkProps} {...button}>
       {children}
-    </a>
+    </Button>
+  ) : (
+    <a {...linkProps}>{children}</a>
   );
 }
 

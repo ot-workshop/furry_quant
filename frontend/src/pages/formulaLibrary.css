@@ -40,10 +40,6 @@
   padding-inline: 4px;
 }
 
-.formula-handwrite {
-  min-height: 44px;
-}
-
 .formula-draft-body,
 .formula-draft-review {
   display: grid;
@@ -82,7 +78,6 @@
 
 .formula-draft-review .ant-btn {
   justify-self: start;
-  min-height: 44px;
 }
 
 .formula-code,
@@ -226,10 +221,6 @@
   border-block-end: 1px solid var(--ant-color-border-secondary);
 }
 
-.formula-actions .ant-btn {
-  min-height: 44px;
-}
-
 .formula-delete-confirm.ant-btn-primary.ant-btn-dangerous:not(:disabled) {
   background: var(--ant-color-error-active);
   border-color: var(--ant-color-error-active);
@@ -239,6 +230,14 @@
 @media (max-width: 860px) {
   .formula-workspace {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 767px) {
+  .formula-handwrite,
+  .formula-actions .ant-btn,
+  .formula-draft-review .ant-btn {
+    min-height: 44px;
   }
 }
 

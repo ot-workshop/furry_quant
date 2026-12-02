@@ -70,11 +70,20 @@ export default function BacktestListPage({
       <Section
         title={`${removed ? "已移出回测" : "全部回测"}${list.data ? `（${list.data.total}）` : ""}`}
         extra={
-          <Flex gap={8} vertical={isMobile}>
+          <Flex
+            gap={8}
+            align={isMobile ? "start" : "center"}
+            vertical={isMobile}
+          >
             {available ? (
               <Radio.Group
                 aria-label="回测状态"
                 optionType="button"
+                style={{
+                  display: "inline-flex",
+                  flex: "none",
+                  whiteSpace: "nowrap",
+                }}
                 options={[
                   { label: "活动", value: "active" },
                   { label: "已移出", value: "soft_deleted" },
@@ -98,7 +107,7 @@ export default function BacktestListPage({
               placeholder="按名称、编号或日期筛选"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              style={{ width: "min(260px, 100%)", maxWidth: "100%" }}
+              style={{ width: "min(260px, 100%)", minWidth: 0 }}
             />
           </Flex>
         }

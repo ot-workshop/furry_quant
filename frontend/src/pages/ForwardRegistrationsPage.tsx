@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { Alert, Button, Pagination, Tag } from "antd";
+import { PlusCircleOutlined } from "@ant-design/icons";
 import {
   forwardRegistrationsApi,
   type ForwardRegistration,
@@ -154,7 +155,8 @@ function ForwardRegistrationList({ page }: { page: number }) {
           <AppLink
             to={paths.newForwardRegistration()}
             returnFocusId="new-forward-registration"
-            className="forward-link forward-create-link"
+            className="forward-create-link"
+            button={{ type: "primary", icon: <PlusCircleOutlined /> }}
           >
             新建登记
           </AppLink>
