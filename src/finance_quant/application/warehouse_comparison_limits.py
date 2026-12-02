@@ -24,6 +24,8 @@ MAX_STOCKS = 384
 MAX_CALENDAR_DAYS = 366
 MAX_SESSIONS = 243
 MAX_PLAN_WEIGHT = 60
+INDEPENDENT_PASSES = 3
+PAIRED_OR_SPLIT_PASSES = 5
 # 128 stocks, 240 trading days and three warmup days, two one-factor candidates in common mode.
 MAX_WEIGHTED_SESSIONS = 622_080
 MAX_MANIFEST_BYTES = 4 * 2**20
@@ -32,6 +34,18 @@ MAX_WAREHOUSE_FILES = 10_000
 MAX_WAREHOUSE_BYTES = 512 * 2**20
 MAX_INPUT_ROWS = 1_000_000
 MAX_INPUT_BYTES = 256 * 2**20
+
+
+def comparison_limits() -> dict[str, int]:
+    return {
+        "max_stocks": MAX_STOCKS,
+        "max_calendar_days": MAX_CALENDAR_DAYS,
+        "max_sessions": MAX_SESSIONS,
+        "max_plan_weight": MAX_PLAN_WEIGHT,
+        "max_weighted_sessions": MAX_WEIGHTED_SESSIONS,
+        "independent_passes": INDEPENDENT_PASSES,
+        "paired_or_split_passes": PAIRED_OR_SPLIT_PASSES,
+    }
 
 
 def _limit(label: str, actual: int, maximum: int, reduction: str) -> None:
@@ -52,7 +66,11 @@ def _warmup(data: dict, plan: ExperimentPlan) -> int:
 def _plan_weight(plan: ExperimentPlan) -> int:
     # Independent: validation, sample discovery, one result. Common adds sample re-ranking
     # and a paired result. Splits use up to two preflights and three separate intervals.
-    passes = 3 if plan.comparison and plan.comparison.sample_mode != "common" else 5
+    passes = (
+        INDEPENDENT_PASSES
+        if plan.comparison and plan.comparison.sample_mode == "independent"
+        else PAIRED_OR_SPLIT_PASSES
+    )
     return passes * sum(1 + len(candidate.factors.specs) for candidate in plan.candidates)
 
 

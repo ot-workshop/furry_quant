@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useId, useMemo } from "react";
 import {
   Button,
   Card,
@@ -12,18 +12,22 @@ import {
 import dayjs, { type Dayjs } from "dayjs";
 import type { ResearchOptions } from "../../api/research";
 import { dataRange, tradingDates, type FormState } from "../form";
+import type { comparisonAdvice } from "../comparisonForm";
 import type { Update } from "./types";
 export function BacktestSection({
   form,
   options,
   update,
   earliest,
+  comparison,
 }: {
   form: FormState;
   options: ResearchOptions;
   update: Update;
   earliest: string | null;
+  comparison?: ReturnType<typeof comparisonAdvice>;
 }) {
+  const rangeId = useId();
   const dates = useMemo(
     () => new Set(tradingDates(form, options)),
     [form, options],
@@ -61,8 +65,40 @@ export function BacktestSection({
               "只能选择数据集内的交易日。"
             )
           }
+          validateStatus={comparison?.dateIssues.length ? "error" : undefined}
+          help={
+            comparison ? (
+              <div id={`${rangeId}-hint`}>
+                {comparison.dateLimit !== undefined ? (
+                  <div>
+                    当前数据源单次最多 {comparison.dateLimit} 个自然日。
+                  </div>
+                ) : null}
+                {comparison.sessions !== null ? (
+                  <div>
+                    已选 {comparison.sessions} 个交易日
+                    {comparison.warmup === null
+                      ? ""
+                      : `，预热需要 ${comparison.warmup} 个交易日`}
+                    。
+                  </div>
+                ) : null}
+                {comparison.dateIssues.length ? (
+                  <div role="status">{comparison.dateIssues.join(" ")}</div>
+                ) : null}
+              </div>
+            ) : undefined
+          }
         >
+          <label className="sr-only" htmlFor={`${rangeId}-start`}>
+            回测开始日期
+          </label>
+          <label className="sr-only" htmlFor={`${rangeId}-end`}>
+            回测结束日期
+          </label>
           <DatePicker.RangePicker
+            id={{ start: `${rangeId}-start`, end: `${rangeId}-end` }}
+            aria-describedby={comparison ? `${rangeId}-hint` : undefined}
             value={[
               form.start ? dayjs(form.start) : null,
               form.end ? dayjs(form.end) : null,
@@ -78,8 +114,20 @@ export function BacktestSection({
           />
         </Form.Item>
         <div className="grid-3">
-          <Form.Item label="目标持股数量">
+          <Form.Item
+            label="目标持股数量"
+            validateStatus={comparison?.holdingIssue ? "error" : undefined}
+            help={
+              comparison?.holdingIssue ? (
+                <span id={`${rangeId}-holding`}>{comparison.holdingIssue}</span>
+              ) : undefined
+            }
+          >
             <InputNumber
+              aria-label="目标持股数量"
+              aria-describedby={
+                comparison?.holdingIssue ? `${rangeId}-holding` : undefined
+              }
               min={1}
               max={300}
               value={form.topk}

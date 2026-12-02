@@ -17,6 +17,22 @@ from support.fakes import make_app, make_service, run_claimed
 URL = "/api/v1/research/experiments"
 
 
+def test_research_options_exposes_active_comparison_limits(tmp_path, monkeypatch):
+    data, _, _ = pool(tmp_path, "market_warehouse")
+    service = make_service(tmp_path / "runs", data)
+    client = TestClient(make_app(service.runs_root, data, service=service))
+    monkeypatch.setattr(limits, "MAX_CALENDAR_DAYS", 98)
+    monkeypatch.setattr(limits, "MAX_SESSIONS", 67)
+    response = client.get("/api/v1/research/options")
+    assert response.status_code == 200
+    cap = response.json()["comparison_limits"]
+    assert cap["max_calendar_days"] == 98
+    assert cap["max_sessions"] == 67
+    assert cap["max_stocks"] == limits.MAX_STOCKS
+    assert cap["max_plan_weight"] == limits.MAX_PLAN_WEIGHT
+    assert cap["max_weighted_sessions"] == limits.MAX_WEIGHTED_SESSIONS
+
+
 def assert_no_heavy_input(monkeypatch):
     read_parquet = pd.read_parquet
 

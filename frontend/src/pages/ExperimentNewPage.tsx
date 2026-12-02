@@ -12,9 +12,13 @@ import {
   type SelectionDraft,
 } from "../api/factorSelection";
 import { selectionOptions } from "../research/selection-draft";
+import {
+  comparisonSplitDates,
+  comparisonSuggestion,
+} from "../research/comparisonForm";
 import { buildExperiment } from "../research/experiments";
 import { NeutralizationControls } from "../research/sections/NeutralizationControls";
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import {
   Alert,
   App,
@@ -30,7 +34,7 @@ import {
   Tabs,
 } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
-import dayjs, { type Dayjs } from "dayjs";
+import dayjs from "dayjs";
 import {
   researchApi,
   type FactorDefinition,
@@ -40,14 +44,13 @@ import {
 } from "../api/research";
 import { navigate, paths } from "../app/routes";
 import { EmptyState, ErrorState, Loading, PageHeader } from "../components/ui";
-import { useApiResource } from "../hooks/useApiResource";
+import { useApiResource, type ApiState } from "../hooks/useApiResource";
 import {
   defaultForm,
   formFromRequest,
   factorAvailable,
   factorRows,
   financialCoverage,
-  tradingDates,
   type FormState,
 } from "../research/form";
 import {
@@ -65,18 +68,17 @@ function candidate(
   coverage: FinancialCoverage | null,
   hasFinancialVersion: boolean,
 ): Candidate {
-  const rows = factorRows([], definitions).map((row) => {
-    const definition = definitions.find((item) => item.name === row.name);
-    return names.includes(row.name) &&
-      definition &&
-      factorAvailable(definition, coverage, hasFinancialVersion)
-      ? {
-          ...row,
-          enabled: true,
-          weight: Math.round(10000 / names.length) / 100,
-        }
-      : row;
-  });
+  const preferred = names.find((name) =>
+    definitions.some(
+      (definition) =>
+        name === definition.name &&
+        factorAvailable(definition, coverage, hasFinancialVersion),
+    ),
+  );
+  const rows = factorRows(
+    preferred ? [{ name: preferred, weight: 1, window: null }] : [],
+    definitions,
+  );
   return {
     id: `plan_${index}`,
     name: `方案 ${String.fromCharCode(65 + index)}`,
@@ -116,6 +118,7 @@ export default function ExperimentNewPage({
     },
     [selection, fromTask],
   );
+  const [retainingDraft, setRetainingDraft] = useState(false);
   const options = { ...resource, data: resource.data?.options ?? null };
   if (options.data === null)
     return options.error ? (
@@ -124,6 +127,7 @@ export default function ExperimentNewPage({
       <Loading rows={10} />
     );
   if (
+    !retainingDraft &&
     !options.data.snapshots.length &&
     !options.data.historical_indices?.length &&
     !options.data.market_universes?.length
@@ -157,12 +161,21 @@ export default function ExperimentNewPage({
         </Card>
       </>
     );
+  const sourceRefresh = {
+    refreshing: options.refreshing,
+    error: options.error,
+    reload: () => {
+      setRetainingDraft(true);
+      options.reload();
+    },
+  };
   const splitForm = (
     <ExperimentForm
       key={selection ?? "manual"}
       options={options.data}
       seed={resource.data?.seed ?? null}
       active={Boolean(selection) || tab === "split"}
+      sourceRefresh={sourceRefresh}
     />
   );
   if (selection) return splitForm;
@@ -180,6 +193,7 @@ export default function ExperimentNewPage({
               options={options.data}
               research={resource.data?.baseline ?? null}
               active={tab === "comparison"}
+              sourceRefresh={sourceRefresh}
             />
           ),
         },
@@ -192,10 +206,12 @@ function ExperimentForm({
   options,
   seed,
   active,
+  sourceRefresh,
 }: {
   options: ResearchOptions;
   seed: SelectionDraft | null;
   active: boolean;
+  sourceRefresh: Pick<ApiState<unknown>, "reload" | "refreshing" | "error">;
 }) {
   const { message } = App.useApp();
   const definitions = options.factor_definitions;
@@ -223,7 +239,13 @@ function ExperimentForm({
             coverage,
             hasFinancialVersion,
           ),
-          candidate(1, ["value"], definitions, coverage, hasFinancialVersion),
+          candidate(
+            1,
+            ["value", "volatility"],
+            definitions,
+            coverage,
+            hasFinancialVersion,
+          ),
         ],
   );
   const [splits, setSplits] = useState<{ validation: string; test: string }>({
@@ -242,22 +264,35 @@ function ExperimentForm({
   const update = (patch: Partial<FormState>) =>
     setForm((current) => ({ ...current, ...patch }));
 
-  const dates = tradingDates(form, options);
+  const splitHint = useId();
   const built = useMemo(
     () => buildExperiment(form, options, candidates, splits, seed?.reference),
     [form, options, candidates, splits, seed],
   );
-  const periods = built.periods;
-
-  const allowed = new Set(dates);
-  const disabled = (day: Dayjs) => {
-    const text = day.format("YYYY-MM-DD");
-    return (
-      (allowed.size > 0 && !allowed.has(text)) ||
-      (Boolean(form.start) && text <= form.start) ||
-      (Boolean(form.end) && text >= form.end)
-    );
-  };
+  const suggestion = useMemo(
+    () =>
+      seed ? null : comparisonSuggestion(form, options, candidates, "split"),
+    [form, options, candidates, seed],
+  );
+  const dates = comparisonSplitDates(form, options);
+  const longest = Math.max(0, ...form.horizons);
+  const minDays = Math.max(2, longest + 1);
+  const testIndex = dates.indexOf(splits.test);
+  const validationIndex = dates.indexOf(splits.validation);
+  const validTest =
+    testIndex >= 2 * minDays && testIndex <= dates.length - minDays;
+  const validValidation =
+    validationIndex >= minDays && validationIndex <= dates.length - 2 * minDays;
+  const validationDates = dates.filter(
+    (_, index) =>
+      index >= minDays &&
+      index <= (validTest ? testIndex - minDays : dates.length - 2 * minDays),
+  );
+  const testDates = dates.filter(
+    (_, index) =>
+      index >= (validValidation ? validationIndex + minDays : 2 * minDays) &&
+      index <= dates.length - minDays,
+  );
 
   return (
     <>
@@ -277,7 +312,14 @@ function ExperimentForm({
             />
           ) : null}
           <ConfigProvider componentDisabled={Boolean(seed) || waiting}>
-            <DataSection form={form} options={options} update={update} />
+            <DataSection
+              form={form}
+              options={options}
+              update={update}
+              comparison={built.advice}
+              suggestion={suggestion}
+              sourceRefresh={seed ? undefined : sourceRefresh}
+            />
             <UniverseFilters form={form} options={options} update={update} />
           </ConfigProvider>
           <BacktestSection
@@ -285,48 +327,74 @@ function ExperimentForm({
             options={options}
             update={update}
             earliest={built.earliest}
+            comparison={built.advice}
           />
           <Card title="分段">
-            <Typography.Paragraph type="secondary">
-              上方回测区间为总区间。开发段 = 总区间开始 ~
-              验证段前一交易日；验证段 = 验证开始 ~ 测试段前一交易日；测试段 =
-              测试开始 ~ 总区间结束。
+            <Typography.Paragraph id={splitHint} type="secondary">
+              开发、验证和测试依次使用互不重叠的交易日。每段须超过最长评估持有期（
+              {longest} 日），至少 {minDays}{" "}
+              个交易日。总区间之前的预热不计入分段。
             </Typography.Paragraph>
             <Space size={24} wrap>
-              <Form.Item label="验证段开始" style={{ marginBottom: 0 }}>
-                <DatePicker
-                  value={splits.validation ? dayjs(splits.validation) : null}
-                  disabledDate={disabled}
-                  onChange={(day) =>
-                    setSplits((current) => ({
-                      ...current,
-                      validation: day?.format("YYYY-MM-DD") ?? "",
-                    }))
-                  }
-                />
-              </Form.Item>
-              <Form.Item label="测试段开始" style={{ marginBottom: 0 }}>
-                <DatePicker
-                  value={splits.test ? dayjs(splits.test) : null}
-                  disabledDate={(day) =>
-                    disabled(day) ||
-                    (Boolean(splits.validation) &&
-                      day.format("YYYY-MM-DD") <= splits.validation)
-                  }
-                  onChange={(day) =>
-                    setSplits((current) => ({
-                      ...current,
-                      test: day?.format("YYYY-MM-DD") ?? "",
-                    }))
-                  }
-                />
-              </Form.Item>
+              {(
+                [
+                  ["validation", "验证段开始", validationDates],
+                  ["test", "测试段开始", testDates],
+                ] as const
+              ).map(([key, label, available]) => {
+                const first = available[0];
+                const last = available.at(-1);
+                return (
+                  <Form.Item
+                    key={key}
+                    label={label}
+                    htmlFor={`${splitHint}-${key}`}
+                    style={{ marginBottom: 0 }}
+                  >
+                    <DatePicker
+                      id={`${splitHint}-${key}`}
+                      aria-describedby={splitHint}
+                      value={splits[key] ? dayjs(splits[key]) : null}
+                      defaultPickerValue={first ? dayjs(first) : undefined}
+                      minDate={first ? dayjs(first) : undefined}
+                      maxDate={last ? dayjs(last) : undefined}
+                      disabled={!first && !splits[key]}
+                      disabledDate={(day, info) =>
+                        info.type === "date" &&
+                        !available.includes(day.format("YYYY-MM-DD"))
+                      }
+                      onChange={(day) =>
+                        setSplits((current) => ({
+                          ...current,
+                          [key]: day?.format("YYYY-MM-DD") ?? "",
+                        }))
+                      }
+                    />
+                  </Form.Item>
+                );
+              })}
             </Space>
-            {periods ? (
-              <Typography.Paragraph style={{ marginTop: 12, marginBottom: 0 }}>
-                开发 {periods.development.start} ~ {periods.development.end}
-                ；验证 {periods.validation.start} ~ {periods.validation.end}
-                ；测试 {periods.test.start} ~ {periods.test.end}
+            {!validationDates.length || !testDates.length ? (
+              <Typography.Paragraph type="secondary" style={{ marginTop: 12 }}>
+                当前区间没有可选的分段起点。请扩大总区间、缩短最长持有期或清除已选分段日期。
+              </Typography.Paragraph>
+            ) : null}
+            {built.segments.map((period) => (
+              <Typography.Paragraph
+                key={period.name}
+                style={{ marginTop: 8, marginBottom: 0 }}
+              >
+                {period.name} {period.start} 至 {period.end || "未确定"} ·{" "}
+                {period.count} 个交易日
+              </Typography.Paragraph>
+            ))}
+            {splits.validation && splits.test && built.periodIssues.length ? (
+              <Typography.Paragraph
+                type="danger"
+                role="status"
+                style={{ marginTop: 8, marginBottom: 0 }}
+              >
+                {built.periodIssues.join(" ")}
               </Typography.Paragraph>
             ) : null}
           </Card>
@@ -353,6 +421,11 @@ function ExperimentForm({
               </Button>
             }
           >
+            {built.advice.planIssues.map((issue) => (
+              <Typography.Paragraph key={issue} type="danger" role="status">
+                {issue}
+              </Typography.Paragraph>
+            ))}
             <Flex vertical gap={16}>
               {candidates.map((item, index) => (
                 <ConfigProvider

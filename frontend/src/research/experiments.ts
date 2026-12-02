@@ -4,6 +4,7 @@ import type {
   ResearchOptions,
   Neutralization,
 } from "../api/research";
+import { comparisonAdvice } from "./comparisonForm";
 import {
   buildRequest,
   earliestStart,
@@ -26,7 +27,13 @@ export function buildReturnComparison(
   baseline: string,
   common: boolean,
 ) {
-  const errors: string[] = [];
+  const advice = comparisonAdvice(
+    form,
+    options,
+    candidates,
+    common ? "common" : "independent",
+  );
+  const errors = [...advice.errors];
   if (candidates.length < 2 || candidates.length > 8)
     errors.push("对照方案需为2–8个。");
   if (!candidates.some((c) => c.id === baseline))
@@ -98,7 +105,7 @@ export function buildReturnComparison(
             })),
           },
         };
-  return { request, errors: [...new Set(errors)], earliest };
+  return { request, errors: [...new Set(errors)], earliest, advice };
 }
 
 export function buildExperiment(
@@ -108,7 +115,9 @@ export function buildExperiment(
   splits: { validation: string; test: string },
   selection?: SelectionReference,
 ) {
-  const errors: string[] = [];
+  const advice = comparisonAdvice(form, options, candidates, "split");
+  const errors = [...advice.errors];
+  const periodIssues: string[] = [];
   const dates = tradingDates(form, options);
   const previous = (day: string) =>
     dates.filter((value) => value < day).at(-1) ?? "";
@@ -120,7 +129,7 @@ export function buildExperiment(
           test: { start: splits.test, end: form.end },
         }
       : null;
-  if (!periods) errors.push("请设置总区间以及验证段、测试段的开始日期。");
+  if (!periods) periodIssues.push("请设置总区间以及验证段、测试段的开始日期。");
   if (candidates.length < 2 || candidates.length > 8)
     errors.push("候选方案需为 2–8 个。");
   const built = candidates.map((candidate) => {
@@ -145,23 +154,31 @@ export function buildExperiment(
       .filter((value): value is string => Boolean(value))
       .sort()
       .at(-1) ?? null;
-  if (periods) {
-    for (const [name, period] of Object.entries(periods)) {
-      if (
-        !dates.includes(period.start) ||
-        !dates.includes(period.end) ||
-        period.start > period.end
-      )
-        errors.push(
-          `${name === "development" ? "开发" : name === "validation" ? "验证" : "测试"}段须选择数据范围内按先后排列的交易日。`,
-        );
-      const count = dates.filter(
-        (day) => day >= period.start && day <= period.end,
-      ).length;
-      if (base && count <= Math.max(...base.evaluation.horizons))
-        errors.push("每个分段的交易日数须超过最长评估持有期。");
-    }
+  const segments = periods
+    ? [
+        { name: "开发", ...periods.development },
+        { name: "验证", ...periods.validation },
+        { name: "测试", ...periods.test },
+      ].map((period) => ({
+        ...period,
+        count: dates.filter((day) => day >= period.start && day <= period.end)
+          .length,
+      }))
+    : [];
+  const longest = Math.max(0, ...form.horizons);
+  for (const period of segments) {
+    if (
+      !dates.includes(period.start) ||
+      !dates.includes(period.end) ||
+      period.start > period.end
+    )
+      periodIssues.push(`${period.name}段须选择数据范围内按先后排列的交易日。`);
+    else if (longest > 0 && period.count <= longest)
+      periodIssues.push(
+        `${period.name}段有 ${period.count} 个交易日，须超过最长评估持有期 ${longest} 日。请调整分段起点或持有期。`,
+      );
   }
+  errors.push(...periodIssues);
   const fingerprints = built
     .filter(Boolean)
     .map((request) => JSON.stringify(request!.factors));
@@ -194,5 +211,12 @@ export function buildExperiment(
             })),
           },
         };
-  return { request, periods, earliest, errors: [...new Set(errors)] };
+  return {
+    request,
+    segments,
+    periodIssues,
+    earliest,
+    advice,
+    errors: [...new Set(errors)],
+  };
 }

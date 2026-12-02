@@ -317,7 +317,18 @@ export interface FormulaTaskRequest {
   };
 }
 
+export interface WarehouseComparisonLimits {
+  max_stocks: number;
+  max_calendar_days: number;
+  max_sessions: number;
+  max_plan_weight: number;
+  max_weighted_sessions: number;
+  independent_passes: number;
+  paired_or_split_passes: number;
+}
+
 export interface ResearchOptions {
+  comparison_limits?: WarehouseComparisonLimits;
   industry_data?: {
     id: string;
     source: string;
