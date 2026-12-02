@@ -6,13 +6,14 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import select, text
 from test_backtest_lifecycle_postgres import PATH, RUN, inventory, mutate
 from test_backtest_lifecycle_postgres import document as backtest_document
 from test_backtest_lifecycle_postgres import setup as setup_lifecycle
 from test_backtest_purge_postgres import execute as execute_purge
 from test_backtest_purge_postgres import purge_request
 from test_data_updates import CombinedProvider, spec
+from test_dynamic_experiments import pool
 from test_joint_data import Secondary
 
 from finance_quant import backup
@@ -32,7 +33,7 @@ from finance_quant.persistence import database, purge_files
 from finance_quant.persistence.maintenance import write_gate
 from finance_quant.persistence.market import MarketRepository
 from finance_quant.persistence.results import PgResultStore
-from finance_quant.persistence.schema import research_run
+from finance_quant.persistence.schema import dataset, research_run
 from finance_quant.persistence.tasks import PgTaskStore, worker_lock
 
 
@@ -358,3 +359,78 @@ def test_backup_restore_pauses_a_partially_applied_purge(empty_databases, tmp_pa
     final = restored_api.get(PATH + "/lifecycle").json()
     assert final["state"] == "purged" and final["purge"]["items"][0]["outcome"] == "recovered_absent"
     assert inventory(archive) == archive_hashes
+
+
+def test_backup_round_trip_preserves_projected_and_whole_warehouse_results(empty_databases, tmp_path, monkeypatch):
+    source, target = empty_databases
+    storage, restored = tmp_path / "s", tmp_path / "r"
+    configure(monkeypatch, storage, source)
+    command.upgrade(Config("alembic.ini"), "head")
+    data_root, _, request = pool(storage, "market_warehouse", 5)
+    runs = storage / "runs"
+    queue = PgTaskStore(runs, engine=source)
+    repository = MarketRepository(source)
+    store = PgResultStore(runs, engine=source, storage_root=storage)
+    service = TaskService(runs, data_root, task_store=queue)
+    client = TestClient(create_app(result_store=store, task_service=service), base_url="http://127.0.0.1")
+    results = {}
+    for kind in ("whole", "selected"):
+        if kind == "selected":
+            market = client.get("/api/v1/research/options").json()["market_universes"][0]
+            request["data"]["codes"] = market["codes"][:4]
+        submitted = client.post(
+            "/api/v1/research/experiments", json=request, headers={"Idempotency-Key": f"projection-backup-{kind}"}
+        )
+        assert submitted.status_code == 202, submitted.text
+        identifier = submitted.json()["id"]
+        assert queue.claim() == identifier
+        task_worker.run_task(
+            runs,
+            data_root,
+            identifier,
+            task_store=queue,
+            result_store_factory=lambda dataset_id: PgResultStore(
+                runs, engine=source, storage_root=storage, dataset_id=dataset_id
+            ),
+            market_repository=repository,
+            storage_root=storage,
+        )
+        terminal = queue.get(identifier)
+        assert terminal["status"] == "succeeded", terminal
+        result_id = terminal["result"]["experiment_run_id"]
+        data_id = terminal["result"]["dataset_id"]
+        report = client.get(f"/api/v1/experiments/{result_id}/report")
+        assert report.status_code == 200
+        results[kind] = (result_id, data_id, report.content, store.get("experiments", result_id, hydrate=False))
+
+    whole, selected = results["whole"], results["selected"]
+    assert whole[1].startswith("historical-") and not whole[1].startswith("historical-market-projection-")
+    assert selected[1].startswith("historical-market-projection-")
+    assert whole[0] != selected[0]
+    assert whole[3]["metadata"]["data_version"] == selected[3]["metadata"]["data_version"]
+    assert selected[3]["metadata"]["provenance"]["frozen_dataset_id"] == selected[1]
+    projection_path = f"datasets/{selected[1]}/warehouse-projection.json"
+    archive = tmp_path / "b"
+    manifest = backup.create(archive, root=storage, engine=source)
+    assert projection_path in manifest["files"]
+    backup.verify(archive)
+    backup.restore(archive, root=restored, engine=target)
+    assert (storage / projection_path).read_bytes() == (restored / projection_path).read_bytes()
+    recovered_runs = restored / "runs"
+    recovered_store = PgResultStore(recovered_runs, engine=target, storage_root=restored)
+    recovered_service = TaskService(
+        recovered_runs, restored / data_root.relative_to(storage), task_store=PgTaskStore(recovered_runs, engine=target)
+    )
+    recovered = TestClient(
+        create_app(result_store=recovered_store, task_service=recovered_service), base_url="http://127.0.0.1"
+    )
+    with target.connect() as connection:
+        saved = {row.id: row.manifest["kind"] for row in connection.execute(select(dataset.c.id, dataset.c.manifest))}
+    assert saved[whole[1]] == "historical_market_warehouse"
+    assert saved[selected[1]] == "historical_market_projection"
+    for result_id, data_id, report, payload in results.values():
+        assert recovered_store.get("experiments", result_id, hydrate=False) == payload
+        assert recovered.get(f"/api/v1/experiments/{result_id}/report").content == report
+        for row in payload["rows"]:
+            result = recovered_store.get("backtests", row["backtest_run_id"], hydrate=False)
+            assert result["metadata"]["dataset_id"] == data_id

@@ -32,6 +32,7 @@ def run_comparison(
     expected_sha=None,
     prepared_sample=None,
     execution_source: tuple[str, str] | None = None,
+    frozen_dataset_id: str | None = None,
     **_,
 ):
     if prepared_sample is None:
@@ -51,6 +52,7 @@ def run_comparison(
         "financials": config.financials.as_dict() if config.financials else None,
         "sample_sha256": prepared_sample["sample_sha256"],
         "policy": "paired_signal_date_samples_v1",
+        **({"frozen_dataset_id": frozen_dataset_id} if frozen_dataset_id else {}),
     }
     identifier = "return-comparison-" + fingerprint(provenance)
     store = result_store or ResultStore(config.runs_dir)
@@ -91,6 +93,7 @@ def run_comparison(
                             result_store=store,
                             financials=config.financials,
                             references_frozen=not config.neutralization.allow_latest,
+                            frozen_dataset_id=frozen_dataset_id,
                             scoring_universe=prepared_sample["allowed"] if mode == "common" else None,
                         )
                         backtest = store.get("backtests", completed["backtest_run_id"])

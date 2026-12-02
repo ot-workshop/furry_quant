@@ -1,6 +1,7 @@
 import copy
 import json
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pandas as pd
@@ -12,6 +13,7 @@ from test_dynamic_experiments import pool
 from finance_quant.application import experiment_tasks, market_requests
 from finance_quant.application import warehouse_comparison_limits as limits
 from finance_quant.checksums import sha256_bytes
+from finance_quant.persistence.warehouse_projection import publish_market_projection
 from support.fakes import make_app, make_service, run_claimed
 
 URL = "/api/v1/research/experiments"
@@ -301,3 +303,78 @@ def test_selected_oversized_manifest_has_its_own_reason(tmp_path):
         limits.check_warehouse(data, selected, plan, execution=legacy)
     with pytest.raises(ValueError, match="版本不存在或已变化"):
         limits.check_warehouse(data, {**selected, "warehouse_id": "market-" + "0" * 20}, plan)
+
+
+def test_projection_counts_selected_assets_and_freezes_only_its_file_set(tmp_path, monkeypatch):
+    data, root, document = pool(tmp_path, "market_warehouse")
+    raw = (root / "manifest.json").read_bytes()
+    manifest = json.loads(raw)
+    codes = sorted(manifest["assets"])
+    selected = {**document["data"], "codes": codes[:2]}
+    plan = experiment_tasks._plan(document)
+    projection = limits.check_market_projection(data, selected, plan)
+    allowed = len(raw) + len(projection.descriptor) + sum(path.stat().st_size for path, _, _ in projection.files)
+    monkeypatch.setattr(limits, "MAX_WAREHOUSE_BYTES", allowed)
+    with pytest.raises(ValueError, match="整仓冻结字节数"):
+        limits.check_warehouse(data, selected, plan)
+
+    ignored = root / manifest["assets"][codes[-1]]["file"]
+    ignored.unlink()
+    same = limits.check_market_projection(data, {**selected, "codes": list(reversed(selected["codes"]))}, plan)
+    assert same.identifier == projection.identifier
+    assert ignored.resolve() not in {path for path, _, _ in same.files}
+    with monkeypatch.context() as smaller:
+        smaller.setattr(limits, "MAX_WAREHOUSE_BYTES", allowed - 1)
+        with pytest.raises(ValueError, match="所选冻结字节数"):
+            limits.check_market_projection(data, selected, plan)
+    with monkeypatch.context() as full_budget:
+        full_budget.setattr(limits, "MAX_WAREHOUSE_BYTES", 512 * 2**20)
+        changed = limits.check_market_projection(data, {**selected, "codes": codes[1:3]}, plan)
+    assert changed.identifier != projection.identifier
+
+    selected_file = root / manifest["assets"][codes[0]]["file"]
+    selected_file.unlink()
+    with pytest.raises(ValueError, match="invalid file path"):
+        limits.check_market_projection(data, selected, plan)
+
+
+def test_projection_publish_is_atomic_and_detects_corrupt_reuse(tmp_path):
+    data, root, document = pool(tmp_path, "market_warehouse")
+    raw = (root / "manifest.json").read_bytes()
+    manifest = json.loads(raw)
+    codes = sorted(manifest["assets"])[:2]
+    selected = {**document["data"], "codes": codes}
+    projection = limits.check_market_projection(data, selected, experiment_tasks._plan(document))
+    source, relative, _ = next(item for item in projection.files if item[1].parts[0] == "assets")
+    content = source.read_bytes()
+    source.write_bytes(b"\0" * len(content))
+
+    def freeze():
+        return publish_market_projection(projection, tmp_path, max_bytes=limits.MAX_WAREHOUSE_BYTES)
+
+    with pytest.raises(ValueError, match="所选仓库文件校验失败"):
+        freeze()
+    directory = tmp_path / "datasets"
+    assert not (directory / projection.identifier).exists()
+    assert not list(directory.glob("*.staging"))
+    source.write_bytes(content)
+    abandoned = directory / ("." + projection.identifier + ".staging")
+    abandoned.mkdir()
+    (abandoned / "partial").write_text("interrupted")
+    with ThreadPoolExecutor(max_workers=2) as pool_executor:
+        first, second = pool_executor.map(lambda _: freeze(), range(2))
+    assert first == second
+    assert first["manifest"]["codes"] == codes
+    assert first["manifest"]["file_count"] == len(projection.files) + 2
+    assert not abandoned.exists()
+    frozen = first["path"]
+    assert (frozen / "manifest.json").read_bytes() == raw
+    assert (frozen / "warehouse-projection.json").read_bytes() == projection.descriptor
+    assert {path.relative_to(frozen) for path in frozen.rglob("*") if path.is_file()} == {
+        Path("manifest.json"),
+        Path("warehouse-projection.json"),
+        *(item[1] for item in projection.files),
+    }
+    (frozen / relative).write_bytes(b"broken")
+    with pytest.raises(ValueError, match="已冻结股票池文件校验失败"):
+        freeze()

@@ -46,6 +46,7 @@ def run_experiment(
     factor_selection=None,
     comparison_sample=None,
     comparison_source: tuple[str, str] | None = None,
+    frozen_dataset_id: str | None = None,
 ) -> dict:
     """Run development/validation for every candidate, lock the choice, then test it once.
 
@@ -63,6 +64,7 @@ def run_experiment(
             expected_sha=expected_sha,
             prepared_sample=comparison_sample,
             execution_source=comparison_source,
+            frozen_dataset_id=frozen_dataset_id,
         )
     candidate_coverage = None
     if dynamic_request is None:
@@ -92,6 +94,7 @@ def run_experiment(
         "data_checksums": manifest.get("files", {"manifest_sha256": manifest.get("manifest_sha256")}),
         "plan": plan.as_dict(),
         "shared_parameters": shared,
+        **({"frozen_dataset_id": frozen_dataset_id} if frozen_dataset_id else {}),
         **({"financial_version": config.financials.version} if config.financials else {}),
     }
     if factor_selection is not None:
@@ -149,6 +152,7 @@ def run_experiment(
                             result_store=store,
                             financials=config.financials,
                             references_frozen=not config.neutralization.allow_latest,
+                            frozen_dataset_id=frozen_dataset_id,
                         )
                         backtest = {"run_id": completed["backtest_run_id"], "factor_run_id": completed["factor_run_id"]}
                         diagnostic = {
