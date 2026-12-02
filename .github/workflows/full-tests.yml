@@ -41,7 +41,7 @@ jobs:
       - name: Test shipped image and complete backup restore in isolated services
         run: docker compose -f docker-compose.test.yaml up --build --abort-on-container-exit --exit-code-from test
 
-      - name: Verify all six PostgreSQL backup integration cases executed without skipping
+      - name: Verify all seven PostgreSQL backup integration cases executed without skipping
         run: |
           PROOF="$RUNNER_TEMP/fq-purge-backup-proof"
           install -d -m 0777 "$PROOF"
@@ -68,7 +68,7 @@ jobs:
               tname = case.attrib.get("name")
               print(f"  [{status}] {cname}::{tname}")
           print(f"PostgreSQL backup integration summary: tests={tests}, skipped={skipped}, failures={failures}, errors={errors}")
-          assert tests == 6, f"Expected 6 backup integration cases, got {tests}"
+          assert tests == 7, f"Expected 7 backup integration cases, got {tests}"
           assert skipped == 0, f"Required backup integration tests were skipped ({skipped})"
           assert failures == 0 and errors == 0
           evidence = Path("/purge-proof")
