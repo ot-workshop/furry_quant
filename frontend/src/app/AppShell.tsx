@@ -26,6 +26,7 @@ import {
   MoonOutlined,
   PlusCircleOutlined,
   SunOutlined,
+  ThunderboltOutlined,
   TranslationOutlined,
   UnorderedListOutlined,
 } from "@ant-design/icons";
@@ -79,6 +80,12 @@ function menuItems(section: Section): MenuProps["items"] {
           icon: <TranslationOutlined />,
           label: factorLink("formula-from-text", "中文转公式"),
         },
+        {
+          key: "formula-generate",
+          className: "factor-nav-item",
+          icon: <ThunderboltOutlined />,
+          label: factorLink("formula-generate", "自动生成候选"),
+        },
       ],
     },
     {
@@ -105,6 +112,7 @@ const TARGETS: Record<Section, string> = {
   research: paths.newResearch(),
   formulas: paths.formulas(),
   "formula-from-text": paths.formulaFromText(),
+  "formula-generate": paths.formulaGenerate(),
   "forward-registrations": paths.forwardRegistrations(),
   tasks: paths.tasks(),
   backtests: paths.backtests(),
@@ -114,6 +122,11 @@ const TARGETS: Record<Section, string> = {
   compare: paths.compare(),
   data: paths.data(),
 };
+const FACTOR_SECTIONS = new Set<Section>([
+  "formulas",
+  "formula-from-text",
+  "formula-generate",
+]);
 
 function ThemeSwitch() {
   const { mode, setMode, name, redUp, setRedUp } = useTheme();
@@ -181,7 +194,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   };
   const go: MenuProps["onClick"] = ({ key, domEvent }) => {
     const path = TARGETS[key as Section];
-    if (key === "formulas" || key === "formula-from-text") {
+    if (FACTOR_SECTIONS.has(key as Section)) {
       if (
         domEvent.metaKey ||
         domEvent.ctrlKey ||

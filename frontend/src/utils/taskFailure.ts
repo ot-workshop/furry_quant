@@ -5,6 +5,7 @@ export const TASK_STAGE_LABELS: Record<string, string> = {
   factors: "计算因子",
   backtest: "回测",
   evaluation: "因子评估",
+  publish: "发布结果",
   experiment: "方案比较",
   download: "下载数据",
 };

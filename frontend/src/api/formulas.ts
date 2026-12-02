@@ -37,6 +37,7 @@ export interface SavedFormula extends ValidatedFormula {
   expression: FormulaInput;
   removed: boolean;
   created_at: string;
+  template_source?: SavedSearchSource;
 }
 
 export interface FormulaSource {
@@ -46,16 +47,116 @@ export interface FormulaSource {
   source: string;
   formula_id: string;
   expression: FormulaInput;
+  template_source?: SavedSearchSource;
 }
 
 export interface FormulaPreview {
   formula_id: string;
   data_version: string;
+  source?: SearchSource;
   rows: {
     date: string;
     instrument: string;
     value: number | null;
     reason: string | null;
+  }[];
+}
+
+export interface FormulaSearchSelection {
+  search_task_id: string;
+  formula_id: string;
+}
+
+export interface FormulaSearchSample {
+  sample_id: string;
+  is_synthetic: boolean;
+  start: string;
+  end: string;
+  codes: string[];
+  sessions: number;
+  benchmark: string;
+  data_version: string;
+  snapshot_sha256: string;
+  plan_sha256: string;
+  evidence_sha256: string;
+}
+
+export interface FormulaSearchBudget {
+  version: number;
+  rules_version: number;
+  candidate_count: number;
+  fold_count: number;
+  trial_limit: number;
+  wall_seconds: number;
+}
+
+export interface FormulaSearchInputs {
+  sample: FormulaSearchSample;
+  budget: FormulaSearchBudget;
+}
+
+interface SearchOptions {
+  available: boolean;
+  reason: string | null;
+  samples: FormulaSearchSample[];
+  budget: FormulaSearchBudget;
+}
+
+export interface SearchSource
+  extends FormulaSearchInputs,
+    FormulaSearchSelection {
+  rolling_id: string;
+  trials_sha256: string;
+  selection_sha256: string;
+  result_sha256: string;
+}
+
+interface SavedSearchSource extends SearchSource {
+  preview_task_id: string;
+}
+
+export interface SearchCandidate {
+  formula_id: string;
+  template: string;
+  window: number;
+  expression: string;
+  can_preview: boolean;
+  folds: {
+    fold: number;
+    common_valid_dates: number | null;
+    mean_rank_ic: number | null;
+    status: string;
+    reason: string | null;
+  }[];
+}
+
+export interface FormulaSearchResult extends FormulaSearchInputs {
+  outcome: "complete" | "no_comparable_candidates" | "incomplete";
+  rolling_id: string | null;
+  trials_sha256: string | null;
+  selection_sha256: string | null;
+  result_sha256: string | null;
+  elapsed_seconds: number | null;
+  completed_trials: number;
+  unexecuted_trials: number;
+  interrupted_trials: number;
+  candidates: SearchCandidate[];
+  folds: {
+    fold: number;
+    train: [string, string];
+    validation: [string, string];
+    test: [string, string];
+    held_out: {
+      winner: string | null;
+      reason?: string;
+      metrics?: { total_return?: number | null; max_drawdown?: number | null };
+    } | null;
+  }[];
+  enumeration: {
+    status: string;
+    template: string;
+    window: number;
+    reason?: string | null;
   }[];
 }
 
@@ -80,6 +181,10 @@ export const formulaApi = {
     request<{ read_only: boolean }>("/health", { signal }),
   draftStatus: (signal: AbortSignal) =>
     request<{ available: boolean }>("/formulas/draft/status", { signal }),
+  searchOptions: (signal: AbortSignal) =>
+    request<SearchOptions>("/formulas/search/options", { signal }),
+  startSearch: (sampleId: string, key: string) =>
+    write<ResearchTask>("/formulas/search", { sample_id: sampleId }, key),
   generateDraft: (description: string, signal: AbortSignal) =>
     request<DraftResult>("/formulas/draft", {
       method: "POST",
@@ -91,8 +196,12 @@ export const formulaApi = {
       method: "POST",
       body: { expression },
     }),
-  save: (body: FormulaMutation, key: string) =>
-    write<SavedFormula>("/formulas", body, key),
+  save: (
+    body:
+      | FormulaMutation
+      | (FormulaSearchSelection & { name: string; preview_task_id: string }),
+    key: string,
+  ) => write<SavedFormula>("/formulas", body, key),
   edit: (
     id: string,
     body: FormulaMutation & { revision: number },
@@ -101,7 +210,9 @@ export const formulaApi = {
   remove: (id: string, revision: number, key: string) =>
     write<SavedFormula>(`${entry(id)}/remove`, { revision }, key),
   preview: (
-    body: { expression: FormulaInput; snapshot_id: string },
+    body:
+      | { expression: FormulaInput; snapshot_id: string }
+      | FormulaSearchSelection,
     key: string,
   ) => write<ResearchTask>("/formulas/preview", body, key),
   run: (

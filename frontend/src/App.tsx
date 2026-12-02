@@ -6,6 +6,7 @@ import { Loading } from "./components/ui";
 const DashboardPage = lazy(() => import("./pages/DashboardPage"));
 const ResearchNewPage = lazy(() => import("./pages/ResearchNewPage"));
 const FormulaLibraryPage = lazy(() => import("./pages/FormulaLibraryPage"));
+const FormulaSearchPage = lazy(() => import("./pages/FormulaSearchPage"));
 const ForwardRegistrationNewPage = lazy(
   () => import("./pages/ForwardRegistrationNewPage"),
 );
@@ -63,6 +64,13 @@ function Page({
       if (first === "new") return <ForwardRegistrationNewPage />;
       return (
         <ForwardRegistrationsPage id={first} page={route.search.get("page")} />
+      );
+    case "formula-generate":
+      return (
+        <FormulaSearchPage
+          taskId={route.search.get("task")}
+          previewId={route.search.get("preview")}
+        />
       );
     case "backtests":
       return first ? (
