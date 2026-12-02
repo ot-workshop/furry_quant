@@ -111,20 +111,22 @@ export default function FormulaDraftPanel({
         <Flex gap={8} wrap className="formula-actions">
           <Button
             ref={generateButton}
-            aria-label="生成草稿"
-            loading={pending}
+            aria-label={error ? "重试生成草稿" : "生成草稿"}
             disabled={
-              editorBusy || capability.refreshing || !description.trim()
+              pending ||
+              editorBusy ||
+              capability.refreshing ||
+              !description.trim()
             }
             onClick={generate}
           >
-            生成草稿
+            {error ? "重试生成草稿" : "生成草稿"}
           </Button>
           {pending ? (
             <Button
               onClick={() => {
                 reset();
-                generateButton.current?.focus();
+                requestAnimationFrame(() => generateButton.current?.focus());
               }}
             >
               停止等待
@@ -148,7 +150,11 @@ export default function FormulaDraftPanel({
             手写公式
           </AppLink>
           {!available ? (
-            <Button loading={capability.refreshing} onClick={capability.reload}>
+            <Button
+              aria-label="重新检查配置"
+              disabled={capability.refreshing}
+              onClick={capability.reload}
+            >
               重新检查配置
             </Button>
           ) : null}

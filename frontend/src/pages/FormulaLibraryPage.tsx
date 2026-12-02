@@ -134,13 +134,7 @@ export default function FormulaLibraryPage({
           )
         ) : (
           <FormulaEditor
-            key={
-              selected
-                ? `${selected.id}:${selected.revision}`
-                : fromText
-                  ? "draft"
-                  : "new"
-            }
+            key={selected ? `${selected.id}:${selected.revision}` : "new"}
             entry={selected}
             latest={latest}
             versions={versions}

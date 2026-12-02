@@ -212,9 +212,8 @@ def test_late_response_and_clarification_leave_editor_intact(engine, library, tm
         assert left.value.finished() is None
         page.go_back()
         expect(description).to_have_value(RETURN_IDEA)
-        expect(formula).to_have_value("")
+        expect(formula).to_have_value("close / open - 1")
         expect(button(page, "使用此草稿")).to_have_count(0)
-        formula.fill("close / open - 1")
 
         description.fill(ambiguous)
         activate(page, generate, False)
@@ -237,7 +236,7 @@ def test_late_response_and_clarification_leave_editor_intact(engine, library, tm
 def test_recheck_and_retry_are_explicit(engine, library, tmp_path, browser):
     release = Event()
     with (
-        inference_server({RETURN_IDEA: ModelReply.draft(RETURN_FORMULA, gate=release)}, timeout=1) as (model, received),
+        inference_server({RETURN_IDEA: ModelReply.draft(RETURN_FORMULA, gate=release)}, timeout=4) as (model, received),
         serve(engine, tmp_path, data_root=tmp_path / "data", formula_inference=model) as origin,
         browser.new_context(viewport={"width": 390, "height": 800}) as context,
     ):
@@ -252,12 +251,19 @@ def test_recheck_and_retry_are_explicit(engine, library, tmp_path, browser):
         expect(generate).to_be_enabled()
         expect(description).to_have_value(RETURN_IDEA)
         assert received == []
-        generate.press("Enter")
+        with page.expect_response(lambda response: response.url.endswith(FORMULAS + "/draft")) as timeout:
+            generate.press("Enter")
+        assert timeout.value.status == 504
+        assert len(received) == 1, "First request must reach the deliberately blocked model"
         expect(page.get_by_text("模型响应超时。", exact=False)).to_be_visible()
         expect(page.get_by_role("link", name="手写公式", exact=True)).to_be_visible()
         expect(description).to_have_value(RETURN_IDEA)
         release.set()
-        generate.press("Enter")
+        retry = button(page, "重试生成草稿")
+        expect(retry).to_be_enabled()
+        with page.expect_response(lambda response: response.url.endswith(FORMULAS + "/draft")) as retried:
+            retry.press("Enter")
+        assert retried.value.status == 200
         expect(page.get_by_text("草稿已生成", exact=True)).to_be_visible()
         assert len(received) == 2
         assert storage_counts(engine) == (0, 0, 0)
@@ -274,10 +280,16 @@ def test_unconfigured_model_keeps_handwriting_available(engine, library, tmp_pat
             recheck = button(page, "重新检查配置")
             status_url = f"**{FORMULAS}/draft/status"
             page.route(status_url, lambda route: route.fulfill(status=503), times=1)
-            recheck.press("Enter")
+            expect(recheck).to_be_enabled()
+            with page.expect_response(lambda response: response.url.endswith(FORMULAS + "/draft/status")) as failed:
+                recheck.press("Enter")
+            assert failed.value.status == 503
             expect(page.get_by_text("暂时无法确认推理配置", exact=False)).to_be_visible()
             expect(description).to_have_value(MEAN_IDEA)
-            recheck.press("Enter")
+            expect(recheck).to_be_enabled()
+            with page.expect_response(lambda response: response.url.endswith(FORMULAS + "/draft/status")) as repeated:
+                recheck.press("Enter")
+            assert repeated.value.status == 200
             expect(page.get_by_text("当前未配置推理服务。", exact=False)).to_be_visible()
             expect(description).to_have_value(MEAN_IDEA)
             fit(page)
@@ -288,14 +300,21 @@ def test_unconfigured_model_keeps_handwriting_available(engine, library, tmp_pat
             button(page, "手写公式").press("Enter")
             expect(page.get_by_role("textbox", name="表达式", exact=True)).to_be_focused()
             page.get_by_role("textbox", name="表达式", exact=True).fill("close")
+            name = page.get_by_role("textbox", name="公式名称", exact=True)
+            name.fill("保留的手写公式")
             button(page, "校验表达式").press("Enter")
             expect(page.get_by_text("表达式校验通过", exact=True)).to_be_visible()
             page.get_by_role("link", name="中文转公式", exact=True).press("Enter")
             expect(description).to_have_value(MEAN_IDEA)
+            expression = page.get_by_role("textbox", name="表达式", exact=True)
+            expect(expression).to_have_value("close")
+            expect(name).to_have_value("保留的手写公式")
             page.go_back()
             expect(page).to_have_url(origin + "/formulas")
+            expect(expression).to_have_value("close")
             page.go_forward()
             expect(description).to_have_value(MEAN_IDEA)
+            expect(expression).to_have_value("close")
             for path in (FROM_TEXT + "/unknown", "/factor-build/unknown", "/api/v1/unknown", "/assets/missing.js"):
                 assert page.request.get(origin + path).status == 404
             assert storage_counts(engine) == (0, 0, 0)
