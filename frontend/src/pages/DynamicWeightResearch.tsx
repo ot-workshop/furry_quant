@@ -25,6 +25,7 @@ import {
   formFromRequest,
   pruneFactors,
   requiredHistory,
+  requiresFinancialVersion,
   tradingDates,
   type FormState,
 } from "../research/form";
@@ -133,12 +134,20 @@ export default function DynamicWeightResearch({
   onSubmit,
   submitting,
   error,
+  financialVersionChanged,
+  refreshingFinancials,
+  refreshError,
+  onRefreshFinancialVersion,
 }: {
   options: ResearchOptions;
   seed?: DynamicWeightRequest;
   onSubmit: (request: DynamicWeightRequest) => void;
   submitting: boolean;
   error: string | null;
+  financialVersionChanged: boolean;
+  refreshingFinancials: boolean;
+  refreshError: string | null;
+  onRefreshFinancialVersion: () => void;
 }) {
   const dynamic = options.dynamic_weights;
   const fixedOptions = useMemo(
@@ -174,16 +183,24 @@ export default function DynamicWeightResearch({
     );
 
   const patch = (change: Partial<FormState>) =>
-    setForm((current) => pruneFactors({ ...current, ...change }, fixedOptions));
+    setForm((current) => ({ ...current, ...change }));
   const dates = tradingDates(form, fixedOptions);
   const selected = dates.filter((day) => day >= form.start && day <= form.end);
   const suggestedHoldout =
     selected[Math.max(1, Math.floor(selected.length * 0.75))];
-  const settings = buildRequest({ ...form, horizons: [1] }, fixedOptions, []);
+  const settings = buildRequest({ ...form, horizons: [1] }, fixedOptions, [], {
+    allowFinancialScoreFill: true,
+  });
   const snapshot = fixedOptions.snapshots.find(
     (item) => item.id === form.snapshotId,
   );
   const enabled = form.factors.filter((row) => row.enabled);
+  const usesFinancials = fixedOptions.factor_definitions.some(
+    (definition) =>
+      requiresFinancialVersion(definition) &&
+      enabled.some((row) => row.name === definition.name),
+  );
+  const displayedFinancialVersion = options.financial_data?.version ?? null;
   const cap = rules.maximum_weight ?? (enabled.length <= 2 ? 0.7 : 0.35);
   const warmup = requiredHistory(form, fixedOptions.factor_definitions) ?? 1;
   const startIndex = dates.indexOf(form.start);
@@ -217,12 +234,16 @@ export default function DynamicWeightResearch({
     base &&
     base.data.mode === "snapshot" &&
     selected.length >= 2 &&
-    !problems.length
+    !problems.length &&
+    !(usesFinancials && financialVersionChanged)
       ? {
           name: base.name,
           data: base.data,
           backtest: base.backtest,
           factors: base.factors,
+          ...(usesFinancials
+            ? { financial_version: displayedFinancialVersion }
+            : {}),
         }
       : null;
 
@@ -348,12 +369,35 @@ export default function DynamicWeightResearch({
           </span>
           <span>
             财务{" "}
-            {options.financial_data?.version ? (
-              <MonoId value={options.financial_data.version} />
+            {!usesFinancials ? (
+              "未使用财报"
+            ) : displayedFinancialVersion ? (
+              <MonoId value={displayedFinancialVersion} />
             ) : (
               "未发布财务版本"
             )}
           </span>
+          {usesFinancials && financialVersionChanged && (
+            <Alert
+              type="warning"
+              showIcon
+              title="当前财务版本已更新"
+              description={
+                <Flex vertical align="start" gap={8}>
+                  <span>
+                    {refreshError ?? "刷新后确认新版，再提交三组对照。"}
+                  </span>
+                  <Button
+                    size="small"
+                    loading={refreshingFinancials}
+                    onClick={onRefreshFinancialVersion}
+                  >
+                    刷新财务版本
+                  </Button>
+                </Flex>
+              }
+            />
+          )}
           <span>
             区间 {form.start || "—"} 至 {form.end || "—"}，留出自{" "}
             {holdout ?? suggestedHoldout ?? "—"}

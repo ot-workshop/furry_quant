@@ -241,6 +241,7 @@ export interface DynamicWeightRules {
 
 export interface DynamicWeightRequest {
   weight_mode: "dynamic_weights";
+  financial_version?: string | null;
   name: string;
   data: SnapshotData;
   backtest: ResearchBacktest;

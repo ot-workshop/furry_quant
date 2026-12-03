@@ -15,7 +15,7 @@ from finance_quant.application.research_requests import (
     MAX_CODES,
     builtin_factor,
     lookup_snapshot_meta,
-    pin_financials,
+    pin_displayed_financials,
     require_financial_coverage,
 )
 from finance_quant.application.task_context import financial_binding, prepare_bound_snapshot
@@ -32,7 +32,7 @@ from finance_quant.research.dynamic_weights import (
     train_schedule,
 )
 from finance_quant.research.execution_policy import rebalance_dates
-from finance_quant.research.factor_library import describe_spec
+from finance_quant.research.factor_library import describe_spec, uses_financials
 from finance_quant.research.fundamentals import financial_provenance, fundamentals_for
 from finance_quant.research.monthly_weights import build_test_signals, top_codes
 from finance_quant.research.registry import FactorConfig
@@ -59,6 +59,7 @@ def _inputs(document):
         "rules",
         "holding_sessions",
         "holdout_start",
+        "financial_version",
     }:
         raise ValueError("动态权重对照请求包含未知参数")
     backtest = document.get("backtest")
@@ -121,7 +122,11 @@ def submit_dynamic_weights(service, document, key):
         raise ValueError("回测起止日期须在快照范围内，且至少包含两个交易日")
     if holdout is not None and not backtest.start < holdout <= backtest.end:
         raise ValueError("留出起点须晚于回测开始且位于回测区间")
-    binding = pin_financials(factors, service.data_root)
+    binding = None
+    if uses_financials(factors):
+        if "financial_version" not in document:
+            raise ValueError("请确认表单显示的财务版本后提交")
+        binding = pin_displayed_financials(factors, service.data_root, document["financial_version"])
     require_financial_coverage(binding, pool.codes, factors)
     execution = {
         "mode": DYNAMIC_WEIGHT_MODE,

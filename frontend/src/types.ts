@@ -1,3 +1,5 @@
+import type { ResearchFactor } from "./api/research";
+
 export interface Overview {
   mode: string;
   notice: string;
@@ -937,6 +939,7 @@ export interface DynamicWeightComparison {
   task_id: string | null;
   rebalance_frequency: "daily" | "weekly" | "monthly";
   configuration: {
+    factors: Array<Pick<ResearchFactor, "name" | "id" | "missing_policy">>;
     factor_labels: Record<string, string>;
     holding_sessions: number;
   };

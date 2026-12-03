@@ -6,6 +6,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from finance_quant.application.research_requests import pin_displayed_financials
+from finance_quant.data.financials import FinancialStore
 from finance_quant.research.dynamic_weights import (
     WeightRules,
     month_schedule,
@@ -15,6 +17,7 @@ from finance_quant.research.dynamic_weights import (
     weighted_statistics,
 )
 from finance_quant.research.registry import FactorConfig, FactorSpec
+from finance_quant.task_contracts import FinancialVersionChanged
 
 
 def test_projection_meets_all_bounds_without_post_normalization():
@@ -74,7 +77,8 @@ def test_monthly_clock_and_holdout_use_exchange_sessions():
     assert april["embargo_exit_from"] == "2024-02-29"
 
 
-def test_training_excludes_future_open_perturbations_throughout_holdout():
+@pytest.fixture
+def training_market():
     sessions = pd.bdate_range("2023-01-02", "2024-02-02")
     rng = np.random.default_rng(121)
     # Independent synthetic price paths yield nonconstant stock and label ranks.
@@ -96,6 +100,11 @@ def test_training_excludes_future_open_perturbations_throughout_holdout():
         ignore_index=True,
     )
     market["open"] = market.close * 0.998
+    return sessions, market
+
+
+def test_training_excludes_future_open_perturbations_throughout_holdout(training_market):
+    sessions, market = training_market
     held = "2023-12-01"
     months = month_schedule(sessions, "2023-11-01", "2024-01-31", held, 30)
     factors = FactorConfig((FactorSpec("momentum", 0.5, 10), FactorSpec("volatility", 0.5, 8)))
@@ -108,3 +117,41 @@ def test_training_excludes_future_open_perturbations_throughout_holdout():
     assert all(period["valid_signal_days"] >= 10 for period in original)
     for period in original:
         assert all(item["exit_date"] < held for item in period["observations"])
+
+
+@pytest.mark.parametrize(("policy", "score"), [("zero", 0.0), ("neutral", 50.0)])
+def test_execution_fills_missing_financial_scores_without_training_on_them(training_market, policy, score):
+    sessions, market = training_market
+    months = month_schedule(sessions, "2023-11-01", "2023-11-30", "2023-11-20", 30)
+    factors = FactorConfig((FactorSpec("momentum", 0.5, 10), FactorSpec("value", 0.5, missing_policy=policy)))
+    rules = WeightRules.parse({"window_sessions": 30, "minimum_common_days": 10}, factors.weights)
+    history, _, training = train_schedule(market, sessions, factors, None, months, 1, rules)
+
+    signal = months[0]["signal_date"]
+    rows = [row for (day, _), row in history.items() if day == signal]
+    assert len(rows) == 8
+    assert all(row["raw"]["value"] is None for row in rows)
+    assert all(row["scores"]["value"] == score for row in rows)
+    assert all(row["factor_details"]["value"]["imputed"] for row in rows)
+    assert training[0]["observations"] == []
+    assert training[0]["row_exclusions"]["missing_factor_value"] > 0
+    assert training[0]["fallback_reason"] == "insufficient_common_days"
+
+
+def test_displayed_financial_version_is_checked_against_one_pointer_read(tmp_path, monkeypatch):
+    factors = FactorConfig((FactorSpec("momentum", 0.5, 10), FactorSpec("value", 0.5, missing_policy="neutral")))
+    displayed, promoted = "a" * 24, "b" * 24
+    pointer = iter(({"id": displayed}, {"id": promoted}, None))
+    monkeypatch.setattr(FinancialStore, "current", lambda _: next(pointer))
+
+    binding = pin_displayed_financials(factors, tmp_path, displayed)
+    assert binding is not None and binding.version == displayed
+    with pytest.raises(FinancialVersionChanged):
+        pin_displayed_financials(factors, tmp_path, displayed)
+    assert pin_displayed_financials(factors, tmp_path, None) is None
+
+
+def test_missing_version_cannot_submit_a_required_financial_factor(tmp_path):
+    factors = FactorConfig((FactorSpec("momentum", 0.5, 10), FactorSpec("value", 0.5, missing_policy="exclude")))
+    with pytest.raises(ValueError, match="需要财务数据"):
+        pin_displayed_financials(factors, tmp_path, None)

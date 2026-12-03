@@ -317,9 +317,12 @@ export function factorAvailable(
   definition: FactorDefinition,
   coverage: { covered: number; total: number } | null,
   hasFinancialVersion: boolean,
+  allowFinancialScoreFill = false,
 ): boolean {
   return (
     !requiresFinancialVersion(definition) ||
+    (allowFinancialScoreFill &&
+      FILLABLE_FINANCIAL_FACTORS.has(definition.name)) ||
     (hasFinancialVersion && factorFitsCoverage(definition, coverage))
   );
 }
@@ -946,6 +949,7 @@ export function buildRequest(
   form: FormState,
   options: ResearchOptions,
   currentFormulas?: SavedResearchFormula[],
+  { allowFinancialScoreFill = false } = {},
 ): BuildResult {
   const errors: string[] = [];
   const name = form.name.trim();
@@ -984,12 +988,17 @@ export function buildRequest(
     );
   const blocked = form.factors
     .filter((row) => row.enabled)
-    .map((row) => options.factor_definitions.find((d) => d.name === row.name))
-    .filter(
-      (definition): definition is FactorDefinition =>
-        definition !== undefined &&
-        !factorAvailable(definition, coverage, hasFinancialVersion),
-    );
+    .flatMap((row) => {
+      const definition = options.factor_definitions.find(
+        (item) => item.name === row.name,
+      );
+      const allowFill =
+        allowFinancialScoreFill && row.missingPolicy !== "exclude";
+      return definition &&
+        !factorAvailable(definition, coverage, hasFinancialVersion, allowFill)
+        ? [definition]
+        : [];
+    });
   if (blocked.length) {
     const names = blocked.map((definition) => definition.label).join("、");
     errors.push(

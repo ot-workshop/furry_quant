@@ -159,6 +159,7 @@ export function FactorSection({
       definition,
       coverage,
       hasFinancialVersion,
+      builtinsOnly,
     );
     return (
       <div className="factor-row" key={row.key}>
@@ -169,7 +170,9 @@ export function FactorSection({
             disabled={!available && !row.enabled}
             aria-label={label}
             aria-describedby={
-              !hasFinancialVersion && requiresFinancialVersion(definition)
+              !hasFinancialVersion &&
+              !available &&
+              requiresFinancialVersion(definition)
                 ? financialVersionHintId
                 : undefined
             }
@@ -264,8 +267,7 @@ export function FactorSection({
             </Tooltip>
           ) : null}
           <Space size={0}>
-            {!builtinsOnly &&
-            ["value", "gross_margin_ttm"].includes(row.name) ? (
+            {["value", "gross_margin_ttm"].includes(row.name) ? (
               <FactorMissingPolicy
                 label={definition.label}
                 value={row.missingPolicy}
@@ -330,7 +332,11 @@ export function FactorSection({
           type="info"
           showIcon
           style={{ marginBottom: 12 }}
-          title={FINANCIAL_VERSION_REQUIRED}
+          title={
+            builtinsOnly
+              ? "暂无财务版本。盈利收益率和毛利率可按所选策略处理缺失。"
+              : FINANCIAL_VERSION_REQUIRED
+          }
         />
       ) : coverage ? (
         <Alert

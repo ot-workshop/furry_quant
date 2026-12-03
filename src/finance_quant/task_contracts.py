@@ -29,6 +29,10 @@ class TaskConflict(ValueError):
     pass
 
 
+class FinancialVersionChanged(TaskConflict):
+    """The displayed financial catalog no longer matches the current version."""
+
+
 class TaskStore(Protocol):
     """Storage operations needed by the task submission service."""
 

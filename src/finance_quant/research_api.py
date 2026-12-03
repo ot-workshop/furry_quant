@@ -5,6 +5,7 @@ from dataclasses import asdict
 from functools import partial
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from filelock import Timeout
 from starlette.concurrency import run_in_threadpool
 
@@ -17,7 +18,7 @@ from finance_quant.application.research_requests import research_options
 from finance_quant.data.financials import financial_root
 from finance_quant.data.industries import industry_root
 from finance_quant.research.dynamic_weights import WeightRules
-from finance_quant.task_contracts import BACKTEST_PURGE_KIND, TaskConflict
+from finance_quant.task_contracts import BACKTEST_PURGE_KIND, FinancialVersionChanged, TaskConflict
 from finance_quant.web.write_requests import research_json, research_write_gate
 
 RESULT_TASK_KINDS = {"research", "experiment", BACKTEST_PURGE_KIND}
@@ -218,6 +219,8 @@ def research_router(service, *, result_store=None):
         key = request.headers.get("idempotency-key", "")
         try:
             return await run_in_threadpool(submit, document, key)
+        except FinancialVersionChanged as error:
+            return JSONResponse({"code": "financial_version_changed", "detail": str(error)}, status_code=409)
         except TaskConflict as error:
             raise HTTPException(409, str(error)) from None
         except (ValueError, TypeError) as error:

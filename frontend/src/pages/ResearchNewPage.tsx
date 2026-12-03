@@ -132,6 +132,10 @@ function ResearchForm({
     "fixed" | "monthly" | "dynamic_weights"
   >("fixed");
   const [dynamicSeed, setDynamicSeed] = useState<DynamicWeightRequest>();
+  const [dynamicOptions, setDynamicOptions] = useState<ResearchOptions>();
+  const [financialVersionChanged, setFinancialVersionChanged] = useState(false);
+  const [refreshingFinancials, setRefreshingFinancials] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [monthly, setMonthly] = useState<
     Pick<MonthlyWeightRequest, "name" | "backtest">
   >({
@@ -217,7 +221,14 @@ function ResearchForm({
       message.success(`已提交「${task.name}」，正在排队运行`);
       navigate(paths.tasks(task.id));
     } catch (error) {
-      setSubmitError(describeError(error));
+      if (
+        error instanceof ApiError &&
+        error.code === "financial_version_changed"
+      ) {
+        setFinancialVersionChanged(true);
+      } else {
+        setSubmitError(describeError(error));
+      }
       if (
         error instanceof ApiError &&
         error.status === 409 &&
@@ -227,6 +238,19 @@ function ResearchForm({
         formulaCatalog.reload();
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function refreshFinancialVersion() {
+    setRefreshingFinancials(true);
+    setRefreshError(null);
+    try {
+      setDynamicOptions(await researchApi.options());
+      setFinancialVersionChanged(false);
+    } catch (error) {
+      setRefreshError(describeError(error));
+    } finally {
+      setRefreshingFinancials(false);
     }
   }
 
@@ -258,8 +282,12 @@ function ResearchForm({
         <Flex vertical gap={16}>
           {modePicker}
           <DynamicWeightResearch
-            options={options}
+            options={dynamicOptions ?? options}
             seed={dynamicSeed}
+            financialVersionChanged={financialVersionChanged}
+            refreshingFinancials={refreshingFinancials}
+            refreshError={refreshError}
+            onRefreshFinancialVersion={() => void refreshFinancialVersion()}
             onSubmit={(request) => void submit(request)}
             submitting={submitting}
             error={submitError}

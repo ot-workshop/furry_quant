@@ -28,6 +28,25 @@
   padding-inline-start: 1.25rem;
 }
 
+@media (max-width: 420px) {
+  .dynamic-weight-study .research-cost-mode {
+    max-width: 100%;
+  }
+
+  .dynamic-weight-study .research-cost-mode .ant-segmented-item {
+    min-width: 0;
+  }
+
+  .dynamic-weight-study .research-cost-mode .ant-segmented-item-label {
+    display: grid;
+    height: 100%;
+    align-content: center;
+    padding-block: 4px;
+    line-height: 20px;
+    white-space: normal;
+  }
+}
+
 .dynamic-weight-result .dynamic-weight-result-controls {
   display: flex;
   gap: 12px;

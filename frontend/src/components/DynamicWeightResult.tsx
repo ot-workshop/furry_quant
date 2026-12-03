@@ -14,6 +14,7 @@ import { useApiResource } from "../hooks/useApiResource";
 import type { DynamicWeightComparison } from "../types";
 import { formatDateTime, formatNumber, formatPercent } from "../utils/format";
 import { DynamicWeightEquityChart } from "./charts";
+import { MISSING_POLICY_LABELS } from "./FactorMissingPolicy";
 import { AppLink, ErrorState, Loading, MonoId, TableScroll } from "./ui";
 import "../pages/monthlyWeightResearch.css";
 
@@ -49,6 +50,12 @@ export function DynamicWeightResult({
     [runId, day],
   );
   const names = result.configuration.factor_labels;
+  const missingPolicies = new Map(
+    result.configuration.factors.map((factor) => [
+      factor.id ?? factor.name,
+      factor.missing_policy ?? "exclude",
+    ]),
+  );
   const staticResult = result.variants.find((item) => item.key === "static");
   const dynamicResult = result.variants.find((item) => item.key === "dynamic");
   const spread =
@@ -143,7 +150,7 @@ export function DynamicWeightResult({
                 children: result.financial_version ? (
                   <MonoId value={result.financial_version} />
                 ) : (
-                  "未使用财报"
+                  "未冻结财务版本"
                 ),
               },
             ]}
@@ -216,7 +223,7 @@ export function DynamicWeightResult({
                 },
                 {
                   key: "coverage",
-                  label: "共同有效样本",
+                  label: "训练共同样本",
                   children: `${month.valid_signal_days} 日，每日 ${month.common_stock_range.join("–")} 只 · 衰减后折算 ${formatNumber(month.effective_sample_size, 2)} 日`,
                 },
                 {
@@ -248,15 +255,25 @@ export function DynamicWeightResult({
                 },
               ]}
             />
+            <Typography.Text type="secondary">
+              训练只使用各因子都有真实原值的股票。执行缺失处理用于调仓评分。
+            </Typography.Text>
             <TableScroll label="逐因子权重">
               <Table
                 size="small"
                 rowKey="key"
                 pagination={false}
                 dataSource={weightRows}
-                scroll={{ x: 700 }}
+                scroll={{ x: 815 }}
                 columns={[
                   { title: "因子", dataIndex: "factor" },
+                  {
+                    title: "执行缺失处理",
+                    render: (_, row) =>
+                      MISSING_POLICY_LABELS[
+                        missingPolicies.get(row.key) ?? "exclude"
+                      ],
+                  },
                   {
                     title: "静态先验",
                     render: (_, row) => formatPercent(row.prior),

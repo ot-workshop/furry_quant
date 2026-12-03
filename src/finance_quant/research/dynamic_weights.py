@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from finance_quant.research.evaluation import forward_open_labels
-from finance_quant.research.factor_sections import rank_section
+from finance_quant.research.factor_sections import rank_section, section_eligibility
 from finance_quant.research.market_factors import calculate_factor_values
 from finance_quant.research.monthly_weights import MIN_IC_STD, clock, label_receipt
 from finance_quant.research.registry import FACTOR_DIRECTIONS
@@ -158,10 +158,11 @@ def market_evidence(market):
 
 
 def score_history(market, sessions, factors, financials, evidence, statuses):
-    """Score only common, finite raw observations known by each closing signal."""
+    """Apply execution missing policies only after the causal market eligibility checks."""
     frame, _, _ = calculate_factor_values(market, factors, exchange_calendar=sessions, financials=financials)
     specs = {spec.key: spec for spec in factors.specs}
     columns = [f"factor_{key}" for key in specs]
+    frame[columns] = frame[columns].where(np.isfinite(frame[columns]))
     days = sessions.strftime("%Y-%m-%d").tolist()
     cutoffs = np.array([clock(day, 18).value for day in days], dtype="int64")
     lookback = max(spec.lookback for spec in factors.specs)
@@ -182,9 +183,8 @@ def score_history(market, sessions, factors, financials, evidence, statuses):
     history, exclusions = {}, {}
     for date, section in frame.groupby("date", sort=True):
         day = date.strftime("%Y-%m-%d")
-        finite = np.isfinite(section[columns].to_numpy(dtype=float)).all(axis=1)
-        ready = []
-        for instrument, valid in zip(section.instrument, finite, strict=True):
+        causal = []
+        for instrument in section.instrument:
             key = day, instrument
             status = statuses.get(key)
             reason = (
@@ -194,14 +194,26 @@ def score_history(market, sessions, factors, financials, evidence, statuses):
                 if status
                 else "unknown_or_late_signal_input"
                 if not known.get(key)
-                else "missing_factor_value"
-                if not valid
                 else None
             )
-            ready.append(reason is None)
+            causal.append(reason is None)
             if reason:
                 exclusions[key] = reason
-        for row in rank_section(section.loc[ready], date, specs, assigned={}, neutralization=PRICE_ONLY).rows:
+        visible = section.loc[causal]
+        eligible, assigned, _, _ = section_eligibility(
+            visible,
+            date,
+            specs,
+            len(visible),
+            dynamic=False,
+            industry_history=None,
+            actual_calendar=sessions,
+            neutralization=PRICE_ONLY,
+        )
+        exclusions.update(
+            {(day, instrument): "missing_factor_value" for instrument in visible.loc[~eligible, "instrument"]}
+        )
+        for row in rank_section(visible.loc[eligible], date, specs, assigned=assigned, neutralization=PRICE_ONLY).rows:
             history[day, row["instrument"]] = row
     return history, exclusions
 
@@ -261,6 +273,9 @@ def estimate_month(month, labels, history, signal_exclusions, evidence, statuses
                 reasons[reason] += 1
                 continue
             raw = history[key]["raw"]
+            if any(value is None for value in raw.values()):
+                reasons["missing_factor_value"] += 1
+                continue
             aligned = {
                 key: raw[key] * (-1 if FACTOR_DIRECTIONS[spec.name] == "lower" else 1) for key, spec in specs.items()
             }
