@@ -13,3 +13,34 @@
 .monthly-weight-controls .ant-input-number {
   width: 100%;
 }
+
+.dynamic-weight-study,
+.dynamic-weight-result {
+  min-width: 0;
+}
+
+.dynamic-weight-advanced {
+  margin-top: 12px;
+}
+
+.dynamic-weight-errors {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
+
+.dynamic-weight-result .dynamic-weight-result-controls {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: end;
+}
+
+.dynamic-weight-result-controls label {
+  min-width: min(100%, 11rem);
+  display: grid;
+  gap: 4px;
+}
+
+.dynamic-weight-result .ant-descriptions-item-content {
+  overflow-wrap: anywhere;
+}

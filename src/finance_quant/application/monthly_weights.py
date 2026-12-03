@@ -223,7 +223,7 @@ def _month_metrics(result, first: str, last: str) -> dict:
     }
 
 
-def execute_weight_variants(identifier, plan, config, inputs, signals, scratch):
+def execute_weight_variants(identifier, plan, config, inputs, signals, scratch, *, fixed=FIXED_WEIGHTS):
     """Execute each requested weight regime in one continuous Qlib account."""
     market, benchmark, sessions, _, months, _, _ = inputs
     # Unknown trading status is excluded from scoring/labels and blocks fills.
@@ -243,7 +243,7 @@ def execute_weight_variants(identifier, plan, config, inputs, signals, scratch):
             "plan_id": identifier,
             "variant": variant,
             "signal_sha256": signal_sha,
-            "weights": [row["weights"] for row in plan["months"]] if variant == "dynamic" else FIXED_WEIGHTS[variant],
+            "weights": [row["weights"] for row in plan["months"]] if variant == "dynamic" else fixed[variant],
         }
         factor_id = "monthly-signal-" + canonical_json_sha256(execution_binding)
         run = run_qlib(

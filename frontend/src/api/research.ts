@@ -37,6 +37,7 @@ export interface Snapshot {
   trading_days: number;
   trading_dates?: string[];
   is_subset?: boolean;
+  is_synthetic?: boolean;
   benchmark: string;
   codes: SnapshotCode[];
   validation_mode: ValidationMode;
@@ -227,6 +228,28 @@ export interface MonthlyWeightRequest {
   backtest?: Partial<Omit<ResearchBacktest, "start" | "end" | "benchmark">>;
 }
 
+export interface DynamicWeightRules {
+  window_sessions: number;
+  minimum_common_days: number;
+  minimum_common_stocks: number;
+  half_life: number;
+  static_share: number;
+  smoothing: number;
+  maximum_weight: number | null;
+  maximum_change: number;
+}
+
+export interface DynamicWeightRequest {
+  weight_mode: "dynamic_weights";
+  name: string;
+  data: SnapshotData;
+  backtest: ResearchBacktest;
+  factors: ResearchFactor[];
+  holding_sessions: number;
+  holdout_start?: string;
+  rules: DynamicWeightRules;
+}
+
 export interface MonthlyWeightOption {
   sample: {
     id: string;
@@ -324,6 +347,7 @@ export interface ResearchTask {
   request:
     | ResearchRequest
     | MonthlyWeightRequest
+    | DynamicWeightRequest
     | ExperimentRequest
     | ForwardTaskRequest
     | FormulaTaskRequest
@@ -377,6 +401,7 @@ export interface WarehouseComparisonLimits {
 
 export interface ResearchOptions {
   monthly_weights?: MonthlyWeightOption;
+  dynamic_weights?: { rules: DynamicWeightRules; holding_sessions: number };
   comparison_limits?: WarehouseComparisonLimits;
   industry_data?: {
     id: string;
@@ -418,7 +443,10 @@ export const researchApi = {
     request<TaskList>("/research/tasks", { signal }),
   task: (taskId: string, signal?: AbortSignal) =>
     request<ResearchTask>(`/research/tasks/${id(taskId)}`, { signal }),
-  submit: (body: ResearchRequest | MonthlyWeightRequest, key: string) =>
+  submit: (
+    body: ResearchRequest | MonthlyWeightRequest | DynamicWeightRequest,
+    key: string,
+  ) =>
     request<ResearchTask>("/research/tasks", {
       method: "POST",
       body:

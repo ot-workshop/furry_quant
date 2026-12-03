@@ -314,7 +314,7 @@ def prepare(market, sessions, instruments, evidence, months):
 def weighted_rows(rows, weights, execution):
     ranked = []
     for row in rows:
-        contributions = {key: row["scores"][key] * weights[key] for key in FACTORS}
+        contributions = {key: row["scores"][key] * weight for key, weight in weights.items()}
         ranked.append(
             {
                 **row,
@@ -331,14 +331,14 @@ def weighted_rows(rows, weights, execution):
     return ranked
 
 
-def build_test_signals(history, exclusions, months, instruments, topk):
+def build_test_signals(history, exclusions, months, instruments, topk, *, fixed=FIXED_WEIGHTS, rebalances=None):
     variants: dict[str, list[dict]] = {"equal": [], "static": [], "dynamic": []}
     changes = []
     coverage = []
     for index, month in enumerate(months):
         for day, execution in month["executions"].items():
             rows = [history[day, code] for code in instruments if (day, code) in history]
-            if len(rows) < topk:
+            if len(rows) < topk and (rebalances is None or execution in rebalances):
                 raise ValueError(f"Signal {day} has fewer than TopK causally eligible stocks")
             coverage.append(
                 {
@@ -348,10 +348,10 @@ def build_test_signals(history, exclusions, months, instruments, topk):
                     "exclusions": {code: exclusions[day, code] for code in instruments if (day, code) in exclusions},
                 }
             )
-            for variant, weights in (("equal", EQUAL), ("static", STATIC), ("dynamic", month["weights"])):
+            for variant, weights in {**fixed, "dynamic": month["weights"]}.items():
                 variants[variant].extend(weighted_rows(rows, weights, execution))
             if day == month["signal_date"]:
-                previous = months[index - 1]["weights"] if index else STATIC
+                previous = months[index - 1]["weights"] if index else fixed["static"]
                 # The signal is sorted by instrument before the engine's score selection.
                 before = top_codes(weighted_rows(rows, previous, execution), topk)
                 after = top_codes(weighted_rows(rows, month["weights"], execution), topk)

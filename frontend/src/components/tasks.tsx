@@ -289,6 +289,37 @@ function RequestSummary({ task }: { task: ResearchTask }) {
       />
     );
   }
+  if (
+    "weight_mode" in task.request &&
+    task.request.weight_mode === "dynamic_weights"
+  ) {
+    const request = task.request;
+    return (
+      <Descriptions
+        size="small"
+        column={{ xs: 1, md: 2 }}
+        items={[
+          { key: "mode", label: "权重模式", children: "动态权重三组对照" },
+          {
+            key: "snapshot",
+            label: "合成快照",
+            children: `${request.data.snapshot_id} · ${request.data.codes.length} 只`,
+          },
+          {
+            key: "dates",
+            label: "回测区间",
+            children: `${request.backtest.start} 至 ${request.backtest.end}`,
+          },
+          {
+            key: "rebalances",
+            label: "持仓调仓",
+            children:
+              REBALANCE_LABELS[request.backtest.rebalance_frequency ?? "daily"],
+          },
+        ]}
+      />
+    );
+  }
   if ("weight_mode" in task.request) {
     return (
       <Descriptions

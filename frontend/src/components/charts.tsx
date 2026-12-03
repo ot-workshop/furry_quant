@@ -16,6 +16,7 @@ import type { EChartsOption } from "echarts";
 import { useChartPalette, type ChartPalette } from "../app/theme";
 import type {
   AnnualReturn,
+  DynamicWeightComparison,
   EquityPoint,
   FactorDescriptor,
   FactorHistoryItem,
@@ -596,5 +597,46 @@ export function GroupReturnsChart({
         </Typography.Text>
       )}
     </div>
+  );
+}
+
+export function DynamicWeightEquityChart({
+  variants,
+}: {
+  variants: DynamicWeightComparison["variants"];
+}) {
+  return (
+    <Chart
+      height={295}
+      ariaLabel="等权、静态权重、动态权重三组扣费后净值走势"
+      deps={[variants]}
+      build={(p, width) => ({
+        ...base(p),
+        color: [p.benchmark, p.accent, p.primary],
+        grid: { left: 8, right: 20, top: 40, bottom: 24, containLabel: true },
+        legend: { top: 0, textStyle: { color: p.muted } },
+        xAxis: dateAxis(
+          p,
+          variants[0]?.equity.map((row) => row.date) ?? [],
+          width,
+        ),
+        yAxis: valueAxis(p),
+        series: variants.map((variant) => ({
+          name: variant.label,
+          type: "line" as const,
+          showSymbol: false,
+          lineStyle: {
+            width: variant.key === "dynamic" ? 2.5 : 1.8,
+            type:
+              variant.key === "equal"
+                ? "dotted"
+                : variant.key === "static"
+                  ? "dashed"
+                  : "solid",
+          },
+          data: variant.equity.map((row) => row.equity),
+        })),
+      })}
+    />
   );
 }

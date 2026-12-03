@@ -210,6 +210,7 @@ export interface BacktestList {
 
 export interface BacktestDetail {
   monthly_weights?: MonthlyWeightResult;
+  dynamic_weights?: DynamicWeightComparison;
   formula_source?: import("./api/formulas").FormulaSource;
   universe_kind?: "market" | "index" | "custom";
   universe_label?: string;
@@ -890,4 +891,85 @@ export interface EvaluationEvidence {
     detail?: string;
     [key: string]: unknown;
   } | null;
+}
+
+export interface DynamicWeightPeriod {
+  month: string;
+  first_execution: string;
+  last_execution: string;
+  signal_date: string;
+  cutoff_at: string;
+  training_evidence_cutoff_at: string;
+  training_start: string;
+  training_end: string;
+  valid_signal_days: number;
+  effective_sample_size: number;
+  common_stock_range: [number, number];
+  fallback_reason: "insufficient_common_days" | "no_positive_icir" | null;
+  static_weights: Record<string, number>;
+  previous_weights: Record<string, number>;
+  target_weights: Record<string, number>;
+  smoothed_weights: Record<string, number>;
+  weights: Record<string, number>;
+  statistics: Record<
+    string,
+    { mean_rank_ic: number | null; icir: number | null }
+  >;
+  rebalance_dates: string[];
+  first_rebalance: string | null;
+  topk_change: { added: string[]; removed: string[] };
+  account: {
+    opening_account_yuan: number;
+    opening_cash_yuan: number;
+    closing_account_yuan: number;
+    closing_cash_yuan: number;
+    cost_yuan: number;
+    average_daily_turnover: number;
+  };
+}
+
+export interface DynamicWeightComparison {
+  rule_version: string;
+  snapshot_sha256: string;
+  financial_version: string | null;
+  holdout_start: string;
+  weight_frequency: "monthly";
+  task_id: string | null;
+  rebalance_frequency: "daily" | "weekly" | "monthly";
+  configuration: {
+    factor_labels: Record<string, string>;
+    holding_sessions: number;
+  };
+  variants: Array<{
+    key: "equal" | "static" | "dynamic";
+    label: string;
+    metrics: BacktestMetrics;
+    equity: Array<Pick<EquityPoint, "date" | "equity">>;
+    holdout: { net_return: number; max_drawdown: number; cost_yuan: number };
+    account_sha256: string;
+  }>;
+  months: DynamicWeightPeriod[];
+}
+
+export interface DynamicWeightDecision {
+  date: string;
+  signal_date: string;
+  targets: Array<{
+    instrument: string;
+    name: string;
+    composite: number;
+    contributions: Record<string, number>;
+    held: boolean;
+    filled: boolean;
+    ordered: boolean;
+  }>;
+  orders: Array<{
+    instrument: string;
+    name: string;
+    side: "buy" | "sell";
+    requested_amount: number;
+    amount: number;
+    value: number;
+    cost: number;
+  }>;
 }

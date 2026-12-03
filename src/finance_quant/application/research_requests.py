@@ -309,6 +309,8 @@ def research_options(
                 .tolist(),
                 "benchmark": manifest.get("benchmark", "000300.SH"),
                 "is_subset": "projection" in manifest,
+                "is_synthetic": manifest.get("is_synthetic") is True
+                and manifest.get("universe_type") == "fixed_user_selection",
                 "codes": codes,
                 **security_coverage(manifest["snapshot_dir"], manifest, sorted(manifest["codes"])),
                 "validation_mode": manifest.get("cross_validation", {}).get("mode", "off"),

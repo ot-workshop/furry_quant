@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
+from finance_quant.application.dynamic_weight_tasks import weight_decision
 from finance_quant.persistence.backtest_lifecycle import change_lifecycle, read_lifecycle
 from finance_quant.persistence.backtest_purge import enqueue_purge
 from finance_quant.persistence.purge_files import supported
@@ -116,6 +117,13 @@ def backtest_router(store, *, retention_days: int = 7) -> APIRouter:
             **result["metadata"],
             "performance": result.get("performance"),
         }
+
+    @router.get("/backtests/{run_id}/weight-decision")
+    def dynamic_weight_decision(run_id: str, date: str):
+        decision = weight_decision(artifacts.get("backtests", run_id), date)
+        if decision is None:
+            raise HTTPException(404, "未找到该日的动态权重调仓记录")
+        return decision
 
     @router.get("/backtests/{run_id}/equity")
     def equity(run_id: str):

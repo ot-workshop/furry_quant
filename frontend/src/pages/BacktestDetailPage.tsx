@@ -21,6 +21,7 @@ import { navigate, paths } from "../app/routes";
 import { TemporalAuditPanel } from "../components/audit";
 import { FormulaArtifactSource } from "../components/FormulaArtifactSource";
 import { BacktestLifecyclePanel } from "../components/BacktestLifecyclePanel";
+import { DynamicWeightResult } from "../components/DynamicWeightResult";
 import { MonthlyWeightResult } from "../components/MonthlyWeightResult";
 import { UniversePanel } from "../components/UniversePanel";
 import {
@@ -308,6 +309,9 @@ export default function BacktestDetailPage({
       {data.formula_source ? (
         <FormulaArtifactSource source={data.formula_source} />
       ) : null}
+      {data.dynamic_weights && (
+        <DynamicWeightResult runId={id} result={data.dynamic_weights} />
+      )}
       {data.monthly_weights && (
         <MonthlyWeightResult result={data.monthly_weights} />
       )}

@@ -19,6 +19,7 @@ import { ApiError, describeError, newIdempotencyKey } from "../api/http";
 import { formulaApi } from "../api/formulas";
 import {
   researchApi,
+  type DynamicWeightRequest,
   type MonthlyWeightRequest,
   type ResearchOptions,
   type ResearchRequest,
@@ -56,6 +57,9 @@ import {
   PageHeader,
 } from "../components/ui";
 import { useApiResource } from "../hooks/useApiResource";
+import DynamicWeightResearch, {
+  DYNAMIC_WEIGHT_LABEL,
+} from "./DynamicWeightResearch";
 import MonthlyWeightResearch, {
   MONTHLY_WEIGHT_LABEL,
 } from "./MonthlyWeightResearch";
@@ -124,7 +128,10 @@ function ResearchForm({
     return pruneFactors(initial, options);
   });
   const [notice, setNotice] = useState<string[]>([]);
-  const [weightMode, setWeightMode] = useState<"fixed" | "monthly">("fixed");
+  const [weightMode, setWeightMode] = useState<
+    "fixed" | "monthly" | "dynamic_weights"
+  >("fixed");
+  const [dynamicSeed, setDynamicSeed] = useState<DynamicWeightRequest>();
   const [monthly, setMonthly] = useState<
     Pick<MonthlyWeightRequest, "name" | "backtest">
   >({
@@ -146,6 +153,14 @@ function ResearchForm({
           "formula_action" in task.request
         )
           return;
+        if (
+          "weight_mode" in task.request &&
+          task.request.weight_mode === "dynamic_weights"
+        ) {
+          setDynamicSeed(task.request);
+          setWeightMode("dynamic_weights");
+          return;
+        }
         if ("weight_mode" in task.request) {
           setWeightMode("monthly");
           setMonthly({
@@ -184,7 +199,11 @@ function ResearchForm({
   };
 
   async function submit(
-    request: ResearchRequest | MonthlyWeightRequest | null = built.request,
+    request:
+      | ResearchRequest
+      | MonthlyWeightRequest
+      | DynamicWeightRequest
+      | null = built.request,
   ) {
     if (!request || submitting) return;
     const fingerprint = JSON.stringify(request);
@@ -211,21 +230,43 @@ function ResearchForm({
     }
   }
 
-  const modePicker = options.monthly_weights ? (
-    <Radio.Group
-      aria-label="因子权重模式"
-      value={weightMode}
-      onChange={(event) => {
-        setWeightMode(event.target.value);
-        setSubmitError(null);
-        setNotice([]);
-      }}
-      options={[
-        { label: "固定权重", value: "fixed" },
-        { label: MONTHLY_WEIGHT_LABEL, value: "monthly" },
-      ]}
-    />
-  ) : null;
+  const modePicker =
+    options.monthly_weights || options.dynamic_weights ? (
+      <Radio.Group
+        aria-label="因子权重模式"
+        value={weightMode}
+        onChange={(event) => {
+          setWeightMode(event.target.value);
+          setSubmitError(null);
+          setNotice([]);
+        }}
+        options={[
+          { label: "固定权重", value: "fixed" },
+          ...(options.dynamic_weights
+            ? [{ label: DYNAMIC_WEIGHT_LABEL, value: "dynamic_weights" }]
+            : []),
+          ...(options.monthly_weights
+            ? [{ label: MONTHLY_WEIGHT_LABEL, value: "monthly" }]
+            : []),
+        ]}
+      />
+    ) : null;
+  if (weightMode === "dynamic_weights")
+    return (
+      <>
+        <PageHeader title={DYNAMIC_WEIGHT_LABEL} />
+        <Flex vertical gap={16}>
+          {modePicker}
+          <DynamicWeightResearch
+            options={options}
+            seed={dynamicSeed}
+            onSubmit={(request) => void submit(request)}
+            submitting={submitting}
+            error={submitError}
+          />
+        </Flex>
+      </>
+    );
   if (weightMode === "monthly")
     return (
       <>
