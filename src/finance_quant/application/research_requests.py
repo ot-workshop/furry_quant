@@ -55,6 +55,7 @@ from finance_quant.research.market_factors import market_factors
 from finance_quant.research.neutralization import industry_context, parse_neutralization
 from finance_quant.research.registry import EvaluationConfig, FactorConfig, FactorSpec
 from finance_quant.research.universe import UniverseFilters
+from finance_quant.task_contracts import FinancialVersionChanged
 
 MAX_CODES = 50
 BENCHMARKS = [
@@ -309,6 +310,8 @@ def research_options(
                 .tolist(),
                 "benchmark": manifest.get("benchmark", "000300.SH"),
                 "is_subset": "projection" in manifest,
+                "is_synthetic": manifest.get("is_synthetic") is True
+                and manifest.get("universe_type") == "fixed_user_selection",
                 "codes": codes,
                 **security_coverage(manifest["snapshot_dir"], manifest, sorted(manifest["codes"])),
                 "validation_mode": manifest.get("cross_validation", {}).get("mode", "off"),
@@ -658,6 +661,21 @@ def pin_financials(factors: FactorConfig, data_root: Path):
     """Pin the current financial version when any factor needs statements."""
 
     return _pin_financials(data_root, required=requires_financials(factors)) if uses_financials(factors) else None
+
+
+def pin_displayed_financials(factors: FactorConfig, data_root: Path, version: str | None) -> FinancialBinding | None:
+    """Verify the displayed version and reuse the same binding snapshot for submission."""
+    if version is not None and not isinstance(version, str):
+        raise ValueError("财务版本须为版本号或空值")
+    binding = _pin_financials(data_root, required=False)
+    if version != (binding.version if binding else None):
+        raise FinancialVersionChanged("当前财务版本已更新，请刷新财务版本并确认后重新提交。")
+    required = requires_financials(factors) or any(
+        spec.name == "gross_margin_ttm" and spec.missing_policy == "exclude" for spec in factors.specs
+    )
+    if binding is None and required:
+        raise ValueError("所选因子的缺失处理需要财务数据，请发布财务版本后重新提交。")
+    return binding
 
 
 def pin_financials_for(configs, data_root: Path):

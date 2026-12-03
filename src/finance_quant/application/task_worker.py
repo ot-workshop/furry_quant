@@ -20,6 +20,7 @@ from finance_quant.application import (
     market_download,
 )
 from finance_quant.application.backup_jobs import execute
+from finance_quant.application.dynamic_weight_tasks import run_dynamic_weight_task
 from finance_quant.application.evaluation_workflow import evaluate_configured
 from finance_quant.application.experiment_tasks import run_experiment_task
 from finance_quant.application.factor_workflow import publish_factor_run
@@ -52,6 +53,7 @@ from finance_quant.persistence.results import PgResultStore
 from finance_quant.persistence.tasks import PgTaskStore
 from finance_quant.task_contracts import (
     BACKTEST_PURGE_KIND,
+    DYNAMIC_WEIGHT_MODE,
     FORMULA_SEARCH_MODE,
     FORMULA_SEARCH_SECONDS,
     FORWARD_SCORE_MODE,
@@ -190,6 +192,8 @@ def run_task(
                 result = run_experiment_task(context, task["request"], task["execution"])
             elif task["execution"]["mode"] == MONTHLY_WEIGHT_MODE:
                 result = run_monthly_weight_task(context, task["request"], task["execution"])
+            elif task["execution"]["mode"] == DYNAMIC_WEIGHT_MODE:
+                result = run_dynamic_weight_task(context, task["request"], task["execution"])
             elif task["execution"]["mode"] in FORMULA_MODES:
                 result = execute_formula_task(context, task["execution"])
             elif task["execution"]["mode"] in {"index_warehouse", "market_warehouse"}:

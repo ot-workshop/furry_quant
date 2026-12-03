@@ -13,3 +13,67 @@
 .monthly-weight-controls .ant-input-number {
   width: 100%;
 }
+
+.dynamic-weight-study,
+.dynamic-weight-result {
+  min-width: 0;
+}
+
+.dynamic-weight-advanced {
+  margin-top: 12px;
+}
+
+.dynamic-weight-errors {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
+
+.dynamic-weight-refresh {
+  min-height: 44px;
+}
+
+@media (max-width: 420px) {
+  .dynamic-weight-study .research-cost-mode {
+    max-width: 100%;
+  }
+
+  .dynamic-weight-study .research-cost-mode .ant-segmented-item {
+    min-width: 0;
+  }
+
+  .dynamic-weight-study .research-cost-mode .ant-segmented-item-label {
+    display: grid;
+    height: 100%;
+    align-content: center;
+    padding-block: 4px;
+    line-height: 20px;
+    white-space: normal;
+  }
+}
+
+.dynamic-weight-result .dynamic-weight-result-controls {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: end;
+}
+
+.dynamic-weight-result-controls label {
+  min-width: min(100%, 11rem);
+  display: grid;
+  gap: 4px;
+}
+
+.dynamic-weight-result .ant-descriptions-item-content {
+  overflow-wrap: anywhere;
+}
+
+.dynamic-weight-cutoff {
+  display: inline-flex;
+  flex-wrap: wrap;
+  column-gap: 0.35em;
+}
+
+.dynamic-weight-cutoff span {
+  white-space: nowrap;
+}

@@ -10,6 +10,7 @@ BACKTEST_PURGE_KIND = "backtest_purge"
 FORMULA_SEARCH_MODE = "formula_search"
 FORMULA_SEARCH_SECONDS = 60
 MONTHLY_WEIGHT_MODE = "monthly"
+DYNAMIC_WEIGHT_MODE = "dynamic_weights"
 TASK_EXECUTION_LOCK = "tasks/execution.lock"
 FORWARD_SCORE_MODE = "forward_score"
 FORWARD_VERIFY_MODE = "forward_verify"
@@ -26,6 +27,10 @@ def submission_fingerprint(kind: str, request: dict, key: str) -> str:
 
 class TaskConflict(ValueError):
     pass
+
+
+class FinancialVersionChanged(TaskConflict):
+    """The displayed financial catalog no longer matches the current version."""
 
 
 class TaskStore(Protocol):

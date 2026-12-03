@@ -36,6 +36,7 @@ export function CostSection({
             <Form layout="vertical">
               <Form.Item label="费用模式">
                 <Segmented
+                  className="research-cost-mode"
                   value={form.costMode}
                   onChange={(value) =>
                     update({ costMode: value as FormState["costMode"] })

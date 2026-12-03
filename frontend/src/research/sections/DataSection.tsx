@@ -31,12 +31,14 @@ export function DataSection({
   comparison,
   suggestion,
   sourceRefresh,
+  fixedOnly = false,
 }: {
   form: FormState;
   options: ResearchOptions;
   update: Update;
   comparison?: ReturnType<typeof comparisonAdvice>;
   suggestion?: ReturnType<typeof comparisonSuggestion>;
+  fixedOnly?: boolean;
   sourceRefresh?: Pick<ApiState<unknown>, "reload" | "refreshing" | "error">;
 }) {
   const stockHintId = useId();
@@ -130,43 +132,46 @@ export function DataSection({
             onChange={(event) => update({ name: event.target.value })}
           />
         </Form.Item>
-        <Form.Item label="基础股票池">
-          <Segmented
-            aria-label="基础股票池"
-            value={form.sourceMode}
-            onChange={(value) => {
-              const sourceMode = value as FormState["sourceMode"];
-              const patch: Partial<FormState> = { sourceMode };
-              if (
-                sourceMode === "snapshot" &&
-                !form.snapshotId &&
-                marketChoices.length
-              ) {
-                patch.snapshotId =
-                  (comparison && form.marketWarehouseId) || marketChoices[0].id;
-                if (!comparison) patch.codes = [];
-              }
-              changeData(patch);
-            }}
-            options={[
-              {
-                value: "index_warehouse",
-                label: "沪深300历史成分",
-                disabled: !historicalChoices.length,
-              },
-              {
-                value: "market_warehouse",
-                label: "全市场",
-                disabled: !marketChoices.length,
-              },
-              {
-                value: "snapshot",
-                label: "自选股票",
-                disabled: !options.snapshots.length && !marketChoices.length,
-              },
-            ]}
-          />
-        </Form.Item>
+        {!fixedOnly && (
+          <Form.Item label="基础股票池">
+            <Segmented
+              aria-label="基础股票池"
+              value={form.sourceMode}
+              onChange={(value) => {
+                const sourceMode = value as FormState["sourceMode"];
+                const patch: Partial<FormState> = { sourceMode };
+                if (
+                  sourceMode === "snapshot" &&
+                  !form.snapshotId &&
+                  marketChoices.length
+                ) {
+                  patch.snapshotId =
+                    (comparison && form.marketWarehouseId) ||
+                    marketChoices[0].id;
+                  if (!comparison) patch.codes = [];
+                }
+                changeData(patch);
+              }}
+              options={[
+                {
+                  value: "index_warehouse",
+                  label: "沪深300历史成分",
+                  disabled: !historicalChoices.length,
+                },
+                {
+                  value: "market_warehouse",
+                  label: "全市场",
+                  disabled: !marketChoices.length,
+                },
+                {
+                  value: "snapshot",
+                  label: "自选股票",
+                  disabled: !options.snapshots.length && !marketChoices.length,
+                },
+              ]}
+            />
+          </Form.Item>
+        )}
         <Form.Item
           label={
             form.sourceMode === "index_warehouse"

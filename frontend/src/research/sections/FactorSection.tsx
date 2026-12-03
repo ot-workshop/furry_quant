@@ -42,11 +42,13 @@ export function FactorSection({
   update,
   setForm,
   formulaCatalog,
+  builtinsOnly = false,
 }: {
   form: FormState;
   options: ResearchOptions;
   update: Update;
   setForm: Dispatch<SetStateAction<FormState>>;
+  builtinsOnly?: boolean;
   formulaCatalog: ApiState<{ items: SavedFormula[] }>;
 }) {
   const total = weightTotal(form);
@@ -157,6 +159,7 @@ export function FactorSection({
       definition,
       coverage,
       hasFinancialVersion,
+      builtinsOnly,
     );
     return (
       <div className="factor-row" key={row.key}>
@@ -167,7 +170,9 @@ export function FactorSection({
             disabled={!available && !row.enabled}
             aria-label={label}
             aria-describedby={
-              !hasFinancialVersion && requiresFinancialVersion(definition)
+              !hasFinancialVersion &&
+              !available &&
+              requiresFinancialVersion(definition)
                 ? financialVersionHintId
                 : undefined
             }
@@ -327,7 +332,11 @@ export function FactorSection({
           type="info"
           showIcon
           style={{ marginBottom: 12 }}
-          title={FINANCIAL_VERSION_REQUIRED}
+          title={
+            builtinsOnly
+              ? "暂无财务版本。盈利收益率和毛利率可按所选策略处理缺失。"
+              : FINANCIAL_VERSION_REQUIRED
+          }
         />
       ) : coverage ? (
         <Alert
@@ -357,87 +366,97 @@ export function FactorSection({
           </div>
         );
       })}
-      <div className="factor-group">
-        <Flex vertical gap={8}>
-          <Typography.Text strong ref={savedFormulaTitle} tabIndex={-1}>
-            已保存公式
-          </Typography.Text>
-          {!canUseSaved ? (
-            <Typography.Text type="secondary">
-              {SAVED_FORMULA_SCOPE}
-            </Typography.Text>
-          ) : formulaCatalog.error ? (
-            <Alert
-              type="warning"
-              title="公式库暂不可读"
-              description={formulaCatalog.error}
-              action={<Button onClick={formulaCatalog.reload}>重试</Button>}
-            />
-          ) : (
-            <Select
-              ref={addSavedControl}
-              className="saved-factor-select"
-              aria-label="添加已保存公式"
-              placeholder={
-                currentFormulas.length || formulaCatalog.loading
-                  ? "添加已保存公式"
-                  : "公式库暂无可选公式"
-              }
-              value={null}
-              options={choices.map((entry) => ({
-                value: entry.id,
-                label: `${entry.name} · 第 ${entry.revision} 版`,
-              }))}
-              disabled={!canAddSaved}
-              loading={formulaCatalog.loading}
-              showSearch={{ optionFilterProp: "label" }}
-              style={{ width: "min(100%, 360px)" }}
-              onChange={selectSavedFormula}
-            />
-          )}
-        </Flex>
-        {savedRows.map((row) => {
-          const entry = row.savedFormula!;
-          const label = `${entry.name} · 第 ${entry.revision} 版`;
-          const active = currentFormulas.some(
-            ({ id, revision }) =>
-              id === entry.id && revision === entry.revision,
-          );
-          return (
-            <div className="factor-row" key={row.key}>
-              <Flex align="center" gap={12} wrap>
-                <div className="saved-factor-summary">
-                  <Typography.Text strong>{label}</Typography.Text>
-                  <div>
-                    <Typography.Text type="secondary">
-                      {entry.source === "model"
-                        ? "模型草稿"
-                        : entry.source === "template"
-                          ? "自动生成候选"
-                          : "手写"}
-                      {" · "}预热 {entry.lookback} 个交易日
-                    </Typography.Text>
-                  </div>
-                  <code>{expressionText(entry.expression)}</code>
-                  {formulaCatalog.data && !active ? (
-                    <div>该版本已更新或移出。请选择当前版本或移除此项。</div>
-                  ) : null}
-                </div>
-                {weightInput(row, label, !canUseSaved)}
-                <Button
-                  className="saved-factor-remove"
-                  type="text"
-                  danger
-                  icon={<DeleteOutlined />}
-                  aria-label={`移除 ${label}`}
-                  onClick={() => removeSavedFormula(row.key)}
+      {!builtinsOnly && (
+        <>
+          <div className="factor-group">
+            <Flex vertical gap={8}>
+              <Typography.Text strong ref={savedFormulaTitle} tabIndex={-1}>
+                已保存公式
+              </Typography.Text>
+              {!canUseSaved ? (
+                <Typography.Text type="secondary">
+                  {SAVED_FORMULA_SCOPE}
+                </Typography.Text>
+              ) : formulaCatalog.error ? (
+                <Alert
+                  type="warning"
+                  title="公式库暂不可读"
+                  description={formulaCatalog.error}
+                  action={<Button onClick={formulaCatalog.reload}>重试</Button>}
                 />
-              </Flex>
-            </div>
-          );
-        })}
-      </div>
-      <NeutralizationControls form={form} options={options} update={update} />
+              ) : (
+                <Select
+                  ref={addSavedControl}
+                  className="saved-factor-select"
+                  aria-label="添加已保存公式"
+                  placeholder={
+                    currentFormulas.length || formulaCatalog.loading
+                      ? "添加已保存公式"
+                      : "公式库暂无可选公式"
+                  }
+                  value={null}
+                  options={choices.map((entry) => ({
+                    value: entry.id,
+                    label: `${entry.name} · 第 ${entry.revision} 版`,
+                  }))}
+                  disabled={!canAddSaved}
+                  loading={formulaCatalog.loading}
+                  showSearch={{ optionFilterProp: "label" }}
+                  style={{ width: "min(100%, 360px)" }}
+                  onChange={selectSavedFormula}
+                />
+              )}
+            </Flex>
+            {savedRows.map((row) => {
+              const entry = row.savedFormula!;
+              const label = `${entry.name} · 第 ${entry.revision} 版`;
+              const active = currentFormulas.some(
+                ({ id, revision }) =>
+                  id === entry.id && revision === entry.revision,
+              );
+              return (
+                <div className="factor-row" key={row.key}>
+                  <Flex align="center" gap={12} wrap>
+                    <div className="saved-factor-summary">
+                      <Typography.Text strong>{label}</Typography.Text>
+                      <div>
+                        <Typography.Text type="secondary">
+                          {entry.source === "model"
+                            ? "模型草稿"
+                            : entry.source === "template"
+                              ? "自动生成候选"
+                              : "手写"}
+                          {" · "}预热 {entry.lookback} 个交易日
+                        </Typography.Text>
+                      </div>
+                      <code>{expressionText(entry.expression)}</code>
+                      {formulaCatalog.data && !active ? (
+                        <div>
+                          该版本已更新或移出。请选择当前版本或移除此项。
+                        </div>
+                      ) : null}
+                    </div>
+                    {weightInput(row, label, !canUseSaved)}
+                    <Button
+                      className="saved-factor-remove"
+                      type="text"
+                      danger
+                      icon={<DeleteOutlined />}
+                      aria-label={`移除 ${label}`}
+                      onClick={() => removeSavedFormula(row.key)}
+                    />
+                  </Flex>
+                </div>
+              );
+            })}
+          </div>
+          <NeutralizationControls
+            form={form}
+            options={options}
+            update={update}
+          />
+        </>
+      )}
     </Card>
   );
 }

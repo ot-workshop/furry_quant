@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from finance_quant.application.dynamic_weight_tasks import submit_dynamic_weights
 from finance_quant.application.experiment_references import REFERENCE_KEY, capture_experiment_references
 from finance_quant.application.experiment_tasks import (
     experiment_total,
@@ -19,7 +20,7 @@ from finance_quant.application.experiment_tasks import (
 from finance_quant.application.mixed_research import has_saved_formulas, submit_mixed_research
 from finance_quant.application.monthly_weight_tasks import submit_monthly_weights
 from finance_quant.application.research_requests import lookup_snapshot_meta, validate_request
-from finance_quant.task_contracts import MONTHLY_WEIGHT_MODE, TaskStore
+from finance_quant.task_contracts import DYNAMIC_WEIGHT_MODE, MONTHLY_WEIGHT_MODE, TaskStore
 from finance_quant.task_contracts import TaskConflict as TaskConflict
 
 
@@ -37,6 +38,8 @@ class TaskService:
     def submit(self, document: dict, key: str) -> dict[str, Any]:
         if isinstance(document, dict) and document.get("weight_mode") == MONTHLY_WEIGHT_MODE:
             return submit_monthly_weights(self, document, key)
+        if isinstance(document, dict) and document.get("weight_mode") == DYNAMIC_WEIGHT_MODE:
+            return submit_dynamic_weights(self, document, key)
         if has_saved_formulas(document):
             return submit_mixed_research(self, document, key)
         request, execution = validate_request(document, self.data_root, self.runs_root)

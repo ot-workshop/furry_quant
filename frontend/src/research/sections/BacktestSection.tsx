@@ -23,6 +23,7 @@ export function BacktestSection({
   comparison,
   dateGuideRef,
   rangeAction,
+  fixedBenchmark,
 }: {
   form: FormState;
   options: ResearchOptions;
@@ -31,6 +32,7 @@ export function BacktestSection({
   comparison?: ReturnType<typeof comparisonAdvice>;
   dateGuideRef?: Ref<HTMLHeadingElement>;
   rangeAction?: ReactNode;
+  fixedBenchmark?: string;
 }) {
   const rangeId = useId();
   const narrow = useMediaQuery("(max-width: 767px)");
@@ -100,7 +102,7 @@ export function BacktestSection({
             ) : undefined
           }
         >
-          {comparison && narrow ? (
+          {(comparison || fixedBenchmark !== undefined) && narrow ? (
             <Space vertical style={{ width: "100%" }}>
               {(
                 [
@@ -112,7 +114,9 @@ export function BacktestSection({
                   <label htmlFor={`${rangeId}-${field}`}>{label}</label>
                   <DatePicker
                     id={`${rangeId}-${field}`}
-                    aria-describedby={`${rangeId}-hint`}
+                    aria-describedby={
+                      comparison ? `${rangeId}-hint` : undefined
+                    }
                     value={form[field] ? dayjs(form[field]) : null}
                     defaultPickerValue={
                       range
@@ -235,26 +239,31 @@ export function BacktestSection({
             label="评价基准"
             tooltip="只影响基准与相对绩效，不影响选股与成交"
           >
-            <Select
-              value={form.benchmark}
-              onChange={(benchmark: string) => update({ benchmark })}
-              options={[
-                { value: "", label: "沿用数据集基准" },
-                ...benchmarks.map((item) => ({
-                  value: item.code,
-                  label: `${item.name}（${item.code}）`,
-                })),
-              ]}
-            />
+            {fixedBenchmark !== undefined ? (
+              <span>{fixedBenchmark}</span>
+            ) : (
+              <Select
+                value={form.benchmark}
+                onChange={(benchmark: string) => update({ benchmark })}
+                options={[
+                  { value: "", label: "沿用数据集基准" },
+                  ...benchmarks.map((item) => ({
+                    value: item.code,
+                    label: `${item.name}（${item.code}）`,
+                  })),
+                ]}
+              />
+            )}
           </Form.Item>
         </div>
         <div className="grid-3">
           <Form.Item
-            label="调仓频率"
+            label={fixedBenchmark !== undefined ? "持仓调仓" : "调仓频率"}
             tooltip="调仓日使用前一交易日收盘后的评分，次日开盘成交"
           >
             <Segmented
               block
+              aria-label={fixedBenchmark !== undefined ? "持仓调仓" : undefined}
               value={form.rebalanceFrequency}
               onChange={(value) =>
                 update({

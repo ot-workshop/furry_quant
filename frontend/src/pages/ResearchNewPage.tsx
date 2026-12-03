@@ -19,6 +19,7 @@ import { ApiError, describeError, newIdempotencyKey } from "../api/http";
 import { formulaApi } from "../api/formulas";
 import {
   researchApi,
+  type DynamicWeightRequest,
   type MonthlyWeightRequest,
   type ResearchOptions,
   type ResearchRequest,
@@ -56,6 +57,9 @@ import {
   PageHeader,
 } from "../components/ui";
 import { useApiResource } from "../hooks/useApiResource";
+import DynamicWeightResearch, {
+  DYNAMIC_WEIGHT_LABEL,
+} from "./DynamicWeightResearch";
 import MonthlyWeightResearch, {
   MONTHLY_WEIGHT_LABEL,
 } from "./MonthlyWeightResearch";
@@ -124,7 +128,14 @@ function ResearchForm({
     return pruneFactors(initial, options);
   });
   const [notice, setNotice] = useState<string[]>([]);
-  const [weightMode, setWeightMode] = useState<"fixed" | "monthly">("fixed");
+  const [weightMode, setWeightMode] = useState<
+    "fixed" | "monthly" | "dynamic_weights"
+  >("fixed");
+  const [dynamicSeed, setDynamicSeed] = useState<DynamicWeightRequest>();
+  const [dynamicOptions, setDynamicOptions] = useState<ResearchOptions>();
+  const [financialVersionChanged, setFinancialVersionChanged] = useState(false);
+  const [refreshingFinancials, setRefreshingFinancials] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [monthly, setMonthly] = useState<
     Pick<MonthlyWeightRequest, "name" | "backtest">
   >({
@@ -146,6 +157,14 @@ function ResearchForm({
           "formula_action" in task.request
         )
           return;
+        if (
+          "weight_mode" in task.request &&
+          task.request.weight_mode === "dynamic_weights"
+        ) {
+          setDynamicSeed(task.request);
+          setWeightMode("dynamic_weights");
+          return;
+        }
         if ("weight_mode" in task.request) {
           setWeightMode("monthly");
           setMonthly({
@@ -184,7 +203,11 @@ function ResearchForm({
   };
 
   async function submit(
-    request: ResearchRequest | MonthlyWeightRequest | null = built.request,
+    request:
+      | ResearchRequest
+      | MonthlyWeightRequest
+      | DynamicWeightRequest
+      | null = built.request,
   ) {
     if (!request || submitting) return;
     const fingerprint = JSON.stringify(request);
@@ -198,7 +221,14 @@ function ResearchForm({
       message.success(`已提交「${task.name}」，正在排队运行`);
       navigate(paths.tasks(task.id));
     } catch (error) {
-      setSubmitError(describeError(error));
+      if (
+        error instanceof ApiError &&
+        error.code === "financial_version_changed"
+      ) {
+        setFinancialVersionChanged(true);
+      } else {
+        setSubmitError(describeError(error));
+      }
       if (
         error instanceof ApiError &&
         error.status === 409 &&
@@ -211,21 +241,64 @@ function ResearchForm({
     }
   }
 
-  const modePicker = options.monthly_weights ? (
-    <Radio.Group
-      aria-label="因子权重模式"
-      value={weightMode}
-      onChange={(event) => {
-        setWeightMode(event.target.value);
-        setSubmitError(null);
-        setNotice([]);
-      }}
-      options={[
-        { label: "固定权重", value: "fixed" },
-        { label: MONTHLY_WEIGHT_LABEL, value: "monthly" },
-      ]}
-    />
-  ) : null;
+  async function refreshFinancialVersion(beforeRefreshCommit: () => void) {
+    setRefreshingFinancials(true);
+    setRefreshError(null);
+    try {
+      const refreshed = await researchApi.options();
+      beforeRefreshCommit();
+      setDynamicOptions(refreshed);
+      setFinancialVersionChanged(false);
+    } catch (error) {
+      setRefreshError(describeError(error));
+    } finally {
+      setRefreshingFinancials(false);
+    }
+  }
+
+  const modePicker =
+    options.monthly_weights || options.dynamic_weights ? (
+      <Radio.Group
+        aria-label="因子权重模式"
+        value={weightMode}
+        onChange={(event) => {
+          setWeightMode(event.target.value);
+          setSubmitError(null);
+          setNotice([]);
+        }}
+        options={[
+          { label: "固定权重", value: "fixed" },
+          ...(options.dynamic_weights
+            ? [{ label: DYNAMIC_WEIGHT_LABEL, value: "dynamic_weights" }]
+            : []),
+          ...(options.monthly_weights
+            ? [{ label: MONTHLY_WEIGHT_LABEL, value: "monthly" }]
+            : []),
+        ]}
+      />
+    ) : null;
+  if (weightMode === "dynamic_weights")
+    return (
+      <>
+        <PageHeader title={DYNAMIC_WEIGHT_LABEL} />
+        <Flex vertical gap={16}>
+          {modePicker}
+          <DynamicWeightResearch
+            options={dynamicOptions ?? options}
+            seed={dynamicSeed}
+            financialVersionChanged={financialVersionChanged}
+            refreshingFinancials={refreshingFinancials}
+            refreshError={refreshError}
+            onRefreshFinancialVersion={(beforeRefreshCommit) =>
+              void refreshFinancialVersion(beforeRefreshCommit)
+            }
+            onSubmit={(request) => void submit(request)}
+            submitting={submitting}
+            error={submitError}
+          />
+        </Flex>
+      </>
+    );
   if (weightMode === "monthly")
     return (
       <>
