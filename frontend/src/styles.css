@@ -1575,3 +1575,41 @@ body {
     display: inline;
   }
 }
+
+.comparison-range-guide {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  min-inline-size: 0;
+  margin-block-end: 16px;
+  overflow-wrap: anywhere;
+}
+
+.comparison-range-guide :is(h3, p, ul) {
+  margin: 0;
+}
+
+.comparison-range-guide h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.comparison-range-guide h3:focus-visible {
+  outline: 2px solid var(--ant-color-primary);
+  outline-offset: 3px;
+}
+
+.comparison-range-guide ul {
+  padding-inline-start: 1.25rem;
+}
+
+.comparison-range-guide .comparison-range-action {
+  max-inline-size: 100%;
+  white-space: normal;
+}
+
+@media (max-width: 767px) {
+  .comparison-range-guide .comparison-range-action {
+    min-block-size: 44px;
+  }
+}

@@ -236,7 +236,7 @@ export function DataSection({
             ) : null}
             {form.sourceMode === "market_warehouse" &&
             selected &&
-            !suggestion ? (
+            (!suggestion || comparison.longRange) ? (
               <Button
                 style={{ marginBottom: 12 }}
                 onClick={() =>
