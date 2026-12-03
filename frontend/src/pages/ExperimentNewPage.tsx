@@ -15,10 +15,11 @@ import { selectionOptions } from "../research/selection-draft";
 import {
   comparisonSplitDates,
   comparisonSuggestion,
+  publishedComparisonLongRange,
 } from "../research/comparisonForm";
 import { buildExperiment } from "../research/experiments";
 import { NeutralizationControls } from "../research/sections/NeutralizationControls";
-import { useId, useMemo, useState } from "react";
+import { useId, useEffect, useMemo, useRef, useState, type Ref } from "react";
 import {
   Alert,
   App,
@@ -97,6 +98,29 @@ export default function ExperimentNewPage({
       ? "comparison"
       : "split",
   );
+  const [openedFromSplit, setOpenedFromSplit] = useState(false);
+  const pendingFocus = useRef<"comparison" | "split" | null>(null);
+  const comparisonGuide = useRef<HTMLHeadingElement>(null);
+  const splitShortcut = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
+
+  useEffect(() => {
+    if (pendingFocus.current !== tab) return;
+    const frame = requestAnimationFrame(() => {
+      const target =
+        tab === "comparison" ? comparisonGuide.current : splitShortcut.current;
+      pendingFocus.current = null;
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "center" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [tab]);
+
+  function switchFromDateGuide(next: "split" | "comparison") {
+    pendingFocus.current = next;
+    setOpenedFromSplit(next === "comparison");
+    setTab(next);
+  }
+
   const resource = useApiResource(
     async (signal) => {
       const reference = selection ? parseSelectionReference(selection) : null;
@@ -169,6 +193,17 @@ export default function ExperimentNewPage({
       options.reload();
     },
   };
+  const longRange = publishedComparisonLongRange(options.data);
+  const shortDateLimit = options.data.comparison_limits?.max_calendar_days;
+  const canOpenLongRange =
+    !selection &&
+    longRange &&
+    shortDateLimit !== undefined &&
+    options.data.market_universes?.some(
+      (market) =>
+        market.codes_count >= longRange.min_stocks &&
+        dayjs(market.end).diff(dayjs(market.start), "day") + 1 > shortDateLimit,
+    );
   const splitForm = (
     <ExperimentForm
       key={selection ?? "manual"}
@@ -176,13 +211,21 @@ export default function ExperimentNewPage({
       seed={resource.data?.seed ?? null}
       active={Boolean(selection) || tab === "split"}
       sourceRefresh={sourceRefresh}
+      openLongRange={
+        canOpenLongRange ? () => switchFromDateGuide("comparison") : undefined
+      }
+      longRangeButtonRef={splitShortcut}
     />
   );
   if (selection) return splitForm;
   return (
     <Tabs
       activeKey={tab}
-      onChange={setTab}
+      destroyOnHidden={false}
+      onChange={(next) => {
+        setOpenedFromSplit(false);
+        setTab(next);
+      }}
       items={[
         { key: "split", label: "分段比较", children: splitForm },
         {
@@ -193,6 +236,10 @@ export default function ExperimentNewPage({
               options={options.data}
               research={resource.data?.baseline ?? null}
               active={tab === "comparison"}
+              dateGuideRef={comparisonGuide}
+              returnToSplit={
+                openedFromSplit ? () => switchFromDateGuide("split") : undefined
+              }
               sourceRefresh={sourceRefresh}
             />
           ),
@@ -207,11 +254,15 @@ function ExperimentForm({
   seed,
   active,
   sourceRefresh,
+  openLongRange,
+  longRangeButtonRef,
 }: {
   options: ResearchOptions;
   seed: SelectionDraft | null;
   active: boolean;
   sourceRefresh: Pick<ApiState<unknown>, "reload" | "refreshing" | "error">;
+  openLongRange?: () => void;
+  longRangeButtonRef: Ref<HTMLButtonElement | HTMLAnchorElement>;
 }) {
   const { message } = App.useApp();
   const definitions = options.factor_definitions;
@@ -328,6 +379,17 @@ function ExperimentForm({
             update={update}
             earliest={built.earliest}
             comparison={built.advice}
+            rangeAction={
+              openLongRange && !waiting ? (
+                <Button
+                  className="comparison-range-action"
+                  onClick={openLongRange}
+                  ref={longRangeButtonRef}
+                >
+                  转到收益来源对照
+                </Button>
+              ) : undefined
+            }
           />
           <Card title="分段">
             <Typography.Paragraph id={splitHint} type="secondary">

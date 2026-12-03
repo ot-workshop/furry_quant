@@ -12,6 +12,14 @@ import {
   type FormState,
 } from "./form";
 
+export function publishedComparisonLongRange(options: ResearchOptions) {
+  const longRange = options.comparison_limits?.long_range;
+  return longRange?.comparison_kind === "return_comparison" &&
+    longRange.data_mode === "market_warehouse"
+    ? longRange
+    : undefined;
+}
+
 export function comparisonAdvice(
   form: FormState,
   options: ResearchOptions,
@@ -127,25 +135,50 @@ export function comparisonAdvice(
       : passes *
         candidateFactors.reduce((sum, factors) => sum + 1 + factors.length, 0);
   const longRange =
-    mode === "split" ||
-    limits?.long_range?.comparison_kind !== "return_comparison"
-      ? undefined
-      : limits.long_range;
-  const dataMode = market && !snapshot ? "market_warehouse" : form.sourceMode;
-  const eligibleForLongRange = Boolean(
-    longRange &&
-      dataMode === longRange.data_mode &&
-      (!longRange.requires_explicit_codes || form.sourceMode === "snapshot") &&
-      stockCount !== undefined &&
-      stockCount >= longRange.min_stocks &&
-      stockCount <= longRange.max_stocks &&
-      candidateFactors.length === longRange.candidate_count &&
-      candidateFactors.every(
-        (rows) =>
-          rows.length === longRange.factors_per_candidate &&
-          rows.every((row) => longRange.factor_names.includes(row.name)),
-      ),
-  );
+    mode === "split" ? undefined : publishedComparisonLongRange(options);
+  const longRangeIssues: string[] = [];
+  if (longRange) {
+    const explicit = form.sourceMode === "snapshot";
+    if (!market) {
+      longRangeIssues.push("在「股票池与数据」中选择共享行情仓库。");
+    } else if (longRange.requires_explicit_codes && !explicit) {
+      longRangeIssues.push("在「股票池与数据」中点击「在此仓库自选股票」。");
+    }
+    if (market && (explicit || !longRange.requires_explicit_codes)) {
+      const selected = stockCount ?? 0;
+      if (selected < longRange.min_stocks)
+        longRangeIssues.push(
+          `已选 ${selected} 只股票，至少再选 ${longRange.min_stocks - selected} 只。`,
+        );
+      if (selected > longRange.max_stocks)
+        longRangeIssues.push(
+          `已选 ${selected} 只股票，请移除至少 ${selected - longRange.max_stocks} 只。`,
+        );
+    }
+    if (candidateFactors.length !== longRange.candidate_count)
+      longRangeIssues.push(
+        `当前有 ${candidateFactors.length} 个方案，请保留 ${longRange.candidate_count} 个。`,
+      );
+    const allowed = longRange.factor_names
+      .map(
+        (name) =>
+          options.factor_definitions.find((item) => item.name === name)
+            ?.label ?? name,
+      )
+      .join("、");
+    candidateFactors.forEach((rows, index) => {
+      if (
+        rows.length !== longRange.factors_per_candidate ||
+        rows.some((row) => !longRange.factor_names.includes(row.name))
+      ) {
+        const name = candidates[index].name || `方案 ${index + 1}`;
+        longRangeIssues.push(
+          `「${name}」启用了 ${rows.length} 个因子，请从 ${allowed} 中选 ${longRange.factors_per_candidate} 个。`,
+        );
+      }
+    });
+  }
+  const eligibleForLongRange = longRange && longRangeIssues.length === 0;
   const durationLimits = eligibleForLongRange ? longRange : limits;
   if (warehouse && limits && durationLimits) {
     if (
@@ -194,17 +227,14 @@ export function comparisonAdvice(
     holdingIssue,
     maxStocks,
     dateLimit: warehouse ? durationLimits?.max_calendar_days : undefined,
-    longRangeHint: longRange
-      ? eligibleForLongRange
-        ? `当前配置可使用多年范围，含预热最多 ${longRange.max_sessions} 个交易日。仓库文件和有效样本由后台复核。`
-        : `多年范围适用于共享行情仓库自选 ${longRange.min_stocks}–${longRange.max_stocks} 只股票，设置 ${longRange.candidate_count} 个方案，每个方案用 ${longRange.factors_per_candidate} 个允许的因子（${longRange.factor_names
-            .map(
-              (name) =>
-                options.factor_definitions.find((item) => item.name === name)
-                  ?.label ?? name,
-            )
-            .join("、")}）。`
-      : null,
+    mode,
+    longRange: longRange
+      ? {
+          maxCalendarDays: longRange.max_calendar_days,
+          maxSessions: longRange.max_sessions,
+          issues: longRangeIssues,
+        }
+      : undefined,
     sessions,
     warmup,
   };

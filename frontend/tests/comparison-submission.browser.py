@@ -6,12 +6,15 @@ Requires Python playwright and Node; imports the existing frontend options fixtu
 """
 
 import argparse
+import copy
 import functools
 import json
+import re
 import socket
 import subprocess
 import threading
 from contextlib import contextmanager
+from datetime import date, timedelta
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -71,8 +74,9 @@ class Fixture:
 
 
 class Handler(SimpleHTTPRequestHandler):
-    def __init__(self, *args, fixture, **kwargs):
+    def __init__(self, *args, fixture, options, **kwargs):
         self.fixture = fixture
+        self.options = options
         super().__init__(*args, **kwargs)
 
     def log_message(self, *_):
@@ -92,7 +96,7 @@ class Handler(SimpleHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             if path == "/api/v1/research/options":
-                self.json(OPTIONS)
+                self.json(self.options)
             elif path == TASKS:
                 with self.fixture.lock:
                     items = list(self.fixture.accepted.values())
@@ -148,9 +152,11 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 @contextmanager
-def serve(dist, modes):
+def serve(dist, modes, *, options=None):
     fixture = Fixture(modes)
-    handler = functools.partial(Handler, directory=dist, fixture=fixture)
+    handler = functools.partial(
+        Handler, directory=dist, fixture=fixture, options=OPTIONS if options is None else options
+    )
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -487,6 +493,175 @@ def changed_case(browser, dist, entry):
             context.close()
 
 
+def long_range_options(stock_count):
+    options = copy.deepcopy(OPTIONS)
+    day = date(2023, 1, 2)
+    trading_days = []
+    while day <= date(2025, 6, 30):
+        if day.weekday() < 5:
+            trading_days.append(day.isoformat())
+        day += timedelta(days=1)
+    codes = [f"{600000 + i}.SH" for i in range(stock_count)]
+    options.update(
+        snapshots=[],
+        industry_data=None,
+        financial_data=None,
+        market_universes=[
+            {
+                "id": "market-long",
+                "label": "多年共享仓库",
+                "data_start": trading_days[0],
+                "start": "2023-02-01",
+                "end": trading_days[-1],
+                "codes_count": len(codes),
+                "codes": codes,
+                "security_by_code": {code: {"st_coverage": True, "listing_coverage": True} for code in codes},
+                "trading_dates": trading_days,
+                "benchmark": "000300.SH",
+            }
+        ],
+        comparison_limits={
+            "max_stocks": 384,
+            "max_calendar_days": 366,
+            "max_sessions": 243,
+            "max_plan_weight": 60,
+            "max_weighted_sessions": 622080,
+            "independent_passes": 3,
+            "paired_or_split_passes": 5,
+            "long_range": {
+                "data_mode": "market_warehouse",
+                "comparison_kind": "return_comparison",
+                "requires_explicit_codes": True,
+                "min_stocks": 2,
+                "max_stocks": 8,
+                "max_calendar_days": 2508,
+                "max_sessions": 1684,
+                "candidate_count": 2,
+                "factors_per_candidate": 1,
+                "factor_names": ["momentum", "volatility"],
+            },
+        },
+    )
+    options["defaults"]["factors"] = [{"name": "momentum", "weight": 1, "window": 20}]
+    return options, codes
+
+
+def focused_below_header(page, control):
+    expect(control).to_be_focused()
+    expect(control).to_be_in_viewport(ratio=1)
+    assert control.bounding_box()["y"] >= page.locator(".app-header").bounding_box()["height"]
+
+
+def long_range_case(browser, dist, out, width):
+    mobile = width == 320
+    options, codes = long_range_options(8 if mobile else 9)
+    context = browser.new_context(viewport={"width": width, "height": 780}, has_touch=mobile)
+    try:
+        with serve(dist, ["hold"], options=options) as (origin, fixture):
+            page = context.new_page()
+            page.goto(origin + ENTRY)
+            page.get_by_role("textbox", name="研究名称").fill("分段草稿")
+            validation = page.get_by_role("textbox", name="验证段开始")
+            validation.fill("2025-04-01")
+            validation.press("Enter")
+            expect(validation).to_have_value("2025-04-01")
+            start = page.get_by_role("textbox", name="回测开始日期")
+            split_start = start.input_value()
+            expect(start).to_have_accessible_description(re.compile("分段比较最多 366 个自然日。"))
+            action = page.get_by_role("button", name="转到收益来源对照", exact=True)
+            layout(action, page, width)
+            if mobile:
+                assert action.bounding_box()["height"] >= 44
+            action.focus()
+            page.keyboard.press("Shift+Tab")
+            page.keyboard.press("Tab")
+            expect(action).to_be_focused()
+            page.keyboard.press("Space")
+            guide = page.get_by_role("heading", name="多年区间")
+            focused_below_header(page, guide)
+            expect(page.get_by_text("当前配置最多 366 个自然日。", exact=True)).to_be_visible()
+            expect(page.get_by_text("在「股票池与数据」中点击「在此仓库自选股票」。")).to_be_visible()
+            if mobile:
+                expect(page.get_by_role("button", name="使用推荐股票池和日期")).to_be_visible()
+            page.get_by_role("textbox", name="研究名称").fill("多年收益草稿")
+            page.get_by_role("button", name="在此仓库自选股票").click()
+            stock_picker = page.get_by_role("combobox", name="自选股票")
+            stock_picker.fill(codes[0])
+            stock_picker.press("Enter")
+            stock_picker.press("Escape")
+            expect(page.get_by_text("已选 1 只股票，至少再选 1 只。")).to_be_visible()
+            page.get_by_role("button", name=re.compile(r"^全\s*选$")).click()
+            if len(codes) == 9:
+                expect(page.get_by_text("已选 9 只股票，请移除至少 1 只。")).to_be_visible()
+                page.get_by_role("button", name=re.compile(r"^清\s*空$")).click()
+                for code in codes[:8]:
+                    stock_picker.fill(code)
+                    stock_picker.press("Enter")
+                stock_picker.press("Escape")
+            expect(page.get_by_text("当前配置可使用多年区间", exact=False)).to_contain_text("2508")
+            start = page.get_by_role("textbox", name="回测开始日期")
+            start.fill("2023-03-01")
+            start.press("Enter")
+            end = page.get_by_role("textbox", name="回测结束日期")
+            end.fill("2025-06-30")
+            end.press("Enter")
+            end.press("Tab")
+            expect(start).to_have_value("2023-03-01")
+            expect(page.get_by_text(re.compile("已选 609 个交易日"))).to_be_visible()
+            submit = primary(page, "comparison")
+            assert submit.is_enabled(), page.locator(".aside-sticky:visible").inner_text()
+            if mobile:
+                assert page.evaluate("document.documentElement.scrollWidth") == width
+                guide.scroll_into_view_if_needed()
+                page.screenshot(path=str(out / "320-long-range-qualified.png"), animations="disabled")
+            back = page.get_by_role("button", name="返回分段比较")
+            back.press("Enter")
+            focused_below_header(page, action)
+            expect(page.get_by_role("textbox", name="研究名称")).to_have_value("分段草稿")
+            expect(page.get_by_role("textbox", name="回测开始日期")).to_have_value(split_start)
+            expect(validation).to_have_value("2025-04-01")
+            if mobile:
+                action.tap()
+            else:
+                action.press("Enter")
+            focused_below_header(page, guide)
+            expect(page.get_by_role("textbox", name="研究名称")).to_have_value("多年收益草稿")
+            expect(start).to_have_value("2023-03-01")
+            assert fixture.calls == []
+            with page.expect_response(lambda response: response.url.endswith(EXPERIMENTS)) as received:
+                primary(page, "comparison").click()
+                assert_pending(fixture, 0)
+                expect(back).to_have_count(0)
+                fixture.released[0].set()
+            assert received.value.status == 202
+            page.wait_for_url(origin + "/tasks?focus=accepted-01")
+            request = fixture.calls[0]["body"]
+            assert request["data"]["codes"] == codes[:8]
+            assert request["data"]["mode"] == "market_warehouse"
+            assert request["plan"]["periods"]["analysis"] == {"start": "2023-03-01", "end": "2025-06-30"}
+            return {"viewport": width, "entry": "long-range", "accepted": 1, "stocks": 8}
+    finally:
+        context.close()
+
+
+def unavailable_long_range_case(browser, dist, *, withdraw_limits):
+    options, _ = long_range_options(8)
+    if withdraw_limits:
+        del options["comparison_limits"]["long_range"]
+    else:
+        options["market_universes"][0]["start"] = "2025-01-02"
+    with serve(dist, [], options=options) as (origin, fixture):
+        page = browser.new_page()
+        try:
+            page.goto(origin + ENTRY)
+            expect(primary(page, "split")).to_be_visible()
+            expect(page.get_by_role("button", name="转到收益来源对照")).to_have_count(0)
+            assert fixture.calls == []
+            return {"entry": "long-range", "unavailable": "limits" if withdraw_limits else "data"}
+        finally:
+            page.close()
+
+
 def main():
     global OPTIONS
     expect.set_options(timeout=12_000)
@@ -524,6 +699,10 @@ def main():
             results.append(success_case(browser, args.dist.resolve(), entry))
             for stop_first in (False, True):
                 results.append(locked_case(browser, args.dist.resolve(), entry, stop_first=stop_first))
+        for width in (1440, 320):
+            results.append(long_range_case(browser, args.dist.resolve(), args.out, width))
+        for withdraw_limits in (False, True):
+            results.append(unavailable_long_range_case(browser, args.dist.resolve(), withdraw_limits=withdraw_limits))
         browser.close()
     (args.out / "results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
     print(f"{len(results)} Chromium / TCP fixture cases passed")
