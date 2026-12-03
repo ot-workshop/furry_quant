@@ -41,6 +41,10 @@ export function DynamicWeightResult({
   const latest = result.months.at(-1);
   const month =
     result.months.find((item) => item.month === selection) ?? latest;
+  const [cutoffDate, cutoffTime] = formatDateTime(
+    month?.training_evidence_cutoff_at,
+    "Asia/Shanghai",
+  ).split(" ");
   const day =
     selectedDay && month?.rebalance_dates.includes(selectedDay)
       ? selectedDay
@@ -199,7 +203,14 @@ export function DynamicWeightResult({
                 {
                   key: "cutoff",
                   label: "训练证据截止（北京时间）",
-                  children: formatDateTime(month.training_evidence_cutoff_at),
+                  children: (
+                    <time
+                      className="dynamic-weight-cutoff"
+                      dateTime={month.training_evidence_cutoff_at}
+                    >
+                      <span>{cutoffDate}</span> <span>{cutoffTime}</span>
+                    </time>
+                  ),
                 },
                 {
                   key: "signal",

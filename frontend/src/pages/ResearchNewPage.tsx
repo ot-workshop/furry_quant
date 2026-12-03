@@ -241,11 +241,13 @@ function ResearchForm({
     }
   }
 
-  async function refreshFinancialVersion() {
+  async function refreshFinancialVersion(beforeRefreshCommit: () => void) {
     setRefreshingFinancials(true);
     setRefreshError(null);
     try {
-      setDynamicOptions(await researchApi.options());
+      const refreshed = await researchApi.options();
+      beforeRefreshCommit();
+      setDynamicOptions(refreshed);
       setFinancialVersionChanged(false);
     } catch (error) {
       setRefreshError(describeError(error));
@@ -287,7 +289,9 @@ function ResearchForm({
             financialVersionChanged={financialVersionChanged}
             refreshingFinancials={refreshingFinancials}
             refreshError={refreshError}
-            onRefreshFinancialVersion={() => void refreshFinancialVersion()}
+            onRefreshFinancialVersion={(beforeRefreshCommit) =>
+              void refreshFinancialVersion(beforeRefreshCommit)
+            }
             onSubmit={(request) => void submit(request)}
             submitting={submitting}
             error={submitError}

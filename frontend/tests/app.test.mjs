@@ -481,6 +481,95 @@ test("new research validates, submits once and lands on the task centre", async 
   await act(async () => root.unmount());
 });
 
+test("dynamic research refresh restores focus only from the refresh action", async () => {
+  const originalFetch = globalThis.fetch;
+  const fixture = options();
+  fixture.snapshots[0].is_synthetic = true;
+  fixture.dynamic_weights = {
+    holding_sessions: 1,
+    rules: {
+      window_sessions: 60,
+      half_life: 20,
+      minimum_common_days: 15,
+      minimum_common_stocks: 2,
+      static_share: 0.5,
+      smoothing: 0.5,
+      maximum_weight: null,
+      maximum_change: 0.1,
+    },
+  };
+  let pendingRefresh;
+  let submissions = 0;
+  globalThis.fetch = (url, init) => {
+    if (url === "/api/v1/research/options") {
+      if (submissions === 0) return Promise.resolve(Response.json(fixture));
+      return new Promise((resolve) => (pendingRefresh = resolve));
+    }
+    if (url === "/api/v1/research/tasks" && init?.method === "POST") {
+      submissions++;
+      return Promise.resolve(
+        Response.json({ code: "financial_version_changed" }, { status: 409 }),
+      );
+    }
+    return originalFetch(url, init);
+  };
+  const { container, root } = await mount("/research/new");
+  const submit = () => button(container, "运行三组对照");
+  const refresh = () => button(container, "刷新财务版本");
+  async function startRefresh() {
+    await act(async () => {
+      refresh().focus();
+      refresh().click();
+    });
+    assert.equal(document.activeElement, refresh());
+  }
+  try {
+    const mode = await waitFor(() => {
+      const input = container.querySelector('input[value="dynamic_weights"]');
+      assert.ok(input);
+      return input;
+    });
+    await act(async () => mode.click());
+    await act(async () =>
+      container.querySelector('[role="switch"][aria-label="低波动"]').click(),
+    );
+    await act(async () =>
+      container
+        .querySelector('[role="switch"][aria-label="净资产收益率"]')
+        .click(),
+    );
+    await act(async () => button(container, "等权分配").click());
+
+    await act(async () => submit().click());
+    await waitFor(() => assert.ok(refresh()));
+    await startRefresh();
+    await act(async () =>
+      pendingRefresh(
+        Response.json({ detail: "测试：刷新失败" }, { status: 503 }),
+      ),
+    );
+    assert.match(container.textContent, /测试：刷新失败/);
+    assert.equal(document.activeElement, refresh());
+
+    await startRefresh();
+    const title = container.querySelector('[aria-label="研究名称"]');
+    await act(async () => title.focus());
+    await act(async () => pendingRefresh(Response.json(fixture)));
+    assert.equal(document.activeElement, title);
+    assert.equal(submissions, 1);
+
+    await act(async () => submit().click());
+    await waitFor(() => assert.ok(refresh()));
+    await startRefresh();
+    await act(async () => pendingRefresh(Response.json(fixture)));
+    assert.equal(document.activeElement, submit());
+    assert.equal(submissions, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await act(async () => root.unmount());
+  }
+});
+
 test("experiment form no longer offers a financial time mode", async () => {
   const { container, root } = await mount("/experiments/new");
   await waitFor(() => assert.ok(button(container, "提交方案比较")));

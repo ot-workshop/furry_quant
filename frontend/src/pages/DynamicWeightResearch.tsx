@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Button,
@@ -147,7 +147,7 @@ export default function DynamicWeightResearch({
   financialVersionChanged: boolean;
   refreshingFinancials: boolean;
   refreshError: string | null;
-  onRefreshFinancialVersion: () => void;
+  onRefreshFinancialVersion: (beforeRefreshCommit: () => void) => void;
 }) {
   const dynamic = options.dynamic_weights;
   const fixedOptions = useMemo(
@@ -172,6 +172,19 @@ export default function DynamicWeightResearch({
   const [holdout, setHoldout] = useState(seed?.holdout_start);
   const catalog = useApiResource<{ items: SavedFormula[] }>(null, []);
   const id = useId();
+  const submitButton = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
+  const financialVersionStatus = useRef<HTMLSpanElement>(null);
+  const restoreFocusAfterRefresh = useRef(false);
+  useLayoutEffect(() => {
+    if (financialVersionChanged || !restoreFocusAfterRefresh.current) return;
+    restoreFocusAfterRefresh.current = false;
+    if (document.activeElement !== document.body) return;
+    const submit = submitButton.current;
+    const target = submit?.matches("button:enabled")
+      ? submit
+      : financialVersionStatus.current;
+    target?.focus();
+  }, [financialVersionChanged]);
   if (!dynamic || !rules || !fixedOptions.snapshots.length)
     return (
       <Alert
@@ -367,7 +380,7 @@ export default function DynamicWeightResearch({
             行情 {snapshot ? <MonoId value={snapshot.id} /> : "—"} ·{" "}
             {form.codes.length} 只股票
           </span>
-          <span>
+          <span ref={financialVersionStatus} tabIndex={-1}>
             财务{" "}
             {!usesFinancials ? (
               "未使用财报"
@@ -388,9 +401,14 @@ export default function DynamicWeightResearch({
                     {refreshError ?? "刷新后确认新版，再提交三组对照。"}
                   </span>
                   <Button
-                    size="small"
+                    className="dynamic-weight-refresh"
                     loading={refreshingFinancials}
-                    onClick={onRefreshFinancialVersion}
+                    onClick={({ currentTarget }) =>
+                      onRefreshFinancialVersion(() => {
+                        restoreFocusAfterRefresh.current =
+                          document.activeElement === currentTarget;
+                      })
+                    }
                   >
                     刷新财务版本
                   </Button>
@@ -414,6 +432,7 @@ export default function DynamicWeightResearch({
           )}
           <Button
             type="primary"
+            ref={submitButton}
             disabled={!ready}
             loading={submitting}
             onClick={() =>
