@@ -289,6 +289,26 @@ function RequestSummary({ task }: { task: ResearchTask }) {
       />
     );
   }
+  if ("weight_mode" in task.request) {
+    return (
+      <Descriptions
+        size="small"
+        column={{ xs: 1, md: 2 }}
+        items={[
+          {
+            key: "mode",
+            label: "权重模式",
+            children: "月度动态权重（合成试验）",
+          },
+          {
+            key: "sample",
+            label: "冻结样例",
+            children: task.request.sample_id,
+          },
+        ]}
+      />
+    );
+  }
   const request = task.request as ResearchRequest;
   return (
     <Descriptions

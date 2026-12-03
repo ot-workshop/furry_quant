@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, App, Button, Card, Divider, Flex, Typography } from "antd";
+import {
+  Alert,
+  App,
+  Button,
+  Card,
+  Divider,
+  Flex,
+  Radio,
+  Typography,
+} from "antd";
 import {
   CheckCircleFilled,
   ExclamationCircleFilled,
@@ -10,6 +19,7 @@ import { ApiError, describeError, newIdempotencyKey } from "../api/http";
 import { formulaApi } from "../api/formulas";
 import {
   researchApi,
+  type MonthlyWeightRequest,
   type ResearchOptions,
   type ResearchRequest,
 } from "../api/research";
@@ -46,6 +56,9 @@ import {
   PageHeader,
 } from "../components/ui";
 import { useApiResource } from "../hooks/useApiResource";
+import MonthlyWeightResearch, {
+  MONTHLY_WEIGHT_LABEL,
+} from "./MonthlyWeightResearch";
 
 export default function ResearchNewPage({
   fromTask,
@@ -111,6 +124,12 @@ function ResearchForm({
     return pruneFactors(initial, options);
   });
   const [notice, setNotice] = useState<string[]>([]);
+  const [weightMode, setWeightMode] = useState<"fixed" | "monthly">("fixed");
+  const [monthly, setMonthly] = useState<
+    Pick<MonthlyWeightRequest, "name" | "backtest">
+  >({
+    name: MONTHLY_WEIGHT_LABEL,
+  });
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const idempotency = useRef<{ fingerprint: string; key: string } | null>(null);
@@ -127,6 +146,15 @@ function ResearchForm({
           "formula_action" in task.request
         )
           return;
+        if ("weight_mode" in task.request) {
+          setWeightMode("monthly");
+          setMonthly({
+            name: task.request.name,
+            backtest: task.request.backtest,
+          });
+          setNotice(["已载入月度动态权重的任务配置，可修改后重新提交。"]);
+          return;
+        }
         const restored = formFromRequest(
           task.request as ResearchRequest,
           options,
@@ -155,18 +183,17 @@ function ResearchForm({
     setForm((current) => pruneFactors({ ...current, ...patch }, options));
   };
 
-  async function submit() {
-    if (!built.request || submitting) return;
-    const fingerprint = JSON.stringify(built.request);
+  async function submit(
+    request: ResearchRequest | MonthlyWeightRequest | null = built.request,
+  ) {
+    if (!request || submitting) return;
+    const fingerprint = JSON.stringify(request);
     if (idempotency.current?.fingerprint !== fingerprint)
       idempotency.current = { fingerprint, key: newIdempotencyKey("research") };
     setSubmitting(true);
     setSubmitError(null);
     try {
-      const task = await researchApi.submit(
-        built.request,
-        idempotency.current.key,
-      );
+      const task = await researchApi.submit(request, idempotency.current.key);
       idempotency.current = null;
       message.success(`已提交「${task.name}」，正在排队运行`);
       navigate(paths.tasks(task.id));
@@ -175,13 +202,53 @@ function ResearchForm({
       if (
         error instanceof ApiError &&
         error.status === 409 &&
-        built.request.factors.some((factor) => factor.saved_formula)
+        "factors" in request &&
+        request.factors.some((factor) => factor.saved_formula)
       )
         formulaCatalog.reload();
     } finally {
       setSubmitting(false);
     }
   }
+
+  const modePicker = options.monthly_weights ? (
+    <Radio.Group
+      aria-label="因子权重模式"
+      value={weightMode}
+      onChange={(event) => {
+        setWeightMode(event.target.value);
+        setSubmitError(null);
+        setNotice([]);
+      }}
+      options={[
+        { label: "固定权重", value: "fixed" },
+        { label: MONTHLY_WEIGHT_LABEL, value: "monthly" },
+      ]}
+    />
+  ) : null;
+  if (weightMode === "monthly")
+    return (
+      <>
+        <PageHeader title="新建研究" />
+        <Flex vertical gap={16}>
+          {modePicker}
+          {notice.map((text) => (
+            <Alert key={text} type="info" showIcon title={text} />
+          ))}
+          <MonthlyWeightResearch
+            option={options.monthly_weights}
+            request={monthly}
+            onChange={(request) => {
+              setMonthly(request);
+              setSubmitError(null);
+            }}
+            onSubmit={(request) => void submit(request)}
+            submitting={submitting}
+            error={submitError}
+          />
+        </Flex>
+      </>
+    );
 
   if (
     !options.snapshots.length &&
@@ -194,6 +261,7 @@ function ResearchForm({
           title="新建研究"
           extra={<AppLink to={paths.formulas()}>使用已保存公式</AppLink>}
         />
+        {modePicker}
         <Card>
           <EmptyState
             title="还没有可用于研究的数据集"
@@ -235,6 +303,7 @@ function ResearchForm({
           </>
         }
       />
+      {modePicker}
       {notice.map((text) => (
         <Alert key={text} type="info" showIcon closable title={text} />
       ))}

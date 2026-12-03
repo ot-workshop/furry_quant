@@ -21,6 +21,7 @@ import { navigate, paths } from "../app/routes";
 import { TemporalAuditPanel } from "../components/audit";
 import { FormulaArtifactSource } from "../components/FormulaArtifactSource";
 import { BacktestLifecyclePanel } from "../components/BacktestLifecyclePanel";
+import { MonthlyWeightResult } from "../components/MonthlyWeightResult";
 import { UniversePanel } from "../components/UniversePanel";
 import {
   CostsPanel,
@@ -307,6 +308,9 @@ export default function BacktestDetailPage({
       {data.formula_source ? (
         <FormulaArtifactSource source={data.formula_source} />
       ) : null}
+      {data.monthly_weights && (
+        <MonthlyWeightResult result={data.monthly_weights} />
+      )}
       <Card className="kpi-card">
         <div className="kpi-grid">
           {KPIS.map((key) => {

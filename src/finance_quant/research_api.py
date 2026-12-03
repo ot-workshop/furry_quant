@@ -11,6 +11,7 @@ from finance_quant.application import backup_jobs, data_updates, financial_downl
 from finance_quant.application import market_download as downloads
 from finance_quant.application.factor_coverage import factor_coverage
 from finance_quant.application.market_download import shared_root, status
+from finance_quant.application.monthly_weights_sample import sample_option
 from finance_quant.application.research_requests import research_options
 from finance_quant.data.financials import financial_root
 from finance_quant.data.industries import industry_root
@@ -30,7 +31,8 @@ def research_router(service, *, result_store=None):
 
     @router.get("/options")
     def options():
-        return research_options(service.data_root, service.runs_root)
+        result = research_options(service.data_root, service.runs_root)
+        return {**result, "monthly_weights": sample_option(service.data_root)}
 
     @router.post("/factor-coverage")
     async def preview_factor_coverage(request: Request):

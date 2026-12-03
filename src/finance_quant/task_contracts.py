@@ -9,6 +9,7 @@ from finance_quant.checksums import sha256_text
 BACKTEST_PURGE_KIND = "backtest_purge"
 FORMULA_SEARCH_MODE = "formula_search"
 FORMULA_SEARCH_SECONDS = 60
+MONTHLY_WEIGHT_MODE = "monthly"
 TASK_EXECUTION_LOCK = "tasks/execution.lock"
 FORWARD_SCORE_MODE = "forward_score"
 FORWARD_VERIFY_MODE = "forward_verify"
@@ -37,6 +38,7 @@ class TaskStore(Protocol):
     def list(self) -> dict[str, Any]: ...
 
     def create(self, request: dict, execution: dict, key: str) -> dict[str, Any]: ...
+    def find_research_replay(self, request: dict, key: str) -> dict[str, Any] | None: ...
 
     def find_experiment_replay(self, request: dict, key: str) -> dict[str, Any] | None:
         """Read an existing matching task; a miss must still go through atomic create_experiment."""

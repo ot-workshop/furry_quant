@@ -19,6 +19,7 @@ export type TaskStage =
   | "factors"
   | "backtest"
   | "evaluation"
+  | "publish"
   | "experiment"
   | "download"
   | "finished";
@@ -219,6 +220,34 @@ export interface ResearchRequest {
   evaluation: ResearchEvaluation;
 }
 
+export interface MonthlyWeightRequest {
+  weight_mode: "monthly";
+  sample_id: string;
+  name: string;
+  backtest?: Partial<Omit<ResearchBacktest, "start" | "end" | "benchmark">>;
+}
+
+export interface MonthlyWeightOption {
+  sample: {
+    id: string;
+    start: string;
+    end: string;
+    history_start: string;
+    history_end: string;
+    trading_days: number;
+    stock_count: number;
+    rule_version: string;
+    backtest: {
+      initial_cash: number;
+      topk: number;
+      n_drop: number;
+      rebalance_frequency: "daily" | "monthly";
+      cost_mode: "itemized";
+    };
+  } | null;
+  reason: string | null;
+}
+
 export interface ExperimentCandidateInput {
   id: string;
   name: string;
@@ -294,6 +323,7 @@ export interface ResearchTask {
   progress: { completed: number; total: number };
   request:
     | ResearchRequest
+    | MonthlyWeightRequest
     | ExperimentRequest
     | ForwardTaskRequest
     | FormulaTaskRequest
@@ -346,6 +376,7 @@ export interface WarehouseComparisonLimits {
 }
 
 export interface ResearchOptions {
+  monthly_weights?: MonthlyWeightOption;
   comparison_limits?: WarehouseComparisonLimits;
   industry_data?: {
     id: string;
@@ -387,23 +418,26 @@ export const researchApi = {
     request<TaskList>("/research/tasks", { signal }),
   task: (taskId: string, signal?: AbortSignal) =>
     request<ResearchTask>(`/research/tasks/${id(taskId)}`, { signal }),
-  submit: (body: ResearchRequest, key: string) =>
+  submit: (body: ResearchRequest | MonthlyWeightRequest, key: string) =>
     request<ResearchTask>("/research/tasks", {
       method: "POST",
-      body: {
-        ...body,
-        factors: body.factors.map(({ saved_formula, ...factor }) =>
-          saved_formula
-            ? {
-                saved_formula: {
-                  id: saved_formula.id,
-                  revision: saved_formula.revision,
-                },
-                weight: factor.weight,
-              }
-            : factor,
-        ),
-      },
+      body:
+        "factors" in body
+          ? {
+              ...body,
+              factors: body.factors.map(({ saved_formula, ...factor }) =>
+                saved_formula
+                  ? {
+                      saved_formula: {
+                        id: saved_formula.id,
+                        revision: saved_formula.revision,
+                      },
+                      weight: factor.weight,
+                    }
+                  : factor,
+              ),
+            }
+          : body,
       headers: { "Idempotency-Key": key },
     }),
   submitExperiment: (

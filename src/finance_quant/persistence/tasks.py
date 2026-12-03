@@ -155,9 +155,12 @@ class PgTaskStore:
     def create(self, request, execution, key, *, connection=None, submission=None):
         return self._create("research", request, execution, key, 4, connection=connection, submission=submission)
 
-    def find_research_replay(self, request, key, *, connection):
-        """Resolve a research key within a caller's submission transaction."""
+    def find_research_replay(self, request, key, *, connection=None):
+        """Resolve a research key before reading its mutable input catalog."""
         fingerprint = submission_fingerprint("research", request, key)
+        if connection is None:
+            with self.engine.connect() as read:
+                return self._find_replay(read, key, fingerprint)
         return self._find_replay(connection, key, fingerprint)
 
     def formula_search_in_flight(self, connection) -> bool:

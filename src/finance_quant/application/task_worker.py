@@ -28,6 +28,7 @@ from finance_quant.application.formula_search import execute_search, search_fail
 from finance_quant.application.forward_score import run_forward_score
 from finance_quant.application.forward_verification import run_forward_verification
 from finance_quant.application.mixed_research import BOUND_FACTORS, read_bound_factors
+from finance_quant.application.monthly_weight_tasks import run_monthly_weight_task
 from finance_quant.application.real_workflow import run_configured
 from finance_quant.application.research_requests import request_config, validate_research_data
 from finance_quant.application.task_context import (
@@ -55,6 +56,7 @@ from finance_quant.task_contracts import (
     FORMULA_SEARCH_SECONDS,
     FORWARD_SCORE_MODE,
     FORWARD_VERIFY_MODE,
+    MONTHLY_WEIGHT_MODE,
     TASK_EXECUTION_LOCK,
     TaskConflict,
 )
@@ -186,6 +188,8 @@ def run_task(
                     raise TimeoutError("自动生成候选超过 60 秒预算")
             elif kind == "experiment":
                 result = run_experiment_task(context, task["request"], task["execution"])
+            elif task["execution"]["mode"] == MONTHLY_WEIGHT_MODE:
+                result = run_monthly_weight_task(context, task["request"], task["execution"])
             elif task["execution"]["mode"] in FORMULA_MODES:
                 result = execute_formula_task(context, task["execution"])
             elif task["execution"]["mode"] in {"index_warehouse", "market_warehouse"}:
