@@ -46,3 +46,32 @@ def test_explicit_cross_sectional_ranking_is_clarified_instead_of_generating_a_d
     model = FormulaDraftInference("http://127.0.0.1:1", "unused")
     result = asyncio.run(model.generate(phrase))
     assert result["kind"] == "clarification" and hint in result["question"]
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Do not rank stocks by returns. For each stock calculate adjusted close divided by its value two sessions ago minus one. Higher is better.",
+        "请给每只股票算两日收益率，不做跨股票排名。值越高越优先。",
+        "複数の銘柄を順位付けしないでください。各銘柄の2日リターンを計算し、高い値を優先します。",
+    ],
+)
+def test_explicitly_negated_ranking_keeps_a_valid_per_stock_draft(phrase):
+    expression = "adjusted_close / lag(adjusted_close, 2) - 1"
+    with inference_server({phrase: ModelReply.draft(expression)}) as (model, received):
+        result = asyncio.run(model.generate(phrase))
+    assert result["kind"] == "draft" and result["expression"] == expression and len(received) == 1
+
+
+@pytest.mark.parametrize(
+    ("phrase", "wrong", "hint"),
+    [
+        (PHRASES[0][0], "How many days?", "每只股票"),
+        (PHRASES[1][0], "请确认窗口是多少天？", "lookback in trading sessions"),
+        (PHRASES[2][0], "How many days?", "参照する取引日数"),
+    ],
+)
+def test_wrong_language_model_clarification_uses_local_question(phrase, wrong, hint):
+    with inference_server({phrase: ModelReply.clarify(wrong)}) as (model, received):
+        result = asyncio.run(model.generate(phrase))
+    assert result["kind"] == "clarification" and hint in result["question"] and len(received) == 1

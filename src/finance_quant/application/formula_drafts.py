@@ -28,6 +28,7 @@ Ranking multiple stocks against one another, applying a stock-universe percentil
 is cross-sectional even if the underlying return or ratio is computable for one stock. Ask the user to express
 a per-stock score and say whether higher or lower scores are preferred. A direction for a per-stock score is supported.
 Do not replace an explicit cross-sectional request with a per-stock formula.
+An instruction to avoid ranking does not request a ranking. Use the per-stock score if the rest of the idea specifies one.
 Return {{"kind":"draft","expression":"<ASCII expression>","direction":"higher"}} when larger raw values are preferred.
 Use "lower" when smaller raw values are preferred, leaving the raw expression unnegated. The app will orient the score.
 If the idea leaves the field, window or preference unclear, or cannot be expressed, do not guess.
@@ -44,6 +45,7 @@ _CLARIFICATIONS = {
         "field": "生成式用了未知行情字段。请说明要用开、高、低、收、成交量、成交额或复权收盘价。",
         "syntax": "生成式不符合日频表达式语法。请用日线字段、四则运算、滞后、滚动均值或滚动波动率说明想法。",
         "ranking": "当前支持逐股计算日频因子。请说明每只股票应计算什么分值，以及分值越高还是越低越优先。",
+        "language": "请确认每只股票要计算的日频分值、回看几个交易日，以及分值较高还是较低时优先。",
         "financial": "文字草稿当前只支持日频行情字段，不能直接使用财报 ROE。请改用行情指标，例如指定窗口的收益率。",
     },
     "en": {
@@ -51,6 +53,7 @@ _CLARIFICATIONS = {
         "field": "The draft uses an unsupported field. Please use open, high, low, close, volume, amount, or adjusted close.",
         "syntax": "The draft uses unsupported syntax. Describe the daily fields, arithmetic, lag, rolling mean, or rolling standard deviation you need.",
         "ranking": "Drafts score each stock separately. What daily score should each stock receive, and should higher or lower values be preferred?",
+        "language": "What daily score, lookback in trading sessions, and higher-or-lower preference should I use for each stock?",
         "financial": "Text drafts use daily market data and cannot calculate ROE from financial statements. Which price-based measure and lookback should be used?",
     },
     "ja": {
@@ -58,15 +61,20 @@ _CLARIFICATIONS = {
         "field": "草稿に未対応の項目があります。始値、高値、安値、終値、出来高、売買代金、調整後終値から指定してください。",
         "syntax": "草稿の式が日次の構文に合いません。日次項目、四則演算、ラグ、移動平均、移動標準偏差で指定してください。",
         "ranking": "現在は銘柄ごとの日次スコアに対応しています。各銘柄のスコアの計算方法と、値が高い方か低い方かを指定してください。",
+        "language": "銘柄ごとに計算する日次スコア、参照する取引日数、高い方か低い方かを指定してください。",
         "financial": "テキストからの草稿は日次相場データに対応し、財務諸表のROEは計算できません。価格データで計算する指標と期間を指定してください。",
     },
 }
 _EXPLICIT_RANKING = re.compile(
-    r"\brank\s+(?:the\s+|all\s+|each\s+|multiple\s+)*(?:stocks|securities|tickers)\s+(?:by|based\s+on)"
-    r"|(?:给|对|将|把)[^。！？\n]{0,28}(?:股票|个股)[^。！？\n]{0,30}(?:排名|排序)"
-    r"|(?:複数の|すべての|全)銘柄[^。！？\n]{0,32}(?:順位付け|順位を付け|ランキング)",
+    r"(?:^|[.!?。！？;；\n])\s*(?:please\s+)?rank\s+"
+    r"(?:the\s+|all\s+|each\s+|multiple\s+)*(?:stocks|securities|tickers)\s+(?:by|based\s+on)"
+    r"|(?:^|[。！？；\n])\s*(?:请\s*)?(?:给|对|将|把)[^。！？；\n]{0,28}"
+    r"(?:股票|个股)[^。！？；\n]{0,30}(?:排名|排序)(?=\s*[。！？；\n]|\s*$)"
+    r"|(?:複数の|すべての|全)銘柄[^。！？；\n]{0,32}(?:順位付け|順位を付け|ランキング)"
+    r"(?:を)?(?:して|し|て)?ください",
     re.IGNORECASE,
 )
+_NEGATED_RANKING = re.compile(r"(?:不(?:要|必|用|需要|进行|做|应|得|排名|排序)|无需|避免|禁止|しない|しなく|付けない)")
 
 _EXPLICIT_ROE = re.compile(
     r"^(?:please\s+)?(?:use|calculate|compute)\s+(?:the\s+)?(?:return on equity|roe)\b"
@@ -136,7 +144,9 @@ def _checked_draft(document: dict, language: ClarificationLanguage) -> dict:
     if set(document) == {"kind", "question"} and document["kind"] == "clarification":
         question = document["question"]
         if isinstance(question, str) and 0 < len(question.strip()) <= 240 and question.isprintable():
-            return {"kind": "clarification", "question": question.strip()}
+            if _clarification_language(question) == language:
+                return {"kind": "clarification", "question": question.strip()}
+            return _clarify(language, "language")
     if set(document) != {"kind", "expression", "direction"} or document["kind"] != "draft":
         raise _invalid_response()
     raw, direction = document["expression"], document["direction"]
@@ -197,7 +207,7 @@ class FormulaDraftInference:
 
     async def generate(self, description: str) -> dict:
         language = _clarification_language(description)
-        if _EXPLICIT_RANKING.search(description):
+        if any(not _NEGATED_RANKING.search(match.group()) for match in _EXPLICIT_RANKING.finditer(description)):
             return _clarify(language, "ranking")
         if _EXPLICIT_ROE.match(description):
             return _clarify(language, "financial")
