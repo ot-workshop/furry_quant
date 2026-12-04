@@ -40,7 +40,7 @@ def prepare(_, search):
     return {"name": "test alpha search"}, {"mode": "alpha_search", "plan": search}
 
 
-def make_session(engine, *, autonomous=True, rounds=2, key="session-test"):
+def make_session(engine, *, autonomous=True, rounds=2, key="session-test", model_calls=0):
     with engine.connect() as connection:
         return create_session(
             connection,
@@ -50,7 +50,7 @@ def make_session(engine, *, autonomous=True, rounds=2, key="session-test"):
                 "budget": {
                     "max_rounds": rounds,
                     "max_proposals": 4 * rounds,
-                    "max_model_calls": 0,
+                    "max_model_calls": model_calls,
                     "max_search_seconds": 40 * rounds,
                 },
             },
@@ -93,10 +93,12 @@ def result(plan, *, sealed):
     }
 
 
-def test_auto_advance_is_atomic_and_keeps_parent_seal(engine, tmp_path):
+@pytest.mark.parametrize("mode", ["mutation", "transformer"])
+def test_auto_advance_is_atomic_and_keeps_parent_seal(engine, tmp_path, mode):
     store = PgTaskStore(tmp_path, engine=engine)
-    identifier = make_session(engine)
-    body = {"search": SEARCH, "retrieval": [{"document": "study-v1"}]}
+    identifier = make_session(engine, model_calls=8 if mode == "transformer" else 0)
+    plan = {**SEARCH, "mode": mode}
+    body = {"search": plan, "retrieval": [{"document": "study-v1"}]}
     with ThreadPoolExecutor(2) as workers:
         futures = [workers.submit(submit, engine, store, identifier, body, "round-first") for _ in range(2)]
         first, replay = [future.result() for future in futures]
@@ -105,7 +107,7 @@ def test_auto_advance_is_atomic_and_keeps_parent_seal(engine, tmp_path):
     with pytest.raises(TaskConflict):
         submit(engine, store, identifier, {**body, "feedback": "changed"}, "round-first")
     assert store.claim() == first["task_id"]
-    sealed = result(SEARCH, sealed=True)
+    sealed = result(plan, sealed=True)
     store.finish(first["task_id"], "succeeded", result=sealed)
     # A different worker or a restarted supervisor can settle the committed result.
     restored = PgTaskStore(tmp_path, engine=engine)
@@ -120,7 +122,10 @@ def test_auto_advance_is_atomic_and_keeps_parent_seal(engine, tmp_path):
     assert child["parent_round_id"] == parent["round_id"]
     assert child["plan"]["automatic"]
     assert child["plan"]["changes"]["seed_overrides"]["before"] is None
-    assert set(child["plan"]["search"]["seed_overrides"]) == {"d1:1"}
+    inherited = child["plan"]["search"]["seed_overrides"]
+    assert set(inherited) == {"d1:1"}
+    if mode == "transformer":
+        assert inherited["d1:1"] == plan["seeds"]
     assert child["plan"]["retrieval"] == body["retrieval"]
     assert not child["plan"]["selection_only"]
     assert set(session["remaining"].values()) == {0}

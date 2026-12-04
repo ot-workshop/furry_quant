@@ -452,6 +452,9 @@ def _child_seeds(report, plan):
     overrides = {}
     excluded = []
     allowed = set(plan["field_names"])
+    transformer = plan["mode"] == "transformer"
+    slots = plan["budget"]["candidates_per_fold"]
+    inherited_slots = max(1, slots - 1) if transformer else slots
     for entry in report.get("horizons", []):
         for fold in entry.get("folds", []):
             winner = fold.get("winner")
@@ -482,9 +485,9 @@ def _child_seeds(report, plan):
                 except (ValueError, RecursionError):
                     pass
                 else:
-                    seeds.insert(0, derived)
+                    seeds = [expression, derived] if transformer else [derived, expression]
             seeds.extend(seed for seed in previous if seed not in seeds)
-            overrides[segment] = seeds[: plan["budget"]["candidates_per_fold"]]
+            overrides[segment] = seeds[:inherited_slots]
     return overrides, excluded
 
 
