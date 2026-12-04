@@ -8,6 +8,7 @@ from datetime import date
 import pandas as pd
 
 from finance_quant.data.point_in_time import EXCHANGE_TZ, daily_label_maturity
+from finance_quant.research.alpha_horizons import horizon_labels
 from finance_quant.research.evaluation import _diagnostics, _sessions, forward_open_labels
 from finance_quant.research.factor_sections import rank_section, section_eligibility
 from finance_quant.research.manual_formula import MANUAL_FORMULA, ExpressionVersion, ManualVersion
@@ -110,10 +111,13 @@ def parse_evidence(document, *, data_version, market_sha256, instruments, days) 
     return document["certification"], seen
 
 
-def labels_for_pool(market, sessions, instruments) -> pd.DataFrame:
+def labels_for_pool(market, sessions, instruments, *, horizon_id=None, end=None) -> pd.DataFrame:
     days = _sessions(sessions).strftime("%Y-%m-%d").tolist()
     observed = market.dropna(subset=["open", "adj_factor"])
-    return forward_open_labels(observed, sessions, HOLDING_SESSIONS, days[-1], instruments=instruments)
+    bound = end or days[-1]
+    if horizon_id is not None:
+        return horizon_labels(observed, sessions, horizon_id, bound, instruments=instruments)
+    return forward_open_labels(observed, sessions, HOLDING_SESSIONS, bound, instruments=instruments)
 
 
 def gated_labels(labels, days, evidence, cutoff, *, next_start=None, previous_day=None) -> list[dict]:
@@ -176,10 +180,10 @@ def _causal_quotes(market, sessions, instruments, through):
     return quotes.set_index(["instrument", "date"]).reindex(keys).reset_index(), days
 
 
-def causal_scores(market, sessions, instruments, through, version) -> dict:
+def causal_scores(market, sessions, instruments, through, version, *, financials=None) -> dict:
     quotes, days = _causal_quotes(market, sessions, instruments, through)
     config = formula_config(version)
-    frame, calendar, _ = calculate_factor_values(quotes, config, exchange_calendar=days)
+    frame, calendar, _ = calculate_factor_values(quotes, config, exchange_calendar=days, financials=financials)
     # Existing price-return plans record raw values. Template expressions use the daily scorer.
     return _score_sections(frame, calendar, config, len(instruments), percentile=isinstance(version, ExpressionVersion))
 

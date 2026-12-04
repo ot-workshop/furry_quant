@@ -41,6 +41,11 @@ def forward_open_labels(market: pd.DataFrame, calendar, horizon: int, end: str, 
     if isinstance(horizon, bool) or not isinstance(horizon, int) or not 1 <= horizon <= 252:
         raise ValueError("horizon must be an integer in [1, 252]")
     sessions = _sessions(calendar)
+    exit_dates = pd.Series(sessions, index=sessions).shift(-horizon - 1)
+    return _forward_open_labels(market, sessions, exit_dates, end, instruments=instruments)
+
+
+def _forward_open_labels(market, sessions, exit_dates, end, *, instruments=None) -> pd.DataFrame:
     if (market.empty and instruments is None) or market.duplicated(["date", "instrument"]).any():
         raise ValueError("Evaluation quotes must be nonempty and unique")
     dates = pd.DatetimeIndex(market["date"])
@@ -64,10 +69,11 @@ def forward_open_labels(market: pd.DataFrame, calendar, horizon: int, end: str, 
         .reindex(index=sessions, columns=grid.columns)
         .fillna(False)
     )
-    entry_halted, exit_halted = halted.shift(-1), halted.shift(-horizon - 1)
-    entry, exit_ = grid.shift(-1), grid.shift(-horizon - 1)
+    entry_halted = halted.shift(-1)
+    exit_halted = halted.reindex(pd.DatetimeIndex(exit_dates)).set_axis(sessions)
+    entry = grid.shift(-1)
+    exit_ = grid.reindex(pd.DatetimeIndex(exit_dates)).set_axis(sessions)
     entry_dates = pd.Series(sessions, index=sessions).shift(-1)
-    exit_dates = pd.Series(sessions, index=sessions).shift(-horizon - 1)
     returns = exit_ / entry - 1
     # Build the calendar x instrument grid in bulk. This preserves missing
     # lifecycle sessions and boundary exclusions without per-cell .loc calls.
