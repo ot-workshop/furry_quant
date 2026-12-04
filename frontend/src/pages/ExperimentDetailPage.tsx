@@ -404,6 +404,15 @@ function ExperimentView({ result }: { result: ExperimentResult }) {
                   </AppLink>
                 ),
               },
+              ...(metadata.source_label
+                ? [
+                    {
+                      key: "source",
+                      label: "行情来源",
+                      children: metadata.source_label,
+                    },
+                  ]
+                : []),
               {
                 key: "ev",
                 label: "评估",

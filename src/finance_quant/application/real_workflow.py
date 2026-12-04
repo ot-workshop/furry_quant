@@ -15,6 +15,7 @@ from finance_quant.data.benchmarks import normalize_benchmark
 from finance_quant.data.execution_universe import validate_execution_universe
 from finance_quant.data.industries import load_industries
 from finance_quant.data.market import FrozenMarketSnapshot, load_market
+from finance_quant.data.snapshot_sources import is_synthetic_snapshot, snapshot_benchmark_name, snapshot_source
 from finance_quant.data.symbols import to_qlib
 from finance_quant.integrations.qlib_runner import run_qlib
 from finance_quant.provenance import source_provenance
@@ -167,7 +168,7 @@ def _run_real_execution(
         min_cost=min_cost,
         **execution_options,
     )
-    is_synthetic = manifest.get("is_synthetic") is True
+    is_synthetic = is_synthetic_snapshot(manifest)
     data_label = "合成行情" if is_synthetic else "真实行情"
     result["summary"].update(id=run_id, name=f"{data_label}：{len(names)}股多因子轮换", is_synthetic=is_synthetic)
     result["metadata"].update(
@@ -175,8 +176,8 @@ def _run_real_execution(
         provenance=provenance,
         factor_run_id=factor_id,
         data_snapshot=manifest["snapshot_dir"],
-        source=manifest.get("source", "third_party_tushare_compatible"),
-        benchmark_name=f"{'沪深300价格指数' if benchmark_code == '000300.SH' else '价格指数'}（{benchmark_code}）",
+        source=snapshot_source(manifest),
+        benchmark_name=snapshot_benchmark_name(manifest, benchmark_code),
         position_note="Qlib复权口径的等效持股数量；发生现金分红时不等同于券商逐笔分红与实有股数账本",
         limitations=[
             "合成行情只用于核对执行与记录"

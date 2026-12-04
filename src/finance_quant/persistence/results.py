@@ -6,11 +6,12 @@ import copy
 import json
 from datetime import date
 from pathlib import Path
+from stat import S_ISREG
 
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 
-from finance_quant.checksums import sha256_text
+from finance_quant.checksums import sha256_bytes, sha256_text
 from finance_quant.storage import ResultStore as FileResultStore
 from finance_quant.storage_tables import StreamingTables, hydrate_tables
 
@@ -69,6 +70,52 @@ class PgResultStore(FileResultStore):
         status = connection.execute(select(dataset.c.status).where(dataset.c.id == dataset_id)).scalar_one_or_none()
         if status != "ready":
             raise ValueError("Research output requires a registered ready dataset")
+
+    def snapshot_manifest(self, identifier: str, data_version: str) -> dict | None:
+        """Read bounded presentation metadata for this exact registered market snapshot."""
+        if not identifier.startswith("snapshot-") or len(identifier) != 73:
+            return None
+        with self.engine.connect() as connection:
+            record = (
+                connection.execute(
+                    select(dataset.c.relative_path, dataset.c.manifest).where(
+                        dataset.c.id == identifier, dataset.c.status == "ready"
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+        if record is None:
+            return None
+        binding = record["manifest"]
+        if (
+            not isinstance(binding, dict)
+            or binding.get("kind") != "market_snapshot"
+            or binding.get("source_id") != data_version
+            or binding.get("source_manifest_sha256") != identifier.removeprefix("snapshot-")
+        ):
+            return None
+        path = self.storage_root / record["relative_path"] / "manifest.json"
+        try:
+            if not path.is_relative_to(self.storage_root) or path.resolve(strict=True) != path:
+                return None
+            if not S_ISREG(path.lstat().st_mode):
+                return None
+            limit = 1024 * 1024
+            with path.open("rb") as source:
+                raw = source.read(limit + 1)
+            if len(raw) > limit or sha256_bytes(raw) != binding["source_manifest_sha256"]:
+                return None
+            manifest = json.loads(raw)
+        except (OSError, RecursionError, TypeError, ValueError):
+            return None
+        if (
+            isinstance(manifest, dict)
+            and manifest.get("id") == data_version
+            and manifest.get("files") == binding.get("files")
+        ):
+            return manifest
+        return None
 
     def attach_dataset(self, category, run_id, dataset_id):
         """Link reused immutable results without changing their document digest."""

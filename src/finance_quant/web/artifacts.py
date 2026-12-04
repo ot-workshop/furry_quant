@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import HTTPException
+from sqlalchemy.exc import SQLAlchemyError
 
 from finance_quant.persistence.results import PgResultStore
 
@@ -12,6 +13,16 @@ class ArtifactReader:
 
     def __init__(self, store):
         self.store = store
+
+    def snapshot_manifest(self, metadata: dict) -> dict | None:
+        identifier, version = metadata.get("dataset_id"), metadata.get("data_version")
+        if not isinstance(self.store, PgResultStore) or not isinstance(identifier, str) or not isinstance(version, str):
+            return None
+        try:
+            return self.store.snapshot_manifest(identifier, version)
+        except SQLAlchemyError:
+            # The saved result is still readable when optional label evidence is unavailable.
+            return None
 
     def get(self, category: str, identifier: str) -> dict:
         try:

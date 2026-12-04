@@ -17,6 +17,7 @@ from finance_quant.application.experiment_inputs import preflight as _preflight
 from finance_quant.application.factor_workflow import fingerprint, load_configured_snapshot, source_provenance
 from finance_quant.application.historical_workflow import run_historical_research
 from finance_quant.application.real_workflow import run_configured
+from finance_quant.data.snapshot_sources import is_synthetic_snapshot, snapshot_source, snapshot_source_label
 from finance_quant.research.experiments import ExperimentPlan, experiment_markdown, select_candidate
 from finance_quant.research.fundamentals import financial_provenance
 from finance_quant.storage import ResultStore
@@ -227,7 +228,12 @@ def run_experiment(
                         "name": plan.name,
                         "created_at": datetime.now(timezone.utc).isoformat(),
                         "data_version": manifest["id"],
-                        "is_synthetic": False,
+                        "is_synthetic": dynamic_request is None and is_synthetic_snapshot(manifest),
+                        **(
+                            {"source": snapshot_source(manifest), "source_label": snapshot_source_label(manifest)}
+                            if dynamic_request is None
+                            else {}
+                        ),
                         "selected_candidate": chosen.id,
                         "validation_kind": "retrospective_split",
                         **({"factor_selection": factor_selection} if factor_selection is not None else {}),
