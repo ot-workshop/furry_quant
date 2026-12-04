@@ -5,7 +5,8 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import literal, select, update
+from sqlalchemy.dialects.postgresql import JSONB
 
 from finance_quant.application.alpha_search import _version
 from finance_quant.checksums import canonical_json_sha256
@@ -353,6 +354,11 @@ def cancel_session(connection, store, session_id):
                 update(research_task)
                 .where(research_task.c.id.in_(tasks), research_task.c.status == "queued")
                 .values(status="cancelled", stage="finished", message="已取消排队", finished_at=instant)
+            )
+            connection.execute(
+                update(research_task)
+                .where(research_task.c.id.in_(tasks), research_task.c.status == "running")
+                .values(execution=research_task.c.execution.op("||")(literal({"stop_requested": True}, type_=JSONB)))
             )
             record_event(connection, session_id, "cancel_requested", {})
         return get_session(connection, store, session_id)

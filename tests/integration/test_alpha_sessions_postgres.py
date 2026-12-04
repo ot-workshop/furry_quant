@@ -144,6 +144,7 @@ def test_cancel_preserves_terminal_state_and_suppresses_late_holdout(engine, tmp
     if claimed:
         with engine.connect() as connection:
             assert cancelled_task(connection, first["task_id"])
+        assert store.get(first["task_id"], private=True)["execution"]["stop_requested"] is True
         store.finish(first["task_id"], "succeeded", result=result(SEARCH, sealed=False))
     advance_sessions(store)
     session = read(engine, store, identifier)
