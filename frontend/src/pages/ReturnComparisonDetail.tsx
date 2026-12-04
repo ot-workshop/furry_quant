@@ -154,6 +154,7 @@ export default function ReturnComparisonDetail({
         />
       </Card>
       <Card
+        className="return-spread-card"
         title="收益差对照"
         extra={
           <Typography.Text type="secondary">

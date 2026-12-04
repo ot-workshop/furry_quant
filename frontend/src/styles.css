@@ -369,6 +369,23 @@ body {
   }
 }
 
+@media (max-width: 480px) {
+  .return-spread-card .ant-card-head-wrapper {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    padding-block: 8px;
+  }
+
+  .return-spread-card .ant-card-head-title {
+    white-space: normal;
+  }
+
+  .return-spread-card .ant-card-extra {
+    margin-inline-start: 0;
+  }
+}
+
 /* Narrowest phone / 200% zoom: one column, so long ids and evidence text never
    push the page wider than the viewport. */
 @media (max-width: 360px) {
