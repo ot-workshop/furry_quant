@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import ssl
 from datetime import datetime, timezone
 from ipaddress import IPv4Address
 from pathlib import Path
@@ -53,6 +54,9 @@ def mobile_preview(bind: IPv4Address, port: int, upstream_port: int, grant: Path
     host = f"{bind}:{port}"
     origin = f"http://{host}"
     upstream = httpx.URL(f"http://127.0.0.1:{upstream_port}")
+    # HTTPX prepares a TLS context even for this plaintext upstream. Load roots
+    # once, outside request handling, so asset requests cannot block each other.
+    tls_context = ssl.create_default_context()
 
     async def route(scope: Scope, receive: Receive, send: Send) -> None:
         request = Request(scope, receive)
@@ -111,7 +115,7 @@ def mobile_preview(bind: IPv4Address, port: int, upstream_port: int, grant: Path
             started = False
             try:
                 async with (
-                    httpx.AsyncClient(timeout=timeout, trust_env=False) as client,
+                    httpx.AsyncClient(timeout=timeout, trust_env=False, verify=tls_context) as client,
                     client.stream(request.method, url, content=body, headers=headers) as reply,
                 ):
                     await send(
