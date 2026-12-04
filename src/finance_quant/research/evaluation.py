@@ -101,19 +101,19 @@ def _forward_open_labels(market, sessions, exit_dates, end, *, instruments=None)
     )
 
 
-def _statistics(values: pd.Series) -> dict:
+def _statistics(values: pd.Series, *, min_std=1e-12) -> dict:
     clean = values.dropna()
     std = clean.std(ddof=1)
     return {
         "mean": _number(clean.mean()),
         "std": _number(std),
-        "ir": _number(clean.mean() / std) if pd.notna(std) and std > 1e-12 else None,
+        "ir": _number(clean.mean() / std) if pd.notna(std) and std > min_std else None,
         "positive_fraction": _number((clean > 0).mean()) if len(clean) else None,
         "valid_dates": len(clean),
     }
 
 
-def _diagnostics(section: pd.DataFrame, config: EvaluationConfig) -> dict:
+def _diagnostics(section: pd.DataFrame, config: EvaluationConfig, *, min_std=1e-12) -> dict:
     """Qlib computes IC; guards distinguish undefined correlations from zero."""
     section = section[["date", "instrument", "entry_date", "exit_date", "forward_return", "prediction"]].reset_index(
         drop=True
@@ -165,8 +165,8 @@ def _diagnostics(section: pd.DataFrame, config: EvaluationConfig) -> dict:
         for row in daily:
             row["ic"] = _number(ic.get(row["date"], np.nan))
             row["rank_ic"] = _number(rank_ic.get(row["date"], np.nan))
-    ic_stats = _statistics(pd.Series([row["ic"] for row in daily], dtype=float))
-    rank_stats = _statistics(pd.Series([row["rank_ic"] for row in daily], dtype=float))
+    ic_stats = _statistics(pd.Series([row["ic"] for row in daily], dtype=float), min_std=min_std)
+    rank_stats = _statistics(pd.Series([row["rank_ic"] for row in daily], dtype=float), min_std=min_std)
     spread = pd.Series([row["high_minus_low"] for row in daily], dtype=float)
     return {
         "summary": {

@@ -228,14 +228,14 @@ def with_scores(rows, scores_by_version) -> list[dict]:
     return enriched
 
 
-def diagnostics(rows, formula_id) -> dict:
+def diagnostics(rows, formula_id, *, min_std=1e-12) -> dict:
     section = pd.DataFrame(
         [{**row, "prediction": row["scores"][formula_id] if row["exclusion"] is None else None} for row in rows]
     )
     section["forward_return"] = pd.to_numeric(section["forward_return"])
     section["prediction"] = pd.to_numeric(section["prediction"])
     section.loc[section["exclusion"].notna(), "forward_return"] = float("nan")
-    return _diagnostics(section, DIAGNOSTICS)
+    return _diagnostics(section, DIAGNOSTICS, min_std=min_std)
 
 
 def row_summary(rows) -> dict:

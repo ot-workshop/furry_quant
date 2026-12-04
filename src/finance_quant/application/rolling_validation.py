@@ -427,10 +427,29 @@ def _select(folds, market, sessions, instruments, versions, evidence, journal=No
     return {"folds": selection}
 
 
-def _test_fold(identifier, index, plan, fold, winner, config, frozen, sessions, instruments, version, evidence, store):
+def _test_fold(
+    identifier,
+    index,
+    plan,
+    fold,
+    winner,
+    config,
+    frozen,
+    sessions,
+    instruments,
+    version,
+    evidence,
+    store,
+    *,
+    horizon_id=None,
+    financials=None,
+):
     test = fold["test"]
     market = frozen.inputs[0]
     first, last = (sessions[test[key] + 1].strftime("%Y-%m-%d") for key in ("start_index", "end_index"))
+    if horizon_id is not None:
+        cutoff_day = aware(plan["report_cutoff"]).strftime("%Y-%m-%d")
+        last = min(last, cutoff_day)
     configured = replace(
         config,
         backtest=replace(config.backtest, start=first, end=last),
@@ -438,10 +457,14 @@ def _test_fold(identifier, index, plan, fold, winner, config, frozen, sessions, 
         neutralization=PRICE_ONLY,
     )
     result = run_configured(configured, result_store=store, frozen_snapshot=frozen)
-    labels = labels_for_pool(market, sessions, instruments)
-    scores = causal_scores(market, sessions, instruments, test["days"][-1], version)
+    labels = labels_for_pool(market, sessions, instruments, horizon_id=horizon_id)
+    scores = causal_scores(market, sessions, instruments, test["days"][-1], version, financials=financials)
     rows = with_scores(gated_labels(labels, test["days"], evidence, aware(plan["report_cutoff"])), {winner: scores})
-    report = {"rows": rows, "summary": row_summary(rows), "rank_ic": diagnostics(rows, winner)}
+    report = {
+        "rows": rows,
+        "summary": row_summary(rows),
+        "rank_ic": diagnostics(rows, winner, min_std=0 if horizon_id is not None else 1e-12),
+    }
     evaluation_id = "rolling-eval-" + canonical_json_sha256({"rolling_id": identifier, "fold": index})
     evaluation: dict[str, Any] = {
         "metadata": {
@@ -456,6 +479,7 @@ def _test_fold(identifier, index, plan, fold, winner, config, frozen, sessions, 
             "fold": index,
             "report_cutoff": plan["report_cutoff"],
             "evidence": plan["evidence"],
+            **({"horizon_id": horizon_id} if horizon_id is not None else {}),
         },
         **report,
     }
