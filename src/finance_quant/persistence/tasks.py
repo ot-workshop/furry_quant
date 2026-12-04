@@ -14,6 +14,7 @@ from sqlalchemy import func, select, text, update
 
 from finance_quant.paths import runs_root
 from finance_quant.task_contracts import (
+    ALPHA_SEARCH_MODE,
     BACKTEST_PURGE_KIND,
     FORMULA_SEARCH_MODE,
     FORMULA_SEARCH_SECONDS,
@@ -303,6 +304,39 @@ class PgTaskStore:
                 raise conflict("只能取消仍在排队的任务")
         return self.get(identifier)
 
+    def stop_alpha_search(self, identifier, connection):
+        with connection.begin():
+            row = (
+                connection.execute(
+                    select(task)
+                    .where(task.c.id == identifier, task.c.execution["mode"].astext == ALPHA_SEARCH_MODE)
+                    .with_for_update()
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                raise FileNotFoundError("搜索任务不存在")
+            if row["execution"].get("alpha_round_id"):
+                raise conflict("请从研究会话停止该轮次")
+            if row["status"] == "queued":
+                values = dict(status="cancelled", stage="finished", message="已取消排队", finished_at=now())
+            elif row["status"] == "running":
+                values = dict(execution={**row["execution"], "stop_requested": True})
+            else:
+                return self._public(row)
+            updated = connection.execute(update(task).where(task.c.id == identifier).values(**values).returning(task))
+            return self._public(updated.mappings().one())
+
+    def alpha_search_stop_requested(self, identifier):
+        with self.engine.connect() as connection:
+            return bool(
+                connection.execute(
+                    select(task.c.execution["stop_requested"].astext).where(task.c.id == identifier)
+                ).scalar_one_or_none()
+                == "true"
+            )
+
     def stage(self, identifier, stage, message, completed):
         with self.engine.begin() as connection:
             changed = connection.execute(
@@ -351,7 +385,7 @@ class PgTaskStore:
         )
 
     def finish(self, identifier, status, *, result=None, error=None, error_details=None, connection=None):
-        if status not in {"succeeded", "failed", "interrupted", "paused"}:
+        if status not in {"succeeded", "failed", "interrupted", "paused", "cancelled"}:
             raise ValueError("Unsupported terminal task status")
         values = dict(
             status=status,
@@ -360,15 +394,22 @@ class PgTaskStore:
             result=result,
             error=error,
             error_details=error_details,
-            message={"succeeded": "计算完成", "failed": "运行失败", "interrupted": "运行中断", "paused": "下载已暂停"}[
-                status
-            ],
+            message={
+                "succeeded": "计算完成",
+                "failed": "运行失败",
+                "interrupted": "运行中断",
+                "paused": "下载已暂停",
+                "cancelled": "已停止搜索",
+            }[status],
         )
         if status == "succeeded":
             values["completed"] = task.c.total
             if result and result.get("purge_id"):
                 values["message"] = "已彻底删除"
         statement = update(task).where(task.c.id == identifier, task.c.status == "running").values(**values)
+
+        if status == "cancelled":
+            statement = statement.where(task.c.execution["mode"].astext == ALPHA_SEARCH_MODE)
 
         def finish_in(connection):
             if status == "succeeded":

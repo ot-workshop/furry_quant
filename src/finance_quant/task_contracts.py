@@ -7,6 +7,7 @@ from typing import Any, Protocol
 from finance_quant.checksums import sha256_text
 
 BACKTEST_PURGE_KIND = "backtest_purge"
+ALPHA_SEARCH_MODE = "alpha_search"
 FORMULA_SEARCH_MODE = "formula_search"
 FORMULA_SEARCH_SECONDS = 60
 MONTHLY_WEIGHT_MODE = "monthly"

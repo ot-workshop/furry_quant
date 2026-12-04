@@ -7,7 +7,17 @@ import pandas as pd
 import pytest
 
 from finance_quant.application import alpha_search as search
+from finance_quant.application.alpha_search_model import _expression as model_expression
 from finance_quant.configuration import BacktestConfig
+from finance_quant.research.manual_formula import ExpressionVersion
+
+
+@pytest.mark.parametrize("fields", [["close"], ["close", "adjusted_close", "volume"], ["roe_ttm", "pb"]])
+def test_transformer_proposals_rotate_through_selected_fields(fields):
+    for index, field in enumerate([*fields, fields[0]]):
+        text = model_expression({"field_names": fields}, [1, 4, 6], index)
+        version = ExpressionVersion.from_input({"operator": "expression", "expression": text})
+        assert version.expression.logical_fields == {field}
 
 
 def test_seed_admission_distinguishes_logical_and_physical_fields(monkeypatch):

@@ -1,0 +1,186 @@
+import type { FormulaInput } from "./formulas";
+import { request } from "./http";
+import type { ResearchTask } from "./research";
+
+export type AlphaMode = "template" | "mutation" | "transformer";
+export type AlphaPeriod = [string, string];
+
+export interface AlphaFold {
+  train: AlphaPeriod;
+  validation: AlphaPeriod;
+  test: AlphaPeriod;
+  observation_end: string;
+}
+
+export interface AlphaSearchRequest {
+  mode: AlphaMode;
+  snapshot_id: string;
+  financial_version?: string | null;
+  codes: string[];
+  fields: string[];
+  seeds: string[];
+  folds: AlphaFold[];
+  horizon_ids: string[];
+  candidate_count: number;
+  fold_seconds: number;
+  total_seconds: number;
+}
+
+interface AlphaModeOption {
+  id: AlphaMode;
+  available: boolean;
+  reason?: string;
+}
+
+export interface AlphaSnapshot {
+  id: string;
+  label: string;
+  source: string;
+  version: string;
+  start: string;
+  end: string;
+  sessions: number;
+  codes: string[];
+  fields: string[];
+  financial_version?: string;
+  defaults: AlphaFold[];
+}
+
+interface AlphaSearchOptions {
+  modes: AlphaModeOption[];
+  snapshots: AlphaSnapshot[];
+  horizons: { id: string; label: string; unit: string; count: number }[];
+  limits: {
+    min_codes: number;
+    max_codes: number;
+    candidate_count: number;
+    fold_seconds: number;
+    total_seconds: number;
+  };
+}
+
+export interface AlphaSelection {
+  alpha_task_id: string;
+  horizon_id: string;
+  fold: number;
+  formula_id: string;
+}
+
+interface AlphaStatistics {
+  mean: number | null;
+  ir: number | null;
+  valid_dates: number;
+}
+
+export interface AlphaDiagnostics {
+  ic: AlphaStatistics;
+  rank_ic: AlphaStatistics;
+  label_observations?: number;
+}
+
+export interface AlphaCandidate {
+  slot: number;
+  formula_id: string | null;
+  expression?: FormulaInput;
+  status: string;
+  selection_status?: string;
+  reason?: string | null;
+  message?: string;
+  training?: AlphaDiagnostics;
+  can_preview?: boolean;
+}
+
+export type AlphaOutcome =
+  | "completed"
+  | "partially_completed"
+  | "selected"
+  | "cancelled"
+  | "failed"
+  | "no_qualified_candidate"
+  | "not_run";
+
+interface AlphaCoverage {
+  rows: number;
+  retained: number;
+  valid_signal_days: number;
+  first_entry: string | null;
+  last_exit: string | null;
+  last_maturity: string | null;
+  exclusions: Record<string, number>;
+}
+
+export interface AlphaHoldout {
+  backtest_id: string;
+  evaluation_id: string;
+  factor_run_id: string;
+  metrics: Record<string, number | null>;
+  diagnostics: AlphaDiagnostics;
+  coverage: AlphaCoverage & {
+    scored_stock_days: number;
+    observation_cutoff: string;
+  };
+}
+
+export interface AlphaFoldResult {
+  fold: number;
+  status: AlphaOutcome;
+  reason?: string | null;
+  attempts?: AlphaCandidate[];
+  coverage?: Record<string, AlphaCoverage>;
+  validation?: Record<string, AlphaDiagnostics>;
+  winner?: string | null;
+  holdout?: AlphaHoldout | null;
+}
+
+export interface AlphaHorizonResult {
+  horizon_id: string;
+  status: AlphaOutcome;
+  reason?: string | null;
+  folds: AlphaFoldResult[];
+}
+
+export interface AlphaSearchResult {
+  run_id: string;
+  dataset_id?: string | null;
+  selection_sha256: string;
+  holdout_state: "sealed" | "evaluated" | "cancelled";
+  usage: { proposals: number; model_calls: number; search_seconds: number };
+  horizons: AlphaHorizonResult[];
+  cross_horizon: Array<{
+    fold: number;
+    candidates: Array<{ formula_id: string; expression: FormulaInput }>;
+    by_horizon: Record<string, Record<string, AlphaDiagnostics>>;
+    on_common_rows: Record<string, Record<string, AlphaDiagnostics>>;
+  }>;
+}
+
+export interface AlphaSearchTask {
+  task: ResearchTask;
+  plan: AlphaSearchRequest;
+  bindings: {
+    snapshot: { data_version: string; manifest_sha256: string };
+    financials: { version: string } | null;
+    observation_cutoffs: string[];
+  };
+  result: AlphaSearchResult | null;
+  stop_requested: boolean;
+}
+
+const base = "/formulas/alpha-search";
+const taskPath = (id: string) => base + "/" + encodeURIComponent(id);
+
+export const alphaSearchApi = {
+  options: (signal: AbortSignal) =>
+    request<AlphaSearchOptions>(base + "/options", { signal }),
+  start: (body: AlphaSearchRequest, key: string) =>
+    request<ResearchTask>(base, {
+      method: "POST",
+      body,
+      headers: { "Idempotency-Key": key },
+    }),
+  task: (id: string, signal: AbortSignal) =>
+    request<AlphaSearchTask>(taskPath(id), { signal }),
+  stop: (id: string) =>
+    request<ResearchTask>(taskPath(id) + "/stop", { method: "POST", body: {} }),
+  download: (id: string) => "/api/v1" + taskPath(id) + "/download",
+};

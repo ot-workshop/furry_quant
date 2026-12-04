@@ -70,6 +70,7 @@ function Page({
         <FormulaSearchPage
           taskId={route.search.get("task")}
           previewId={route.search.get("preview")}
+          searchMode={route.search.get("mode")}
         />
       );
     case "backtests":
