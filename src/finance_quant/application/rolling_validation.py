@@ -458,7 +458,8 @@ def _test_fold(
     )
     result = run_configured(configured, result_store=store, frozen_snapshot=frozen)
     labels = labels_for_pool(market, sessions, instruments, horizon_id=horizon_id)
-    scores = causal_scores(market, sessions, instruments, test["days"][-1], version, financials=financials)
+    args = (market, sessions, instruments, test["days"][-1], version)
+    scores = causal_scores(*args, financials=financials) if horizon_id is not None else causal_scores(*args)
     rows = with_scores(gated_labels(labels, test["days"], evidence, aware(plan["report_cutoff"])), {winner: scores})
     report = {
         "rows": rows,
