@@ -134,7 +134,6 @@
 }
 
 .formula-fields code,
-.formula-preview code,
 .formula-preview-meta code,
 .formula-list a {
   overflow-wrap: anywhere;
@@ -248,12 +247,30 @@
   min-width: 0;
 }
 
+.formula-preview {
+  container: formula-preview / inline-size;
+}
+
 .formula-preview li {
   display: grid;
   grid-template-columns: 100px 92px minmax(0, 1fr);
   gap: 8px;
   padding: 6px 0;
   border-block-end: 1px solid var(--ant-color-border-secondary);
+}
+
+.formula-preview code {
+  white-space: nowrap;
+}
+
+@container formula-preview (max-width: 25rem) {
+  .formula-preview li {
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+
+  .formula-preview code {
+    grid-column: 1 / -1;
+  }
 }
 
 .formula-preview-financial {
@@ -292,7 +309,6 @@
   }
 
   .formula-preview li {
-    grid-template-columns: 86px 72px minmax(0, 1fr);
     gap: 4px;
     font-size: 13px;
   }
