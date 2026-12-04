@@ -66,10 +66,9 @@ def run_experiment(
             execution_source=comparison_source,
             frozen_dataset_id=frozen_dataset_id,
         )
-    candidate_coverage = None
     if dynamic_request is None:
         market, _, calendar, manifest = load_configured_snapshot(config)
-        counts = _preflight(config, plan, market, calendar)
+        counts, candidate_coverage = _preflight(config, plan, market, calendar)
     else:
         manifest, counts, candidate_coverage = dynamic_preflight(
             config, plan, dynamic_request, expected_sha=expected_sha
@@ -186,9 +185,8 @@ def run_experiment(
                         "factor_run_id": backtest["factor_run_id"],
                         "evaluation_run_id": diagnostic["run_id"],
                         "metrics": metrics,
+                        "coverage": candidate_coverage[candidate.id][period.name],
                     }
-                    if candidate_coverage is not None:
-                        row["coverage"] = candidate_coverage[candidate.id][period.name]
                     row["artifact_sha256"] = {
                         category: store.digest(category, row[field])
                         for category, field in (
