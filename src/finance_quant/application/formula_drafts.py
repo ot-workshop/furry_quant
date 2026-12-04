@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -22,11 +24,76 @@ Use only these ASCII fields: {", ".join(PRICE_FIELDS)}. adjusted_close is adjust
 Use finite numeric literals, parentheses, +, -, *, /, {", ".join(MATH_OPERATORS)}, and {_WINDOW_RULES}.
 Windows are trading sessions. log requires a positive input; sqrt requires a nonnegative input.
 Never look forward. No cross-sectional, intraday, financial statement, external or custom fields.
+Ranking multiple stocks against one another, applying a stock-universe percentile, or selecting a top-N universe
+is cross-sectional even if the underlying return or ratio is computable for one stock. Ask the user to express
+a per-stock score and say whether higher or lower scores are preferred. A direction for a per-stock score is supported.
+Do not replace an explicit cross-sectional request with a per-stock formula.
+An instruction to avoid ranking does not request a ranking. Use the per-stock score if the rest of the idea specifies one.
 Return {{"kind":"draft","expression":"<ASCII expression>","direction":"higher"}} when larger raw values are preferred.
 Use "lower" when smaller raw values are preferred, leaving the raw expression unnegated. The app will orient the score.
 If the idea leaves the field, window or preference unclear, or cannot be expressed, do not guess.
-Return {{"kind":"clarification","question":"<one specific question or supported alternative in Chinese>"}} instead.
+Ask at most one concise question under 200 characters.
+Return {{"kind":"clarification","question":"<one specific question or supported alternative in the user's input language>"}} instead.
 """
+
+
+ClarificationLanguage = Literal["zh", "en", "ja"]
+
+_CLARIFICATIONS = {
+    "zh": {
+        "future": "生成式引用了未来行情。请改为使用当前或过去的交易日。",
+        "field": "生成式用了未知行情字段。请说明要用开、高、低、收、成交量、成交额或复权收盘价。",
+        "syntax": "生成式不符合日频表达式语法。请用日线字段、四则运算、滞后、滚动均值或滚动波动率说明想法。",
+        "ranking": "当前支持逐股计算日频因子。请说明每只股票应计算什么分值，以及分值越高还是越低越优先。",
+        "language": "请确认每只股票要计算的日频分值、回看几个交易日，以及分值较高还是较低时优先。",
+        "financial": "文字草稿当前只支持日频行情字段，不能直接使用财报 ROE。请改用行情指标，例如指定窗口的收益率。",
+    },
+    "en": {
+        "future": "The draft uses future prices. Please use the current session or past trading sessions.",
+        "field": "The draft uses an unsupported field. Please use open, high, low, close, volume, amount, or adjusted close.",
+        "syntax": "The draft uses unsupported syntax. Describe the daily fields, arithmetic, lag, rolling mean, or rolling standard deviation you need.",
+        "ranking": "Drafts score each stock separately. What daily score should each stock receive, and should higher or lower values be preferred?",
+        "language": "What daily score, lookback in trading sessions, and higher-or-lower preference should I use for each stock?",
+        "financial": "Text drafts use daily market data and cannot calculate ROE from financial statements. Which price-based measure and lookback should be used?",
+    },
+    "ja": {
+        "future": "草稿が将来の相場データを参照しています。当日または過去の取引日を指定してください。",
+        "field": "草稿に未対応の項目があります。始値、高値、安値、終値、出来高、売買代金、調整後終値から指定してください。",
+        "syntax": "草稿の式が日次の構文に合いません。日次項目、四則演算、ラグ、移動平均、移動標準偏差で指定してください。",
+        "ranking": "現在は銘柄ごとの日次スコアに対応しています。各銘柄のスコアの計算方法と、値が高い方か低い方かを指定してください。",
+        "language": "銘柄ごとに計算する日次スコア、参照する取引日数、高い方か低い方かを指定してください。",
+        "financial": "テキストからの草稿は日次相場データに対応し、財務諸表のROEは計算できません。価格データで計算する指標と期間を指定してください。",
+    },
+}
+_EXPLICIT_RANKING = re.compile(
+    r"(?:^|[.!?。！？;；\n])\s*(?:please\s+)?rank\s+"
+    r"(?:the\s+|all\s+|each\s+|multiple\s+)*(?:stocks|securities|tickers)\s+(?:by|based\s+on)"
+    r"|(?:^|[。！？；\n])\s*(?:请\s*)?(?:给|对|将|把)[^。！？；\n]{0,28}"
+    r"(?:股票|个股)[^。！？；\n]{0,30}(?:排名|排序)(?=\s*[。！？；\n]|\s*$)"
+    r"|(?:複数の|すべての|全)銘柄[^。！？；\n]{0,32}(?:順位付け|順位を付け|ランキング)"
+    r"(?:を)?(?:して|し|て)?ください",
+    re.IGNORECASE,
+)
+_NEGATED_RANKING = re.compile(r"(?:不(?:要|必|用|需要|进行|做|应|得|排名|排序)|无需|避免|禁止|しない|しなく|付けない)")
+
+_EXPLICIT_ROE = re.compile(
+    r"^(?:please\s+)?(?:use|calculate|compute)\s+(?:the\s+)?(?:return on equity|roe)\b"
+    r"|^(?:请\s*)?(?:使用|计算|采用)\s*(?:ROE\b|净资产收益率)"
+    r"|^(?:自己資本利益率(?:\s*ROE)?|ROE)\s*を(?:使|用|計算)",
+    re.IGNORECASE,
+)
+
+
+def _clarification_language(description: str) -> ClarificationLanguage:
+    if re.search(r"[\u3041-\u3096\u30a1-\u30fa\uff66-\uff9d]", description):
+        return "ja"
+    if re.search(r"[\u3400-\u4dbf\u4e00-\u9fff]", description):
+        return "zh"
+    return "en"
+
+
+def _clarify(language: ClarificationLanguage, reason: str) -> dict:
+    return {"kind": "clarification", "question": _CLARIFICATIONS[language][reason]}
 
 
 class DraftError(Exception):
@@ -73,11 +140,13 @@ def _window_usage(node: list) -> set[tuple[str, int]]:
     return windows
 
 
-def _checked_draft(document: dict) -> dict:
+def _checked_draft(document: dict, language: ClarificationLanguage) -> dict:
     if set(document) == {"kind", "question"} and document["kind"] == "clarification":
         question = document["question"]
         if isinstance(question, str) and 0 < len(question.strip()) <= 240 and question.isprintable():
-            return {"kind": "clarification", "question": question.strip()}
+            if _clarification_language(question) == language:
+                return {"kind": "clarification", "question": question.strip()}
+            return _clarify(language, "language")
     if set(document) != {"kind", "expression", "direction"} or document["kind"] != "draft":
         raise _invalid_response()
     raw, direction = document["expression"], document["direction"]
@@ -92,12 +161,10 @@ def _checked_draft(document: dict) -> dict:
             raise ValueError("unknown field for a market-only draft")
     except (ValueError, RecursionError) as error:
         if "negative lag" in str(error):
-            question = "生成式引用了未来行情。请改为使用当前或过去的交易日。"
-        elif "unknown field" in str(error):
-            question = "生成式用了未知行情字段。请说明要用开、高、低、收、成交量、成交额或复权收盘价。"
-        else:
-            question = "生成式不符合日频表达式语法。请用日线字段、四则运算、滞后、滚动均值或滚动波动率说明想法。"
-        return {"kind": "clarification", "question": question}
+            return _clarify(language, "future")
+        if "unknown field" in str(error):
+            return _clarify(language, "field")
+        return _clarify(language, "syntax")
     windows = _window_usage(checked["formula_version"]["expression"])
     return {
         "kind": "draft",
@@ -142,6 +209,11 @@ class FormulaDraftInference:
         return cls(endpoint, model, env.get("FORMULA_DRAFT_API_KEY", "").strip())
 
     async def generate(self, description: str) -> dict:
+        language = _clarification_language(description)
+        if any(not _NEGATED_RANKING.search(match.group()) for match in _EXPLICIT_RANKING.finditer(description)):
+            return _clarify(language, "ranking")
+        if _EXPLICIT_ROE.match(description):
+            return _clarify(language, "financial")
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         payload = {
             "model": self.model,
@@ -177,4 +249,4 @@ class FormulaDraftInference:
             raise _invalid_response() from None
         except httpx.HTTPError:
             raise DraftError(502, "模型暂不可用。请稍后重试或手写公式。") from None
-        return _checked_draft(_model_content(buffer))
+        return _checked_draft(_model_content(buffer), language)
