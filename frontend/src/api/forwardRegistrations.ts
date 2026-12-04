@@ -1,5 +1,7 @@
 import { query, request, requestWithStatus } from "./http";
 
+export const FORWARD_SOURCE_PAGE_SIZE = 6;
+
 export interface ForwardRegistration {
   id: string;
   name: string;

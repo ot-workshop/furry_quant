@@ -188,3 +188,48 @@ def test_holdout_coverage_recounts_durable_rows_when_summary_is_separate(monkeyp
     assert result["status"] == "completed"
     assert result["holdout"]["coverage"]["retained"] == 2
     assert result["holdout"]["coverage"]["scored_stock_days"] == 1
+
+
+@pytest.mark.parametrize("saved_sha", [None, "different-selection"])
+def test_explicit_holdout_cannot_generate_or_change_selection(tmp_path, monkeypatch, saved_sha):
+    market = pd.DataFrame({"instrument": ["SH600000"]})
+    calendar = pd.DataFrame({"date": pd.bdate_range("2024-01-02", periods=4), "is_open": True})
+    frozen = SimpleNamespace(inputs=(market, None, calendar, {}))
+    config = SimpleNamespace(financials=None, backtest=None)
+    plan = {
+        "horizon_ids": ["d1"],
+        "mode": "template",
+        "folds": [],
+        "observation_cutoffs": [],
+        "budget": {},
+        "field_names": ["close"],
+        "seeds": [],
+        "min_valid_days": 2,
+        "certification": "synthetic",
+        "model": None,
+    }
+    monkeypatch.setattr(search, "freeze_alpha_search", lambda *_args, **_kwargs: plan)
+    monkeypatch.setattr(search, "_window_plan", lambda *_args: [])
+    monkeypatch.setattr(
+        search, "_search_fold", lambda *_args: pytest.fail("Holdout attempted to rerun candidate search")
+    )
+
+    def read_record(_run_id, name):
+        if name == "trials" or saved_sha is None:
+            raise FileNotFoundError(name)
+        return {"horizons": [{"horizon_id": "d1", "folds": []}], "usage": {}}
+
+    store = SimpleNamespace(
+        root=tmp_path, publish_experiment_record=lambda *_args: None, read_experiment_record=read_record
+    )
+    with pytest.raises(ValueError, match="封存选优"):
+        search.run_alpha_search(
+            plan,
+            config=config,
+            frozen=frozen,
+            evidence={},
+            store=store,
+            attempt_id="confirmed-attempt",
+            holdout_only=True,
+            expected_selection_sha256="0" * 64,
+        )

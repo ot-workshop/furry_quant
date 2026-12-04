@@ -24,6 +24,7 @@ from finance_quant.task_contracts import (
     submission_fingerprint,
 )
 
+from .alpha_sessions import cancelled_task
 from .backtest_lifecycle import require_active_backtests
 from .backtest_purge import record_purge_failure
 from .database import check_schema, make_engine
@@ -406,12 +407,21 @@ class PgTaskStore:
             values["completed"] = task.c.total
             if result and result.get("purge_id"):
                 values["message"] = "已彻底删除"
-        statement = update(task).where(task.c.id == identifier, task.c.status == "running").values(**values)
-
-        if status == "cancelled":
-            statement = statement.where(task.c.execution["mode"].astext == ALPHA_SEARCH_MODE)
 
         def finish_in(connection):
+            terminal = values
+            if cancelled_task(connection, identifier, lock=True):
+                report = (result or {}).get("alpha_search") or {}
+                visible = result if report.get("holdout_state") in {"sealed", "cancelled"} else None
+                terminal = {
+                    **values,
+                    "status": "interrupted",
+                    "message": "研究会话已停止",
+                    "result": visible,
+                    "error": "研究会话已停止",
+                    "error_details": None,
+                }
+                terminal.pop("completed", None)
             if status == "succeeded":
                 if result and (run_id := result.get("backtest_run_id")):
                     require_active_backtests(connection, [run_id])
@@ -425,6 +435,9 @@ class PgTaskStore:
                 if kind is not None:
                     attempt_status = "failed" if status == "failed" else "interrupted"
                     self._close_forward_attempt(connection, identifier, kind, attempt_status, error or f"task-{status}")
+            statement = update(task).where(task.c.id == identifier, task.c.status == "running").values(**terminal)
+            if status == "cancelled":
+                statement = statement.where(task.c.execution["mode"].astext == ALPHA_SEARCH_MODE)
             self._require_single_row(connection.execute(statement))
 
         if connection is not None:

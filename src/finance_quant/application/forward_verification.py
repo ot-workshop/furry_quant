@@ -47,7 +47,7 @@ def _maturity(row: dict) -> datetime:
         raise VerificationInputError("frozen-label-rules-mismatch")
     strategy = row["strategy_rules"]
     if (
-        strategy.get("holding_sessions") != 1
+        (strategy.get("horizon") is None and strategy.get("holding_sessions") != 1)
         or strategy.get("portfolio_weighting") != "equal"
         or strategy.get("benchmark") != "equal_weight_fixed_pool"
         or strategy.get("return_price") != "adjusted_open"
@@ -79,18 +79,19 @@ def _score_candidates(row: dict, evidence: dict) -> list[str]:
         or evidence.get("top_k") != top_k
     ):
         raise VerificationInputError("invalid-sealed-score")
+    metric = "formula_score" if row["factor"] == "expression" else "momentum"
     for code, score in zip(codes, scores, strict=True):
         to_qlib(code)
         if (
             not isinstance(score, dict)
             or score.get("code") != code
             or score.get("reasons") != []
-            or not _is_number(score.get("momentum"))
+            or not _is_number(score.get(metric))
             or type(score.get("is_suspended")) is not bool
         ):
             raise VerificationInputError("invalid-sealed-score")
     direction = -1 if row["factor_direction"] == "high" else 1
-    ranked = sorted(scores, key=lambda score: (direction * score["momentum"], score["code"]))
+    ranked = sorted(scores, key=lambda score: (direction * score[metric], score["code"]))
     candidates = [score["code"] for score in ranked[:top_k]]
     if candidates != evidence.get("candidate_codes"):
         raise VerificationInputError("invalid-sealed-score")

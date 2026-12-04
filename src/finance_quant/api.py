@@ -15,6 +15,7 @@ from finance_quant.application.tasks import TaskService
 from finance_quant.research_api import research_router
 from finance_quant.storage import ResultStore
 from finance_quant.storage_tables import ResultTableError
+from finance_quant.web.alpha_sessions import alpha_sessions_router
 from finance_quant.web.backtests import backtest_router
 from finance_quant.web.comparisons import comparison_router
 from finance_quant.web.evaluations import evaluation_router
@@ -69,6 +70,7 @@ def create_app(
     app.include_router(system)
     app.state.invalidate_dashboard_summary = getattr(system, "invalidate_summary_cache")
     app.include_router(factor_router(store))
+    app.include_router(alpha_sessions_router(service))
     app.include_router(formula_library_router(service, store, formula_inference))
     app.include_router(backtest_router(store, retention_days=backtest_retention_days))
     app.include_router(comparison_router(store))

@@ -6,6 +6,7 @@ import json
 from contextlib import nullcontext
 from dataclasses import asdict
 from time import monotonic
+from typing import Any
 
 import pandas as pd
 from filelock import FileLock
@@ -84,6 +85,7 @@ def freeze_alpha_search(
     min_valid_days=MIN_DAYS,
     certification="synthetic",
     model=None,
+    seed_overrides=None,
 ) -> dict:
     """Return the wire plan to save with a task before admission to any Worker."""
     horizons = validate_horizons(horizon_ids)
@@ -138,6 +140,15 @@ def freeze_alpha_search(
         raise ValueError("种子数不能超过每折候选预算")
     for seed in seeds:
         _version(seed, allowed_fields)
+    overrides = {} if seed_overrides is None else seed_overrides
+    segments = {f"{horizon}:{fold}" for horizon in horizons for fold in range(1, len(windows) + 1)}
+    if not isinstance(overrides, dict) or not set(overrides).issubset(segments):
+        raise ValueError("子轮种子必须与原周期和折相对应")
+    for expressions in overrides.values():
+        if not isinstance(expressions, list) or len(expressions) > budget["candidates_per_fold"]:
+            raise ValueError("子轮种子数不能超过本折预算")
+        for expression in expressions:
+            _version(expression, allowed_fields)
     if manifest.get("universe_type", "fixed_user_selection") != "fixed_user_selection":
         raise ValueError("Alpha-GPT 搜索需要受管固定股票池")
     if certification == "synthetic" and manifest.get("is_synthetic") is not True:
@@ -160,11 +171,12 @@ def freeze_alpha_search(
         "maturity": RULES,
         "certification": certification,
         "model": model,
+        **({"seed_overrides": overrides} if overrides else {}),
         **_bindings(config, frozen, evidence),
     }
 
 
-def _builtin_seeds(plan):
+def _builtin_seeds(plan, *, segment=None):
     configured = set(plan["field_names"])
     standard = [
         TEMPLATES[family].format(window=window) for family in TEMPLATES for window in WINDOWS if "close" in configured
@@ -178,7 +190,7 @@ def _builtin_seeds(plan):
         standard = [financial, *standard]
         if "adjusted_close" in configured:
             standard.insert(1, financial + " + adjusted_close / lag(adjusted_close, 5) - 1")
-    ordered = [*plan["seeds"], *standard, *variations]
+    ordered = [*plan.get("seed_overrides", {}).get(segment, plan["seeds"]), *standard, *variations]
     if not ordered:
         ordered = [f"rolling_mean({field}, {window})" for field in plan["field_names"] for window in (2, 3, 5)]
     return ordered
@@ -266,14 +278,16 @@ def _search_fold(
         for name, limits in stages.items()
     }
     coverage = {name: _coverage(rows) for name, rows in labels.items()}
-    attempts = []
+    attempts: list[dict[str, Any]] = []
     base = {"fold": number, "coverage": coverage, "attempts": attempts, "winner": None, "holdout": None}
     model_calls = 0
     if any(item["valid_signal_days"] < plan["min_valid_days"] for item in coverage.values()):
         return {**base, "status": "no_qualified_candidate", "reason": "insufficient_mature_labels"}
     if plan["mode"] == "transformer" and proposer_factory is None:
         return {**base, "status": "failed", "reason": "model_unavailable"}
-    seeds = _builtin_seeds(plan)
+    segment = f"{horizon}:{number}"
+    seeds = _builtin_seeds(plan, segment=segment)
+    configured_seeds = plan.get("seed_overrides", {}).get(segment, plan["seeds"])
     allowed_fields = set(plan["field_names"])
     scores = {}
     accepted = set()
@@ -291,12 +305,16 @@ def _search_fold(
                     break
                 attempt = {"slot": slot, "reward": None, "formula_id": None, "status": "rejected"}
                 try:
-                    from_model = proposer is not None and slot > len(plan["seeds"])
+                    from_model = proposer is not None and slot > len(configured_seeds)
                     if from_model:
                         model_calls += 1
                         proposal = proposer.propose(slot, attempts, deadline=deadline)
+                    elif slot <= len(configured_seeds):
+                        proposal = {"expression": configured_seeds[slot - 1], "parent_id": None, "operator": "seed"}
                     else:
                         proposal = _builtin_proposal(plan, seeds, slot, attempts)
+                    if "model_evidence" in proposal:
+                        attempt["model_evidence"] = proposal["model_evidence"]
                     expression = proposal["expression"]
                     version = _version(expression, allowed_fields)
                     attempt.update(
@@ -453,7 +471,7 @@ def _compare_fixed(plan, seal, windows, market, sessions, instruments, evidence,
         return []
     fields = set(plan["field_names"])
     seeds = _builtin_seeds(plan)[:2]
-    candidates = {}
+    candidates: dict[str, tuple[str | list, ExpressionVersion]] = {}
     for expression in seeds:
         version = _version(expression, fields)
         candidates.setdefault(version.id, (expression, version))
@@ -539,8 +557,12 @@ def run_alpha_search(
     cancelled=None,
     attempt_id=None,
     selection_only=False,
+    holdout_only=False,
+    expected_selection_sha256=None,
 ) -> dict:
     """Execute or read back an immutable attempt. Holdout starts only after every search is sealed."""
+    if holdout_only and (selection_only or not expected_selection_sha256):
+        raise ValueError("留出评价必须绑定已封存的选优摘要")
     expected = freeze_alpha_search(
         config,
         frozen,
@@ -555,6 +577,7 @@ def run_alpha_search(
         min_valid_days=plan["min_valid_days"],
         certification=plan["certification"],
         model=plan["model"],
+        seed_overrides=plan.get("seed_overrides"),
     )
     if expected != plan:
         raise ValueError("搜索计划与冻结行情、财务、预算或运行版本不一致")
@@ -567,9 +590,13 @@ def run_alpha_search(
         store.publish_experiment_record(run_id, "plan", plan)
         if not selection_only:
             try:
-                return store.read_experiment_record(run_id, "trials")
+                cached = store.read_experiment_record(run_id, "trials")
             except FileNotFoundError:
                 pass
+            else:
+                if holdout_only and cached["selection_sha256"] != expected_selection_sha256:
+                    raise ValueError("留出结果与已确认的选优摘要不一致")
+                return cached
         market, _, calendar, _ = frozen.inputs
         sessions = pd.DatetimeIndex(calendar.loc[calendar.is_open, "date"])
         windows = _window_plan(plan["folds"], sessions, config.backtest)
@@ -578,7 +605,9 @@ def run_alpha_search(
         try:
             selection = store.read_experiment_record(run_id, "selection")
         except FileNotFoundError:
-            seal = []
+            if holdout_only:
+                raise ValueError("封存选优记录不可用，无法评价原留出窗口") from None
+            seal: list[dict[str, Any]] = []
             start = monotonic()
             overall_deadline = start + plan["budget"]["total_seconds"]
             total = len(plan["horizon_ids"]) * len(windows)
@@ -623,14 +652,22 @@ def run_alpha_search(
             store.publish_experiment_record(run_id, "selection", selection)
 
         seal = selection["horizons"]
+        selection_sha256 = canonical_json_sha256(seal)
+        if holdout_only and selection_sha256 != expected_selection_sha256:
+            raise ValueError("封存选优记录与已确认的摘要不一致")
         receipt = {
             "run_id": run_id,
             "plan": plan,
-            "selection_sha256": canonical_json_sha256(seal),
+            "selection_sha256": selection_sha256,
             "usage": selection["usage"],
         }
         if selection_only:
-            return {**receipt, "horizons": seal, "cross_horizon": [], "holdout_state": "sealed"}
+            return {
+                **receipt,
+                "horizons": seal,
+                "cross_horizon": [],
+                "holdout_state": "cancelled" if cancelled() else "sealed",
+            }
 
         horizons = []
         for candidate in seal:

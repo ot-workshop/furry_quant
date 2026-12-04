@@ -335,5 +335,7 @@ def execute_alpha_search(context: TaskContext, execution: dict, *, cancelled=Non
         cancelled=cancelled,
         attempt_id=execution.get("attempt_id", context.identifier),
         selection_only=execution.get("selection_only", False),
+        holdout_only=execution.get("holdout_only", False),
+        expected_selection_sha256=execution.get("expected_selection_sha256"),
     )
     return {"alpha_search": {**result, "dataset_id": dataset["id"] if dataset else None}}
