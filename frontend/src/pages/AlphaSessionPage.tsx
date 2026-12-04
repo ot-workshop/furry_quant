@@ -76,6 +76,8 @@ const CHANGE_LABELS: Record<string, string> = {
   observation_cutoffs: "观察截止",
 };
 
+type CitationSelection = { query: string; items: Citation[] };
+
 function useWriteKey(prefix: string) {
   const last = useRef<{ body: string; key: string } | undefined>(undefined);
   return (body: unknown) => {
@@ -307,10 +309,9 @@ function RoundEditor({
   const [feedbackCandidate, setFeedbackCandidate] = useState<string | null>(
     null,
   );
-  const [selection, setSelection] = useState<{
-    query: string;
-    items: Citation[];
-  }>({ query: "", items: [] });
+  const [selection, setSelection] = useState<CitationSelection>(
+    parent?.plan.retrieval ?? { query: "", items: [] },
+  );
   const [confirm, setConfirm] = useState<AlphaSearchRequest>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -391,6 +392,7 @@ function RoundEditor({
     <Flex vertical gap={12}>
       <CitationPicker
         intent={session.intent}
+        selection={selection}
         onChange={(value) => {
           setSelection(value);
           setConfirm(undefined);
@@ -494,20 +496,26 @@ function RoundEditor({
 
 function CitationPicker({
   intent,
+  selection,
   onChange,
 }: {
   intent: string;
-  onChange: (selection: { query: string; items: Citation[] }) => void;
+  selection: CitationSelection;
+  onChange: (selection: CitationSelection) => void;
 }) {
-  const [draft, setDraft] = useState(intent);
-  const [value, setValue] = useState("");
-  const [chosen, setChosen] = useState<string[]>([]);
+  const [draft, setDraft] = useState(selection.query || intent);
   const data = useApiResource(
-    (signal) => alphaSessionApi.references(value, signal),
-    [value],
+    (signal) => alphaSessionApi.references(selection.query, signal),
+    [selection.query],
   );
   const key = (row: Citation) =>
-    `${row.document_id}:${row.location}:${row.version}`;
+    `${row.document_id}:${row.location}:${row.version}:${row.content_sha256}`;
+  const selectedKeys = new Set(selection.items.map(key));
+  const matching = data.data?.query === selection.query ? data.data.items : [];
+  const choices = [
+    ...selection.items,
+    ...matching.filter((row) => !selectedKeys.has(key(row))),
+  ];
   return (
     <Card title="查找和选择资料">
       <Flex vertical gap={8} className="formula-fields">
@@ -521,9 +529,8 @@ function CitationPicker({
           />
           <Button
             onClick={() => {
-              setValue(draft);
-              setChosen([]);
               onChange({ query: draft, items: [] });
+              if (draft === selection.query) data.reload();
             }}
           >
             检索资料
@@ -532,24 +539,21 @@ function CitationPicker({
         {data.error ? (
           <ErrorState message={data.error} onRetry={data.reload} />
         ) : null}
-        {data.data?.items.length === 0 ? (
+        {!data.loading &&
+        data.data?.query === selection.query &&
+        !choices.length ? (
           <p>没有找到匹配段落，可修改检索词后重试。</p>
         ) : null}
-        {data.data?.items.map((row) => (
+        {choices.map((row) => (
           <div key={key(row)} className="alpha-evidence-block">
             <Checkbox
-              checked={chosen.includes(key(row))}
+              checked={selectedKeys.has(key(row))}
               onChange={(event) => {
-                const next = event.target.checked
-                  ? [...chosen, key(row)]
-                  : chosen.filter((item) => item !== key(row));
-                setChosen(next);
                 onChange({
-                  query: data.data?.query ?? value,
-                  items:
-                    data.data?.items.filter((item) =>
-                      next.includes(key(item)),
-                    ) ?? [],
+                  query: selection.query,
+                  items: event.target.checked
+                    ? [...selection.items, row]
+                    : selection.items.filter((item) => key(item) !== key(row)),
                 });
               }}
             >
