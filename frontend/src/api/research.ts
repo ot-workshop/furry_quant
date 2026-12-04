@@ -514,3 +514,58 @@ export function isForwardTask(
 ): task is ResearchTask & { request: ForwardTaskRequest } {
   return task.kind !== "experiment" && "registration_id" in task.request;
 }
+
+/** Only ordinary research can supply the baseline of a return comparison. */
+export function comparisonPrefill(
+  task: ResearchTask,
+):
+  | { request: ResearchRequest; reason?: never }
+  | { request?: never; reason: string } {
+  const { kind, request } = task;
+  if ("weight_mode" in request)
+    return {
+      reason:
+        request.weight_mode === "dynamic_weights"
+          ? "动态权重研究包含训练和留出设置，无法回填到收益来源对照。"
+          : "月度权重研究使用固定的样例配置，无法回填到收益来源对照。",
+    };
+  if (
+    (kind && kind !== "research") ||
+    isForwardTask(task) ||
+    "formula_action" in request ||
+    "plan" in request
+  )
+    return { reason: "收益来源对照只能复用普通研究任务的配置。" };
+
+  if (
+    !("evaluation" in request) ||
+    !request.evaluation ||
+    !Array.isArray(request.evaluation.horizons) ||
+    !request.evaluation.horizons.every(Number.isFinite) ||
+    !Number.isFinite(request.evaluation.groups) ||
+    !Number.isFinite(request.evaluation.min_cross_section) ||
+    !request.backtest ||
+    typeof request.backtest.start !== "string" ||
+    typeof request.backtest.end !== "string" ||
+    !Array.isArray(request.factors) ||
+    !request.factors.every(
+      (factor) => factor && typeof factor.name === "string",
+    ) ||
+    !request.data
+  )
+    return { reason: "原任务缺少完整的回测、因子或评价配置，无法回填。" };
+
+  const { data } = request;
+  if (
+    !(
+      (data.mode === "snapshot" && Array.isArray(data.codes)) ||
+      (data.mode === "index_warehouse" &&
+        typeof data.warehouse_id === "string") ||
+      (data.mode === "market_warehouse" &&
+        typeof data.warehouse_id === "string" &&
+        (data.codes == null || Array.isArray(data.codes)))
+    )
+  )
+    return { reason: "原任务的数据集配置不完整，无法回填。" };
+  return { request };
+}

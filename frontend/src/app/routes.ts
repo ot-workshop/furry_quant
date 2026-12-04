@@ -207,6 +207,8 @@ export const paths = {
   experiments: () => "/experiments",
   newExperiment: (selection?: string) =>
     `/experiments/new${selection ? `?selection=${encode(selection)}` : ""}`,
+  newReturnComparison: (fromTask?: string) =>
+    `/experiments/new?mode=comparison${fromTask ? `&from=${encode(fromTask)}` : ""}`,
   experiment: (id: string) => `/experiments/${encode(id)}`,
   compare: () => "/compare",
   data: (tab?: string) => `/data${tab ? `?tab=${encode(tab)}` : ""}`,
