@@ -355,6 +355,11 @@
   padding: 12px 0;
 }
 
+.formula-search-expression {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 767px) {
   .alpha-evidence-block .ant-btn {
     min-height: 44px;
