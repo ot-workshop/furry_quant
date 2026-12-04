@@ -550,8 +550,12 @@ def run_alpha_search(
     cancelled=None,
     attempt_id=None,
     selection_only=False,
+    holdout_only=False,
+    expected_selection_sha256=None,
 ) -> dict:
     """Execute or read back an immutable attempt. Holdout starts only after every search is sealed."""
+    if holdout_only and (selection_only or not expected_selection_sha256):
+        raise ValueError("留出评价必须绑定已封存的选优摘要")
     expected = freeze_alpha_search(
         config,
         frozen,
@@ -579,9 +583,13 @@ def run_alpha_search(
         store.publish_experiment_record(run_id, "plan", plan)
         if not selection_only:
             try:
-                return store.read_experiment_record(run_id, "trials")
+                cached = store.read_experiment_record(run_id, "trials")
             except FileNotFoundError:
                 pass
+            else:
+                if holdout_only and cached["selection_sha256"] != expected_selection_sha256:
+                    raise ValueError("留出结果与已确认的选优摘要不一致")
+                return cached
         market, _, calendar, _ = frozen.inputs
         sessions = pd.DatetimeIndex(calendar.loc[calendar.is_open, "date"])
         windows = _window_plan(plan["folds"], sessions, config.backtest)
@@ -590,6 +598,8 @@ def run_alpha_search(
         try:
             selection = store.read_experiment_record(run_id, "selection")
         except FileNotFoundError:
+            if holdout_only:
+                raise ValueError("封存选优记录不可用，无法评价原留出窗口") from None
             seal: list[dict[str, Any]] = []
             start = monotonic()
             overall_deadline = start + plan["budget"]["total_seconds"]
@@ -635,10 +645,13 @@ def run_alpha_search(
             store.publish_experiment_record(run_id, "selection", selection)
 
         seal = selection["horizons"]
+        selection_sha256 = canonical_json_sha256(seal)
+        if holdout_only and selection_sha256 != expected_selection_sha256:
+            raise ValueError("封存选优记录与已确认的摘要不一致")
         receipt = {
             "run_id": run_id,
             "plan": plan,
-            "selection_sha256": canonical_json_sha256(seal),
+            "selection_sha256": selection_sha256,
             "usage": selection["usage"],
         }
         if selection_only:

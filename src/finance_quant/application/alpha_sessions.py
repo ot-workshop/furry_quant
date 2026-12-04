@@ -135,7 +135,8 @@ def list_sessions(connection):
 
 def _public_round(connection, store, row, *, cancel_requested=False):
     task = store.get(row["task_id"], connection=connection)
-    status = row["outcome"] or task["status"]
+    holdout = store.get(row["holdout_task_id"], connection=connection) if row["holdout_task_id"] else None
+    status = (row["holdout_outcome"] or holdout["status"]) if holdout else (row["outcome"] or task["status"])
     if cancel_requested and status == "running":
         status = "cancelling"
     return {
@@ -144,6 +145,7 @@ def _public_round(connection, store, row, *, cancel_requested=False):
         "ordinal": row["ordinal"],
         "task_id": row["task_id"],
         "task": task,
+        "holdout_task": holdout,
         "status": status,
         "plan": row["plan"],
         "reserved": row["reservation"],
@@ -183,7 +185,7 @@ def _round_input(body):
     if (
         not isinstance(body, dict)
         or not {"search"}.issubset(body)
-        or set(body) - {"parent_round_id", "feedback", "search", "retrieval"}
+        or set(body) - {"parent_round_id", "feedback", "search", "retrieval", "holdout_policy"}
     ):
         raise ValueError("轮次需要搜索配置，并可填写父轮、反馈与已核资料")
     parent_id = body.get("parent_round_id")
@@ -201,16 +203,20 @@ def _round_input(body):
         }
     else:
         feedback = {"text": _text(feedback if feedback is not None else "", 1000), "candidate_id": None}
-    return parent_id, feedback, retrieval
+    policy = body.get("holdout_policy")
+    if policy is not None and policy not in ("seal", "evaluate"):
+        raise ValueError("请选封存或评价原留出窗口")
+    return parent_id, feedback, retrieval, policy
 
 
 def _holdout_overlap(connection, rows, plan):
     target = [fold["test"] for fold in plan["folds"]]
     for row in rows:
-        if row["plan"]["selection_only"]:
+        identifier = row["holdout_task_id"] if row["plan"]["selection_only"] else row["task_id"]
+        if not identifier:
             continue
         completed = connection.execute(
-            select(research_task.c.result).where(research_task.c.id == row["task_id"])
+            select(research_task.c.result).where(research_task.c.id == identifier)
         ).scalar_one()
         report = (completed or {}).get("alpha_search") or {}
         if report.get("holdout_state") != "evaluated":
@@ -229,7 +235,20 @@ def _winner_ids(report):
 
 
 def _enqueue(
-    connection, store, session, rows, parent, request, execution, key, digest, feedback, retrieval, *, automatic
+    connection,
+    store,
+    session,
+    rows,
+    parent,
+    request,
+    execution,
+    key,
+    digest,
+    feedback,
+    retrieval,
+    *,
+    automatic,
+    holdout_policy=None,
 ):
     search = execution["plan"]
     if execution["mode"] != "alpha_search":
@@ -239,7 +258,10 @@ def _enqueue(
     if not _can_reserve(remaining, reservation):
         raise TaskConflict("研究会话剩余预算不足，请调整本轮提议或时间")
     remaining_after = {key: value - reservation[key] for key, value in remaining.items()}
-    selection_only = session["configuration"]["autonomous"] and _can_reserve(remaining_after, reservation)
+    autonomous = session["configuration"]["autonomous"]
+    if autonomous and holdout_policy is not None:
+        raise ValueError("自主会话按总预算决定何时评价留出")
+    selection_only = _can_reserve(remaining_after, reservation) if autonomous else holdout_policy == "seal"
     old_plan = parent["plan"]["search"] if parent else {}
     changes = {
         name: {"before": old_plan.get(name), "after": value}
@@ -298,7 +320,7 @@ def _existing_round(connection, session_id, key, digest):
 
 def submit_round(connection, service, session_id, body, key, *, prepare):
     digest = submission_fingerprint("alpha-round", body, key)
-    parent_id, feedback, retrieval = _round_input(body)
+    parent_id, feedback, retrieval, policy = _round_input(body)
     with connection.begin():
         _session_row(connection, session_id)
         previous = _existing_round(connection, session_id, key, digest)
@@ -314,7 +336,7 @@ def submit_round(connection, service, session_id, body, key, *, prepare):
         if session["cancelled_at"] is not None:
             raise TaskConflict("研究会话已停止")
         rows = round_rows(connection, session_id)
-        if rows and rows[-1]["settled_at"] is None:
+        if _has_outstanding_work(rows):
             raise TaskConflict("当前轮次仍在运行或等待结算")
         parent = next((row for row in rows if row["id"] == parent_id), None)
         if bool(rows) != bool(parent) or (parent_id is not None and parent is None):
@@ -337,7 +359,62 @@ def submit_round(connection, service, session_id, body, key, *, prepare):
             feedback,
             retrieval,
             automatic=False,
+            holdout_policy=policy,
         )
+
+
+def _has_outstanding_work(rows):
+    return any(
+        row["settled_at"] is None or (row["holdout_task_id"] and row["holdout_settled_at"] is None) for row in rows
+    )
+
+
+def request_holdout(connection, store, session_id, round_id, body, key):
+    if body != {}:
+        raise ValueError("留出评价使用原轮的冻结窗口")
+    submission_fingerprint("alpha-holdout", {"session_id": session_id, "round_id": round_id}, key)
+    with connection.begin():
+        lock_submissions(connection)
+        session = _session_row(connection, session_id, lock=True)
+        rows = round_rows(connection, session_id)
+        replay = next((entry for entry in rows if entry["holdout_key"] == key), None)
+        if replay is not None:
+            if replay["id"] != round_id:
+                raise TaskConflict("同一次提交的轮次已改变，请重新提交")
+            return _public_round(connection, store, replay)
+        row = next((entry for entry in rows if entry["id"] == round_id), None)
+        if row is None:
+            raise FileNotFoundError("研究轮次不存在")
+        if session["cancelled_at"] is not None or session["configuration"]["autonomous"]:
+            raise TaskConflict("当前会话无法手动评价留出")
+        if row["holdout_task_id"] or row["outcome"] != "awaiting_feedback" or _has_outstanding_work(rows):
+            raise TaskConflict("请在各轮训练与验证封存后评价留出")
+        search = store.get(row["task_id"], private=True, connection=connection)
+        report = (search["result"] or {}).get("alpha_search") or {}
+        if search["status"] != "succeeded" or report.get("holdout_state") != "sealed" or not _winner_ids(report):
+            raise TaskConflict("该轮没有可用于留出评价的封存选优")
+        execution = {
+            **search["execution"],
+            "attempt_id": search["id"],
+            "selection_only": False,
+            "holdout_only": True,
+            "expected_selection_sha256": report["selection_sha256"],
+        }
+        holdout_key = "ah-" + canonical_json_sha256({"session_id": session_id, "key": key})
+        request = {**search["request"], "name": "Alpha-GPT 留出评价", "selection_task_id": search["id"]}
+        queued = store.create(request, execution, holdout_key, connection=connection)
+        row = (
+            connection.execute(
+                update(alpha_round)
+                .where(alpha_round.c.id == round_id)
+                .values(holdout_task_id=queued["id"], holdout_key=key)
+                .returning(alpha_round)
+            )
+            .mappings()
+            .one()
+        )
+        record_event(connection, session_id, "holdout_queued", {"task_id": queued["id"]}, round_id=round_id)
+        return _public_round(connection, store, row)
 
 
 def cancel_session(connection, store, session_id):
@@ -349,7 +426,12 @@ def cancel_session(connection, store, session_id):
             connection.execute(
                 update(alpha_session).where(alpha_session.c.id == session_id).values(cancelled_at=instant)
             )
-            tasks = select(alpha_round.c.task_id).where(alpha_round.c.session_id == session_id)
+            own_rounds = alpha_round.c.session_id == session_id
+            tasks = (
+                select(alpha_round.c.task_id)
+                .where(own_rounds)
+                .union(select(alpha_round.c.holdout_task_id).where(own_rounds))
+            )
             connection.execute(
                 update(research_task)
                 .where(research_task.c.id.in_(tasks), research_task.c.status == "queued")
@@ -404,7 +486,7 @@ def _child_seeds(report, plan):
     return overrides, excluded
 
 
-def _settle_round(connection, store, session, row, task):
+def _task_outcome(session, task):
     report = (task.get("result") or {}).get("alpha_search", {})
     selection = report.get("holdout_state")
     statuses = {fold.get("status", entry["status"]) for entry in report.get("horizons", []) for fold in entry["folds"]}
@@ -427,6 +509,14 @@ def _settle_round(connection, store, session, row, task):
         outcome = "not_run"
     else:
         outcome = "no_qualified_candidate"
+    return outcome
+
+
+def _settle_round(connection, store, session, row, task):
+    outcome = _task_outcome(session, task)
+    report = (task.get("result") or {}).get("alpha_search", {})
+    if outcome == "selected" and not session["configuration"]["autonomous"]:
+        outcome = "awaiting_feedback"
     if outcome == "selected":
         execution = task["execution"]
         rows = round_rows(connection, session["id"])
@@ -472,26 +562,36 @@ def _settle_round(connection, store, session, row, task):
     )
 
 
+def _settle_holdout(connection, session, row, task):
+    outcome = _task_outcome(session, task)
+    connection.execute(
+        update(alpha_round)
+        .where(alpha_round.c.id == row["id"])
+        .values(holdout_settled_at=now(), holdout_outcome=outcome)
+    )
+    record_event(
+        connection, session["id"], "holdout_settled", {"outcome": outcome, "task_id": task["id"]}, round_id=row["id"]
+    )
+
+
 def advance_sessions(store):
     """Settle completed tasks and append at most one child per parent transaction."""
     with store.engine.connect() as discovery:
         candidates = pending_settlements(discovery)
-    for session_id, round_id in candidates:
+    for session_id, round_id, task_id in candidates:
         try:
             with write_gate(store.engine) as connection, connection.begin():
                 lock_submissions(connection)
                 session = _session_row(connection, session_id, lock=True)
-                row = (
-                    connection.execute(
-                        select(alpha_round).where(alpha_round.c.id == round_id, alpha_round.c.settled_at.is_(None))
-                    )
-                    .mappings()
-                    .first()
-                )
+                row = connection.execute(select(alpha_round).where(alpha_round.c.id == round_id)).mappings().first()
                 if row is None:
                     continue
-                task = store.get(row["task_id"], private=True, connection=connection)
-                if task["status"] not in ACTIVE_TASK_STATES:
+                task = store.get(task_id, private=True, connection=connection)
+                if task["status"] in ACTIVE_TASK_STATES:
+                    continue
+                if task_id == row["holdout_task_id"] and row["holdout_settled_at"] is None:
+                    _settle_holdout(connection, session, row, task)
+                elif task_id == row["task_id"] and row["settled_at"] is None:
                     _settle_round(connection, store, session, row, task)
         except (MaintenanceBusy, TaskConflict):
             # A maintenance lock or full queue postpones settlement until the next Worker poll.
