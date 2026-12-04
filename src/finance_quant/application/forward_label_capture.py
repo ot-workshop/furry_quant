@@ -55,16 +55,20 @@ def _capture_labels(fetch: _ForwardCapture, row: dict, sessions: tuple, requests
 
     benchmark = fetch.capture("index_daily", **benchmark_params)
     label_dates = pd.DatetimeIndex([entry, exit_])
-    if not pd.DatetimeIndex(benchmark.date).equals(label_dates):
+    requested = expected[expected >= pd.Timestamp(entry)]
+    if not pd.DatetimeIndex(benchmark.date).equals(requested):
         raise VerificationInputError("label-capture-benchmark-calendar-mismatch")
 
     frames = []
     for (_, daily_params), (_, adjustment_params) in zip(quotes[::2], quotes[1::2], strict=True):
         daily = fetch.capture("daily", **daily_params)
         adjusted = fetch.capture("adj_factor", **adjustment_params)
-        if not daily.date.isin(label_dates).all() or not adjusted.date.isin(label_dates).all():
+        if not daily.date.isin(requested).all() or not adjusted.date.isin(requested).all():
             raise VerificationInputError("label-capture-quote-calendar-mismatch")
-        active = daily.loc[daily.volume.gt(0) & daily.amount.gt(0), ["instrument", "date", "open", "close", "change"]]
+        active = daily.loc[
+            daily.volume.gt(0) & daily.amount.gt(0) & daily.date.isin(label_dates),
+            ["instrument", "date", "open", "close", "change"],
+        ]
         # A genuinely empty response or a missing adjustment leaves that stock/date absent.
         # Positive turnover is required before recording an active trading state.
         frames.append(active.merge(adjusted, on=["instrument", "date"], validate="one_to_one"))
