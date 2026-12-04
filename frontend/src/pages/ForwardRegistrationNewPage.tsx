@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  FORWARD_SOURCE_PAGE_SIZE,
   forwardRegistrationsApi,
   type ForwardRegistrationRequest,
   type ForwardSource,
@@ -19,7 +20,6 @@ import { useForwardRegistrationSubmission } from "../hooks/useForwardRegistratio
 import "./forwardRegistration.css";
 import "./forwardRegistrationCreate.css";
 
-const SOURCE_PAGE_SIZE = 6;
 const STOCK_LIMIT = 50;
 const STOCK_CODE = /^[0-9]{6}\.(?:SH|SZ|BJ)$/;
 
@@ -89,7 +89,11 @@ export default function ForwardRegistrationNewPage() {
   const [sourceOffset, setSourceOffset] = useState(0);
   const sources = useApiResource(
     (signal) =>
-      forwardRegistrationsApi.sources(sourceOffset, SOURCE_PAGE_SIZE, signal),
+      forwardRegistrationsApi.sources(
+        sourceOffset,
+        FORWARD_SOURCE_PAGE_SIZE,
+        signal,
+      ),
     [sourceOffset],
   );
   const [chosen, setChosen] = useState<ForwardSource>();
@@ -412,7 +416,7 @@ export default function ForwardRegistrationNewPage() {
               {sourceOffset > 0 && (
                 <Button
                   onClick={() =>
-                    changeSourcePage(sourceOffset - SOURCE_PAGE_SIZE)
+                    changeSourcePage(sourceOffset - FORWARD_SOURCE_PAGE_SIZE)
                   }
                 >
                   上一页来源
@@ -421,7 +425,7 @@ export default function ForwardRegistrationNewPage() {
               {sources.data?.has_more && (
                 <Button
                   onClick={() =>
-                    changeSourcePage(sourceOffset + SOURCE_PAGE_SIZE)
+                    changeSourcePage(sourceOffset + FORWARD_SOURCE_PAGE_SIZE)
                   }
                 >
                   下一页来源
