@@ -32,6 +32,7 @@ export function DataSection({
   suggestion,
   sourceRefresh,
   fixedOnly = false,
+  adjustDates = true,
 }: {
   form: FormState;
   options: ResearchOptions;
@@ -39,6 +40,7 @@ export function DataSection({
   comparison?: ReturnType<typeof comparisonAdvice>;
   suggestion?: ReturnType<typeof comparisonSuggestion>;
   fixedOnly?: boolean;
+  adjustDates?: boolean;
   sourceRefresh?: Pick<ApiState<unknown>, "reload" | "refreshing" | "error">;
 }) {
   const stockHintId = useId();
@@ -62,7 +64,7 @@ export function DataSection({
     const next = { ...form, ...patch };
     const nextRange = dataRange(next, options);
     const earliest = earliestStart(next, options);
-    if (nextRange) {
+    if (nextRange && adjustDates) {
       const lower = earliest ?? nextRange.start;
       patch.start =
         next.start < lower || next.start > nextRange.end ? lower : next.start;
