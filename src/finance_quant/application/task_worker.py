@@ -22,6 +22,7 @@ from finance_quant.application import (
 from finance_quant.application.backup_jobs import execute
 from finance_quant.application.dynamic_weight_tasks import run_dynamic_weight_task
 from finance_quant.application.evaluation_workflow import evaluate_configured
+from finance_quant.application.experiment_inputs import FixedPoolMissingScores
 from finance_quant.application.experiment_tasks import run_experiment_task
 from finance_quant.application.factor_workflow import publish_factor_run
 from finance_quant.application.formula_library import FORMULA_MODES, execute_formula_task
@@ -111,6 +112,7 @@ def runtime_failure_details(error, stage, identifier):
         "exception_type": type(error).__name__,
         "summary": summary,
         "trace": stack,
+        **({"missing_scores": error.details} if isinstance(error, FixedPoolMissingScores) else {}),
     }
 
 
