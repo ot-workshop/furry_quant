@@ -38,7 +38,7 @@ def _bind_factors(connection, items):
             specs.append(builtin_factor(item))
             continue
         _fields(item, ("saved_formula", "weight"), label="已保存公式因子")
-        reference = _fields(item["saved_formula"], ("id", "revision"), label="已保存公式引用")
+        reference = _fields(item["saved_formula"], ("id", "revision"), ("formula_id",), label="已保存公式引用")
         entry_id, revision = reference["id"], revision_number(reference["revision"])
         if not isinstance(entry_id, str) or ENTRY_ID.fullmatch(entry_id) is None:
             raise ValueError("已保存公式标识无效")
@@ -47,6 +47,8 @@ def _bind_factors(connection, items):
         references[entry_id] = revision
         row = _active_binding(connection, entry_id, revision)
         version = read_formula_version(row["formula_version"])
+        if "formula_id" in reference and reference["formula_id"] != row["formula_id"]:
+            raise TaskConflict("公式内容与选中的固定版本不一致，请刷新公式列表")
         if not isinstance(version, ExpressionVersion) or version.id != row["formula_id"]:
             raise ValueError("所选公式的固定表达式版本无法校验")
         source = {

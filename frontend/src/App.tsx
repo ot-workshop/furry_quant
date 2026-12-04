@@ -44,6 +44,7 @@ function Page({
         <ResearchNewPage
           fromTask={route.search.get("from")}
           marketVersion={route.search.get("market")}
+          dynamicSnapshot={route.search.get("dynamic_snapshot")}
         />
       );
     case "tasks":
@@ -102,7 +103,12 @@ function Page({
         <ExperimentListPage />
       );
     case "data":
-      return <DataPage tab={route.search.get("tab")} />;
+      return (
+        <DataPage
+          tab={route.search.get("tab")}
+          chooseForDynamic={route.search.get("for") === "dynamic_weights"}
+        />
+      );
     case "compare":
       return <BacktestComparisonPage />;
     default:

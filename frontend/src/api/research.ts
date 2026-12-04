@@ -472,6 +472,10 @@ export const researchApi = {
                       saved_formula: {
                         id: saved_formula.id,
                         revision: saved_formula.revision,
+                        ...("weight_mode" in body &&
+                        body.weight_mode === "dynamic_weights"
+                          ? { formula_id: saved_formula.formula_id }
+                          : {}),
                       },
                       weight: factor.weight,
                     }

@@ -9,7 +9,13 @@ const IndustryData = lazy(() => import("./data/IndustryData"));
 const Database = lazy(() => import("./data/Database"));
 const UnifiedUpdates = lazy(() => import("./data/UnifiedUpdates"));
 const Backups = lazy(() => import("./data/Backups"));
-export default function DataPage({ tab }: { tab: string | null }) {
+export default function DataPage({
+  tab,
+  chooseForDynamic = false,
+}: {
+  tab: string | null;
+  chooseForDynamic?: boolean;
+}) {
   return (
     <>
       <PageHeader
@@ -25,7 +31,11 @@ export default function DataPage({ tab }: { tab: string | null }) {
           items={[
             { key: "updates", label: "统一更新", children: <UnifiedUpdates /> },
             { key: "backups", label: "备份与恢复", children: <Backups /> },
-            { key: "datasets", label: "研究数据集", children: <Datasets /> },
+            {
+              key: "datasets",
+              label: "研究数据集",
+              children: <Datasets chooseForDynamic={chooseForDynamic} />,
+            },
             { key: "market", label: "行情下载", children: <MarketDownload /> },
             {
               key: "financial",

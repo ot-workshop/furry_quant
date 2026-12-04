@@ -9,16 +9,18 @@ import {
   Typography,
 } from "antd";
 import dayjs from "dayjs";
-import type { SavedFormula } from "../api/formulas";
+import { formulaApi } from "../api/formulas";
+import { navigate, paths } from "../app/routes";
 import type {
   DynamicWeightRequest,
   DynamicWeightRules,
   ResearchOptions,
 } from "../api/research";
-import { MonoId } from "../components/ui";
+import { AppLink, MonoId } from "../components/ui";
 import { useApiResource } from "../hooks/useApiResource";
 import {
   buildRequest,
+  mergeDraft,
   defaultForm,
   earliestStart,
   equalWeights,
@@ -109,6 +111,24 @@ const RULE_FIELDS = [
   percent?: boolean;
 }>;
 
+type DynamicDraft = {
+  form: FormState;
+  rules?: DynamicWeightRules;
+  holding: number;
+  holdout?: string;
+};
+const DATASET_DRAFT = "finance-quant-dynamic-dataset-draft";
+const DATASET_PICKER = `${paths.data()}?tab=datasets&for=dynamic_weights`;
+
+function recoveredDraft(): DynamicDraft | null {
+  try {
+    const raw = sessionStorage.getItem(DATASET_DRAFT);
+    return raw ? (JSON.parse(raw) as DynamicDraft) : null;
+  } catch {
+    return null;
+  }
+}
+
 function initialDraft(options: ResearchOptions, seed?: DynamicWeightRequest) {
   if (seed)
     return pruneFactors(
@@ -131,6 +151,7 @@ function initialDraft(options: ResearchOptions, seed?: DynamicWeightRequest) {
 export default function DynamicWeightResearch({
   options,
   seed,
+  chosenSnapshot,
   onSubmit,
   submitting,
   error,
@@ -141,6 +162,7 @@ export default function DynamicWeightResearch({
 }: {
   options: ResearchOptions;
   seed?: DynamicWeightRequest;
+  chosenSnapshot?: string | null;
   onSubmit: (request: DynamicWeightRequest) => void;
   submitting: boolean;
   error: string | null;
@@ -164,13 +186,49 @@ export default function DynamicWeightResearch({
     }),
     [options],
   );
-  const [form, setForm] = useState(() => initialDraft(fixedOptions, seed));
-  const [rules, setRules] = useState(() => seed?.rules ?? dynamic?.rules);
-  const [holding, setHolding] = useState(
-    () => seed?.holding_sessions ?? dynamic?.holding_sessions ?? 1,
+  const [remembered] = useState(() =>
+    chosenSnapshot ? recoveredDraft() : null,
   );
-  const [holdout, setHoldout] = useState(seed?.holdout_start);
-  const catalog = useApiResource<{ items: SavedFormula[] }>(null, []);
+  const [form, setForm] = useState(() => {
+    const defaults = initialDraft(fixedOptions, seed);
+    const previous = remembered
+      ? mergeDraft(defaults, remembered.form, fixedOptions)
+      : defaults;
+    const selected = fixedOptions.snapshots.find(
+      (item) => item.id === chosenSnapshot,
+    );
+    if (!selected || selected.id === previous.snapshotId) return previous;
+    const available = selected.codes.map(({ code }) => code);
+    const shared = previous.codes.filter((code) => available.includes(code));
+    const codes = shared.length >= 2 ? shared : available.slice(0, 50);
+    return {
+      ...previous,
+      snapshotId: selected.id,
+      codes,
+      topk: Math.min(previous.topk, codes.length),
+    };
+  });
+  const [rules, setRules] = useState(
+    () => remembered?.rules ?? seed?.rules ?? dynamic?.rules,
+  );
+  const [holding, setHolding] = useState(
+    () =>
+      remembered?.holding ??
+      seed?.holding_sessions ??
+      dynamic?.holding_sessions ??
+      1,
+  );
+  const [holdout, setHoldout] = useState(
+    remembered?.holdout ?? seed?.holdout_start,
+  );
+  const catalog = useApiResource(formulaApi.list, []);
+  useLayoutEffect(() => {
+    try {
+      if (chosenSnapshot) sessionStorage.removeItem(DATASET_DRAFT);
+    } catch {
+      // The picker remains usable without session storage.
+    }
+  }, [chosenSnapshot]);
   const id = useId();
   const submitButton = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
   const financialVersionStatus = useRef<HTMLSpanElement>(null);
@@ -191,31 +249,84 @@ export default function DynamicWeightResearch({
         type="info"
         showIcon
         title="需先准备受管的合成固定股票池"
-        description="发布含交易日历和基准的合成快照后，再选择股票并运行三组对照。"
+        description="请发布含交易日历、基准和可用时点记录的合成快照，再选择股票运行三组对照。"
+        action={<AppLink to={DATASET_PICKER}>查看研究数据集</AppLink>}
       />
     );
 
-  const patch = (change: Partial<FormState>) =>
-    setForm((current) => ({ ...current, ...change }));
   const dates = tradingDates(form, fixedOptions);
   const selected = dates.filter((day) => day >= form.start && day <= form.end);
   const suggestedHoldout =
     selected[Math.max(1, Math.floor(selected.length * 0.75))];
-  const settings = buildRequest({ ...form, horizons: [1] }, fixedOptions, [], {
-    allowFinancialScoreFill: true,
-  });
+  const patch = (change: Partial<FormState>) => {
+    if (
+      !holdout &&
+      suggestedHoldout &&
+      (change.start !== undefined ||
+        change.end !== undefined ||
+        change.snapshotId !== undefined)
+    ) {
+      setHoldout(suggestedHoldout);
+    }
+    setForm((current) => ({ ...current, ...change }));
+  };
+  const settings = buildRequest(
+    { ...form, horizons: [1] },
+    fixedOptions,
+    catalog.data?.items ?? [],
+    {
+      allowFinancialScoreFill: true,
+    },
+  );
   const snapshot = fixedOptions.snapshots.find(
     (item) => item.id === form.snapshotId,
   );
   const enabled = form.factors.filter((row) => row.enabled);
-  const usesFinancials = fixedOptions.factor_definitions.some(
-    (definition) =>
-      requiresFinancialVersion(definition) &&
-      enabled.some((row) => row.name === definition.name),
-  );
+  const usesFinancials =
+    enabled.some((row) =>
+      catalog.data?.items.some(
+        (entry) =>
+          entry.id === row.savedFormula?.id &&
+          entry.revision === row.savedFormula?.revision &&
+          Boolean(entry.financial_fields?.length),
+      ),
+    ) ||
+    fixedOptions.factor_definitions.some(
+      (definition) =>
+        requiresFinancialVersion(definition) &&
+        enabled.some((row) => row.name === definition.name),
+    );
   const displayedFinancialVersion = options.financial_data?.version ?? null;
   const cap = rules.maximum_weight ?? (enabled.length <= 2 ? 0.7 : 0.35);
   const warmup = requiredHistory(form, fixedOptions.factor_definitions) ?? 1;
+  const earliest = earliestStart(form, fixedOptions);
+  const correctedStart =
+    dates.includes(form.start) && (!earliest || form.start >= earliest)
+      ? form.start
+      : earliest;
+  const correctedEnd =
+    dates.includes(form.end) && correctedStart && form.end > correctedStart
+      ? form.end
+      : dates.at(-1);
+  const correctedRange = dates.filter(
+    (day) =>
+      correctedStart &&
+      correctedEnd &&
+      day >= correctedStart &&
+      day <= correctedEnd,
+  );
+  const correctedHoldout =
+    holdout && correctedRange.slice(1).includes(holdout)
+      ? holdout
+      : correctedRange[Math.max(1, Math.floor(correctedRange.length * 0.75))];
+  const moveDates = Boolean(
+    correctedStart &&
+      correctedEnd &&
+      correctedHoldout &&
+      (correctedStart !== form.start ||
+        correctedEnd !== form.end ||
+        (holdout && correctedHoldout !== holdout)),
+  );
   const startIndex = dates.indexOf(form.start);
   const trainingStart = Math.max(
     warmup - 1,
@@ -265,11 +376,33 @@ export default function DynamicWeightResearch({
       <Typography.Text>
         同一股票池、区间和交易规则，比较等权、静态权重和动态权重。
       </Typography.Text>
+      <Button
+        type="link"
+        onClick={() => {
+          try {
+            sessionStorage.setItem(
+              DATASET_DRAFT,
+              JSON.stringify({
+                form,
+                rules,
+                holding,
+                holdout: holdout ?? suggestedHoldout,
+              }),
+            );
+          } catch {
+            /* The chosen dataset still opens when storage is unavailable. */
+          }
+          navigate(DATASET_PICKER, { focusHeading: true });
+        }}
+      >
+        查看研究数据集
+      </Button>
       <DataSection
         form={form}
         options={fixedOptions}
         update={patch}
         fixedOnly
+        adjustDates={false}
       />
       <FactorSection
         form={form}
@@ -277,13 +410,12 @@ export default function DynamicWeightResearch({
         update={patch}
         setForm={setForm}
         formulaCatalog={catalog}
-        builtinsOnly
       />
       <BacktestSection
         form={form}
         options={fixedOptions}
         update={patch}
-        earliest={earliestStart(form, fixedOptions)}
+        earliest={earliest}
         fixedBenchmark={
           snapshot ? `合成基准 ${snapshot.benchmark}` : "请先选择快照"
         }
@@ -293,6 +425,28 @@ export default function DynamicWeightResearch({
           </Typography.Text>
         }
       />
+      {moveDates ? (
+        <Alert
+          type="warning"
+          title="日期需要确认"
+          description={
+            <Flex vertical gap={8} align="start">
+              <span>
+                建议回测 {correctedStart} 至 {correctedEnd}，留出自{" "}
+                {correctedHoldout}。确认前保留原日期。
+              </span>
+              <Button
+                onClick={() => {
+                  patch({ start: correctedStart!, end: correctedEnd! });
+                  setHoldout(correctedHoldout);
+                }}
+              >
+                应用建议日期
+              </Button>
+            </Flex>
+          }
+        />
+      ) : null}
       <CostSection form={form} update={patch} />
       <Card title="动态权重规则">
         <Flex vertical gap={12}>
