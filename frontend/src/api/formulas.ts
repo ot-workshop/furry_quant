@@ -1,3 +1,4 @@
+import type { AlphaSelection } from "./alphaSearch";
 import { request } from "./http";
 import type { ResearchTask } from "./research";
 
@@ -232,7 +233,10 @@ export const formulaApi = {
   save: (
     body:
       | FormulaMutation
-      | (FormulaSearchSelection & { name: string; preview_task_id: string }),
+      | ((FormulaSearchSelection | AlphaSelection) & {
+          name: string;
+          preview_task_id: string;
+        }),
     key: string,
   ) => write<SavedFormula>("/formulas", body, key),
   edit: (
@@ -249,7 +253,8 @@ export const formulaApi = {
           snapshot_id: string;
           financial_version?: string | null;
         }
-      | FormulaSearchSelection,
+      | FormulaSearchSelection
+      | AlphaSelection,
     key: string,
   ) => write<ResearchTask>("/formulas/preview", body, key),
   run: (

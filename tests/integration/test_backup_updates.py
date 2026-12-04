@@ -258,7 +258,7 @@ def test_full_backup_restores_visibility_from_its_own_snapshot(empty_databases, 
     restored_root = tmp_path / "restored"
     backup.restore(directory, root=restored_root, engine=target)
     _, _, restored = setup_lifecycle(restored_root, target)
-    assert database.check_schema(target)["revision"] == "0005_backtest_purge"
+    assert database.check_schema(target)["revision"] == database.SCHEMA_REVISION
     assert restored.get(PATH + "/lifecycle").json() == snapshot
     assert restored.get(PATH).status_code == (404 if hidden else 200)
     assert PgResultStore(restored_root / "runs", engine=target).digest("backtests", RUN) == original

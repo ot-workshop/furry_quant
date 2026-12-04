@@ -9,6 +9,7 @@ from finance_quant.checksums import sha256_text
 BACKTEST_PURGE_KIND = "backtest_purge"
 RESEARCH_ACTIVITY_KINDS = ("research", "experiment", BACKTEST_PURGE_KIND)
 FORMULA_PREVIEW_MODE = "formula_preview"
+ALPHA_SEARCH_MODE = "alpha_search"
 FORMULA_SEARCH_MODE = "formula_search"
 FORMULA_SEARCH_SECONDS = 60
 MONTHLY_WEIGHT_MODE = "monthly"

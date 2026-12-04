@@ -162,12 +162,22 @@ export const paths = {
   formulas: (id?: string, revision?: number) =>
     `/formulas${id ? `/${encode(id)}` : ""}${revision ? `?revision=${revision}` : ""}`,
   formulaHelp: () => "/formulas/help",
+  alphaSession: (id?: string) =>
+    `/factor-build/generate?session=${id ? encode(id) : "new"}`,
   formulaFromText: () => "/factor-build/from-text",
   formulaGenerate: (task?: string, preview?: string) => {
     const query = new URLSearchParams();
     if (task) query.set("task", task);
     if (preview) query.set("preview", preview);
     return `/factor-build/generate${query.size ? `?${query}` : ""}`;
+  },
+  alphaSearch: (
+    mode: "template" | "mutation" | "transformer",
+    task?: string,
+  ) => {
+    const query = new URLSearchParams({ mode });
+    if (task) query.set("task", task);
+    return `/factor-build/generate?${query}`;
   },
   forwardRegistrations: () => "/forward-registrations",
   newForwardRegistration: () => "/forward-registrations/new",

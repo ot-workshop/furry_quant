@@ -122,6 +122,12 @@ class Expression:
         return [self.operator, *(arg.as_list() for arg in self.args), *([self.value] if self.value is not None else [])]
 
     @property
+    def logical_fields(self) -> frozenset[str]:
+        if self.operator == "field":
+            return frozenset({str(self.value)})
+        return frozenset(field for arg in self.args for field in arg.logical_fields)
+
+    @property
     def required_fields(self) -> frozenset[str]:
         if self.operator == "field":
             return frozenset(FIELDS[str(self.value)])

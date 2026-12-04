@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from math import isfinite
 
+from finance_quant.application.alpha_search_queue import sealed_alpha_candidate
 from finance_quant.application.formula_search import sealed_candidate, search_snapshot, verified_sample
 from finance_quant.application.manual_formula import (
     EVALUATION_ID,
@@ -42,6 +43,7 @@ PREVIEW = FORMULA_PREVIEW_MODE
 RUN = "formula_research"
 REPLAY = "formula_replay"
 FORMULA_MODES = {PREVIEW, RUN, REPLAY}
+ALPHA_SELECTION = ("alpha_task_id", "horizon_id", "fold", "formula_id")
 
 
 def validate_draft(expression) -> dict:
@@ -111,6 +113,30 @@ def save_search_candidate(connection, service, document, key):
         return publish_revision(connection, entry_id=None, expected=None, document=document, key=key, prepare=prepare)
 
 
+def save_alpha_candidate(connection, service, document, key):
+    _fields(document, ("name", "preview_task_id", *ALPHA_SELECTION), label="搜索候选保存")
+    name = _formula_name(document["name"])
+    selection = {field: document[field] for field in ALPHA_SELECTION}
+
+    def prepare():
+        candidate, plan, source = sealed_alpha_candidate(connection, service, selection)
+        preview = service.store.get(document["preview_task_id"], connection=connection)
+        output = (preview["result"] or {}).get("formula_preview", {})
+        if preview["status"] != "succeeded" or output.get("alpha_source") != source:
+            raise TaskConflict("请先成功试算这次搜索的候选")
+        revision = revision_document(
+            {
+                "name": name,
+                "expression": candidate["expression"],
+                "source": "model" if plan["mode"] == "transformer" else "manual",
+            }
+        )
+        return {**revision, "alpha_source": {**source, "preview_task_id": preview["id"]}}
+
+    with connection.begin():
+        return publish_revision(connection, entry_id=None, expected=None, document=document, key=key, prepare=prepare)
+
+
 def revision_number(value) -> int:
     if type(value) is not int or value < 1:
         raise ValueError("公式版本序号无效")
@@ -149,7 +175,10 @@ def _replay_source(store, identifier) -> dict:
 def submit_formula_task(connection, service, result_store, mode, document, key, *, entry_id=None):
     """Freeze the requested inputs and enqueue via the existing research queue."""
     candidate_preview = mode == PREVIEW and isinstance(document, dict) and "search_task_id" in document
-    if candidate_preview:
+    alpha_preview = mode == PREVIEW and isinstance(document, dict) and "alpha_task_id" in document
+    if alpha_preview:
+        _fields(document, ALPHA_SELECTION, label="搜索候选试算")
+    elif candidate_preview:
         _fields(document, ("search_task_id", "formula_id"), label="候选试算")
     elif mode == PREVIEW:
         _fields(document, ("expression", "snapshot_id"), ("financial_version",), label="试算")
@@ -174,7 +203,7 @@ def submit_formula_task(connection, service, result_store, mode, document, key, 
     if mode == REPLAY:
         _replay_source(result_store, document["evaluation_id"])
         execution = {"mode": mode, "evaluation_id": document["evaluation_id"]}
-    elif not candidate_preview:
+    elif not (candidate_preview or alpha_preview):
         data, pin = _snapshot(service.data_root, document["snapshot_id"])
         execution = {"mode": mode, **pin, "data": data}
 
@@ -183,7 +212,17 @@ def submit_formula_task(connection, service, result_store, mode, document, key, 
         retry = store.find_research_replay(receipt_request, key, connection=connection)
         if retry is not None:
             return retry
-        if candidate_preview:
+        if alpha_preview:
+            match, plan, source = sealed_alpha_candidate(connection, service, document)
+            execution = {
+                "mode": mode,
+                **plan["snapshot"],
+                "alpha_source": source,
+                "formula_version": json.dumps(match["formula_version"], allow_nan=False),
+            }
+            if plan["financials"]:
+                execution["financials"] = plan["financials"]
+        elif candidate_preview:
             _, version, source = sealed_candidate(
                 connection, service, document["search_task_id"], document["formula_id"]
             )
@@ -206,8 +245,9 @@ def submit_formula_task(connection, service, result_store, mode, document, key, 
                 "expression": row["expression"],
                 "formula_id": row["formula_id"],
             }
-            if "template_source" in row:
-                source["template_source"] = row["template_source"]
+            for attribute in ("template_source", "alpha_source"):
+                if attribute in row:
+                    source[attribute] = row[attribute]
             execution.update(
                 formula_source=json.dumps(source, ensure_ascii=False, allow_nan=False),
                 formula_version=json.dumps(row["formula_version"], allow_nan=False),
@@ -215,7 +255,7 @@ def submit_formula_task(connection, service, result_store, mode, document, key, 
             )
         elif mode == PREVIEW:
             execution["formula_version"] = json.dumps(draft["formula_version"], allow_nan=False)
-        if mode in {PREVIEW, RUN} and not candidate_preview:
+        if mode in {PREVIEW, RUN} and not (candidate_preview or alpha_preview):
             version, factors = _expression_factors(execution)
             if version.expression.financial_fields:
                 binding = (
@@ -289,6 +329,10 @@ def execute_formula_task(context: TaskContext, execution: dict) -> dict:
             if version.id != source["formula_id"] or manifest["id"] != source["sample"]["data_version"]:
                 raise ValueError("试算公式或数据版本与原候选不一致")
             preview["source"] = source
+        if alpha_source := execution.get("alpha_source"):
+            if version.id != alpha_source["formula_id"] or frozen.binding() != alpha_source["snapshot"]:
+                raise ValueError("试算与封存候选的公式或行情绑定不一致")
+            preview["alpha_source"] = alpha_source
         return {"formula_preview": preview}
 
     data = DataConfig(

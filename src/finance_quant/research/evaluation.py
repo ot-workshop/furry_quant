@@ -41,6 +41,11 @@ def forward_open_labels(market: pd.DataFrame, calendar, horizon: int, end: str, 
     if isinstance(horizon, bool) or not isinstance(horizon, int) or not 1 <= horizon <= 252:
         raise ValueError("horizon must be an integer in [1, 252]")
     sessions = _sessions(calendar)
+    exit_dates = pd.Series(sessions, index=sessions).shift(-horizon - 1)
+    return _forward_open_labels(market, sessions, exit_dates, end, instruments=instruments)
+
+
+def _forward_open_labels(market, sessions, exit_dates, end, *, instruments=None) -> pd.DataFrame:
     if (market.empty and instruments is None) or market.duplicated(["date", "instrument"]).any():
         raise ValueError("Evaluation quotes must be nonempty and unique")
     dates = pd.DatetimeIndex(market["date"])
@@ -64,10 +69,11 @@ def forward_open_labels(market: pd.DataFrame, calendar, horizon: int, end: str, 
         .reindex(index=sessions, columns=grid.columns)
         .fillna(False)
     )
-    entry_halted, exit_halted = halted.shift(-1), halted.shift(-horizon - 1)
-    entry, exit_ = grid.shift(-1), grid.shift(-horizon - 1)
+    entry_halted = halted.shift(-1)
+    exit_halted = halted.reindex(pd.DatetimeIndex(exit_dates)).set_axis(sessions)
+    entry = grid.shift(-1)
+    exit_ = grid.reindex(pd.DatetimeIndex(exit_dates)).set_axis(sessions)
     entry_dates = pd.Series(sessions, index=sessions).shift(-1)
-    exit_dates = pd.Series(sessions, index=sessions).shift(-horizon - 1)
     returns = exit_ / entry - 1
     # Build the calendar x instrument grid in bulk. This preserves missing
     # lifecycle sessions and boundary exclusions without per-cell .loc calls.
@@ -95,19 +101,19 @@ def forward_open_labels(market: pd.DataFrame, calendar, horizon: int, end: str, 
     )
 
 
-def _statistics(values: pd.Series) -> dict:
+def _statistics(values: pd.Series, *, min_std=1e-12) -> dict:
     clean = values.dropna()
     std = clean.std(ddof=1)
     return {
         "mean": _number(clean.mean()),
         "std": _number(std),
-        "ir": _number(clean.mean() / std) if pd.notna(std) and std > 1e-12 else None,
+        "ir": _number(clean.mean() / std) if pd.notna(std) and std > min_std else None,
         "positive_fraction": _number((clean > 0).mean()) if len(clean) else None,
         "valid_dates": len(clean),
     }
 
 
-def _diagnostics(section: pd.DataFrame, config: EvaluationConfig) -> dict:
+def _diagnostics(section: pd.DataFrame, config: EvaluationConfig, *, min_std=1e-12) -> dict:
     """Qlib computes IC; guards distinguish undefined correlations from zero."""
     section = section[["date", "instrument", "entry_date", "exit_date", "forward_return", "prediction"]].reset_index(
         drop=True
@@ -159,8 +165,8 @@ def _diagnostics(section: pd.DataFrame, config: EvaluationConfig) -> dict:
         for row in daily:
             row["ic"] = _number(ic.get(row["date"], np.nan))
             row["rank_ic"] = _number(rank_ic.get(row["date"], np.nan))
-    ic_stats = _statistics(pd.Series([row["ic"] for row in daily], dtype=float))
-    rank_stats = _statistics(pd.Series([row["rank_ic"] for row in daily], dtype=float))
+    ic_stats = _statistics(pd.Series([row["ic"] for row in daily], dtype=float), min_std=min_std)
+    rank_stats = _statistics(pd.Series([row["rank_ic"] for row in daily], dtype=float), min_std=min_std)
     spread = pd.Series([row["high_minus_low"] for row in daily], dtype=float)
     return {
         "summary": {

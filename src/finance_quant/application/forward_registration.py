@@ -5,12 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, time
 
+import pandas as pd
 from sqlalchemy import Engine
 
 from finance_quant.data.symbols import split_ts_code
 from finance_quant.persistence.forward import SHANGHAI, canonical_sha256
 from finance_quant.persistence.forward_registration import RegistrationReceipt, register_and_confirm
 from finance_quant.provenance import source_provenance
+from finance_quant.research.alpha_horizons import HORIZON_RULES_VERSION, horizon_exit_dates, horizon_options
 from finance_quant.research.registry import FactorSpec
 
 
@@ -56,7 +58,18 @@ def register_forward(
     )
 
 
-def _freeze_registration(document: dict, signal_date: date, calendar: ForwardCalendar) -> dict:
+def forward_endpoints(sessions, signal_date, horizon_id):
+    dates = pd.DatetimeIndex(sessions)
+    position = sessions.index(signal_date)
+    exited = horizon_exit_dates(dates, horizon_id)[position]
+    if pd.isna(exited):
+        raise ValueError("冻结日历必须覆盖所选周期的入场日和退出日")
+    return sessions[position + 1], exited.date()
+
+
+def _freeze_registration(
+    document: dict, signal_date: date, calendar: ForwardCalendar, *, candidate=None, horizon_id=None
+) -> dict:
     codes = document["pool_codes"]
     top_k = document["top_k"]
     if not document["name"]:
@@ -69,7 +82,11 @@ def _freeze_registration(document: dict, signal_date: date, calendar: ForwardCal
         raise ValueError("前 K 必须是大于零且小于固定池股票数的整数")
     if type(document["factor_window"]) is not int:
         raise ValueError("动量窗口必须是整数")
-    factor = FactorSpec("momentum", 1.0, document["factor_window"])
+    parameters = (
+        FactorSpec("momentum", 1.0, document["factor_window"]).parameters
+        if candidate is None
+        else {"formula_id": candidate["formula_id"]}
+    )
     if document["factor_direction"] not in ("high", "low"):
         raise ValueError("动量方向必须是 high 或 low")
     dataset_id = document["dataset_id"]
@@ -83,11 +100,16 @@ def _freeze_registration(document: dict, signal_date: date, calendar: ForwardCal
     sessions = sorted(set(calendar.sessions))
     if signal_date not in sessions:
         raise ValueError("信号日必须是冻结日历中的交易日")
-    entry_index = sessions.index(signal_date) + 1
-    next_sessions = sessions[entry_index : entry_index + 2]
-    if len(next_sessions) != 2:
-        raise ValueError("冻结日历必须覆盖入场日和退出日")
-    entry_date, exit_date = next_sessions
+    if horizon_id is None:
+        entry_index = sessions.index(signal_date) + 1
+        next_sessions = sessions[entry_index : entry_index + 2]
+        if len(next_sessions) != 2:
+            raise ValueError("冻结日历必须覆盖入场日和退出日")
+        entry_date, exit_date = next_sessions
+        horizon = None
+    else:
+        entry_date, exit_date = forward_endpoints(sessions, signal_date, horizon_id)
+        horizon = next(option for option in horizon_options() if option["id"] == horizon_id)
     frozen_calendar = {"version": calendar.version, "trading_dates": [session.isoformat() for session in sessions]}
     provenance = source_provenance()
     lock_digest = provenance["dependency_lock_sha256"]
@@ -114,9 +136,16 @@ def _freeze_registration(document: dict, signal_date: date, calendar: ForwardCal
             "label_snapshot": "first_eligible",
         },
         "strategy_rules": {
-            "factor_parameters": factor.parameters,
+            "factor_parameters": parameters,
             "tie_break": "code_ascending",
-            "holding_sessions": 1,
+            "holding_sessions": horizon["count"]
+            if horizon and horizon["unit"] == "sessions"
+            else (None if horizon else 1),
+            **(
+                {"alpha_candidate": candidate, "horizon": horizon, "horizon_rules": HORIZON_RULES_VERSION}
+                if horizon
+                else {}
+            ),
             "portfolio_weighting": "equal",
             "benchmark": "equal_weight_fixed_pool",
             "return_price": "adjusted_open",
