@@ -662,7 +662,12 @@ def run_alpha_search(
             "usage": selection["usage"],
         }
         if selection_only:
-            return {**receipt, "horizons": seal, "cross_horizon": [], "holdout_state": "sealed"}
+            return {
+                **receipt,
+                "horizons": seal,
+                "cross_horizon": [],
+                "holdout_state": "cancelled" if cancelled() else "sealed",
+            }
 
         horizons = []
         for candidate in seal:
