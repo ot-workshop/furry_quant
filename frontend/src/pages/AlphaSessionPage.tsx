@@ -842,6 +842,7 @@ function ForwardCandidate({
           value={dataset}
           onChange={setDataset}
           loading={sources.loading}
+          showSearch={{ optionFilterProp: "label" }}
           options={sources.data?.items.map((item) => ({
             value: item.id,
             label: `${item.name} · ${item.start ?? "—"} 至 ${item.end ?? "—"}`,
