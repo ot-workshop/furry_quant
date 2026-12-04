@@ -347,17 +347,25 @@ _DEFINITIONS = (
 FACTOR_LIBRARY = {definition.name: definition for definition in _DEFINITIONS}
 
 
+def _expression_uses_financials(spec) -> bool:
+    version = spec.formula_version
+    return isinstance(version, ExpressionVersion) and bool(version.expression.financial_fields)
+
+
 def uses_financials(config) -> bool:
     """Whether a factor configuration needs pinned financial statements."""
-    return any(FACTOR_LIBRARY[spec.name].fundamental for spec in config.specs)
+    return any(FACTOR_LIBRARY[spec.name].fundamental or _expression_uses_financials(spec) for spec in config.specs)
 
 
 def requires_financials(config) -> bool:
     """Gross margin can resolve applicability from pinned historical industries without reports."""
     return any(
-        FACTOR_LIBRARY[spec.name].fundamental
-        and spec.name != "gross_margin_ttm"
-        and (spec.name != "value" or spec.missing_policy == "exclude")
+        _expression_uses_financials(spec)
+        or (
+            FACTOR_LIBRARY[spec.name].fundamental
+            and spec.name != "gross_margin_ttm"
+            and (spec.name != "value" or spec.missing_policy == "exclude")
+        )
         for spec in config.specs
     )
 
@@ -375,6 +383,7 @@ def describe_spec(spec):
             "params": spec.parameters,
             "lookback": spec.lookback,
             "required_fields": sorted(version.expression.required_fields),
+            "requires_financials": bool(version.expression.financial_fields),
             "formula": "自定义日频表达式",
             "description": "在冻结日频行情上按交易日逐股计算，值越高得分越高。",
             "formula_version": record,

@@ -13,13 +13,26 @@ from finance_quant.application.manual_formula import (
     _validate_inputs,
     replay_formula,
 )
-from finance_quant.application.research_requests import MAX_CODES, _fields, lookup_snapshot_meta
-from finance_quant.application.task_context import TaskContext, attach_outputs, register_snapshot_dataset
+from finance_quant.application.research_requests import (
+    MAX_CODES,
+    _fields,
+    lookup_snapshot_meta,
+    pin_displayed_financials,
+    pin_financials,
+    require_financial_coverage,
+)
+from finance_quant.application.task_context import (
+    TaskContext,
+    attach_outputs,
+    financial_binding,
+    register_snapshot_dataset,
+)
 from finance_quant.configuration import BacktestConfig, DataConfig, ResearchConfig
 from finance_quant.data.market import load_frozen_snapshot
 from finance_quant.data.validation_config import CrosscheckConfig
 from finance_quant.persistence.formula_library import active_revision, publish_revision
 from finance_quant.persistence.tasks import lock_submissions
+from finance_quant.research.fundamentals import expression_financial_inputs, financial_provenance, fundamentals_for
 from finance_quant.research.manual_formula import MANUAL_FORMULA, ExpressionVersion, read_formula_version
 from finance_quant.research.market_factors import calculate_factor_values
 from finance_quant.research.registry import FactorConfig, FactorSpec
@@ -40,6 +53,11 @@ def validate_draft(expression) -> dict:
         "formula_version": version.as_dict(),
         "lookback": version.expression.lookback,
         "fields": sorted(version.expression.required_fields),
+        **(
+            {"financial_fields": sorted(version.expression.financial_fields)}
+            if version.expression.financial_fields
+            else {}
+        ),
     }
 
 
@@ -134,10 +152,10 @@ def submit_formula_task(connection, service, result_store, mode, document, key, 
     if candidate_preview:
         _fields(document, ("search_task_id", "formula_id"), label="候选试算")
     elif mode == PREVIEW:
-        _fields(document, ("expression", "snapshot_id"), label="试算")
+        _fields(document, ("expression", "snapshot_id"), ("financial_version",), label="试算")
         draft = validate_draft(document["expression"])
     elif mode == RUN:
-        _fields(document, ("revision", "snapshot_id", "backtest"), label="公式研究")
+        _fields(document, ("revision", "snapshot_id", "backtest"), ("financial_version",), label="公式研究")
         expected = revision_number(document["revision"])
         _fields(document["backtest"], ("start", "end", "topk"), label="回测")
         default_backtest = BacktestConfig(**document["backtest"])
@@ -197,7 +215,26 @@ def submit_formula_task(connection, service, result_store, mode, document, key, 
             )
         elif mode == PREVIEW:
             execution["formula_version"] = json.dumps(draft["formula_version"], allow_nan=False)
+        if mode in {PREVIEW, RUN} and not candidate_preview:
+            version, factors = _expression_factors(execution)
+            if version.expression.financial_fields:
+                binding = (
+                    pin_displayed_financials(factors, service.data_root, document["financial_version"])
+                    if "financial_version" in document
+                    else pin_financials(factors, service.data_root)
+                )
+                assert binding is not None
+                if mode == RUN:
+                    require_financial_coverage(binding, data["codes"], factors)
+                execution["financials"] = binding.as_dict()
         return store.create(receipt_request, execution, key, connection=connection)
+
+
+def _expression_factors(execution: dict) -> tuple[ExpressionVersion, FactorConfig]:
+    version = read_formula_version(json.loads(execution["formula_version"]))
+    if not isinstance(version, ExpressionVersion):
+        raise ValueError("公式表达式版本无效")
+    return version, FactorConfig((FactorSpec(MANUAL_FORMULA, 1, formula_version=version),))
 
 
 def execute_formula_task(context: TaskContext, execution: dict) -> dict:
@@ -218,14 +255,18 @@ def execute_formula_task(context: TaskContext, execution: dict) -> dict:
     data_root = verified_sample(context.data_root, source["sample"]) if source else context.data_root
     frozen = load_frozen_snapshot(data_root, execution)
     market, _, calendar, manifest = frozen.inputs
-    version = read_formula_version(json.loads(execution["formula_version"]))
-    if not isinstance(version, ExpressionVersion):
-        raise ValueError("公式表达式版本无效")
-    factors = FactorConfig((FactorSpec(MANUAL_FORMULA, 1, formula_version=version),))
+    version, factors = _expression_factors(execution)
+    binding = financial_binding(execution, context.data_root)
     if mode == PREVIEW:
         context.stage("factors", "按交易日计算公式试算值", 1)
-        frame, _, _ = calculate_factor_values(market, factors, exchange_calendar=calendar.loc[calendar.is_open, "date"])
+        frame, _, _ = calculate_factor_values(
+            market,
+            factors,
+            exchange_calendar=calendar.loc[calendar.is_open, "date"],
+            financials=fundamentals_for(binding, factors, market),
+        )
         dates = sorted(frame.date.unique())[-5:]
+        fields = version.expression.financial_fields
         rows = [
             {
                 "date": row.date.strftime("%Y-%m-%d"),
@@ -234,10 +275,16 @@ def execute_formula_task(context: TaskContext, execution: dict) -> dict:
                 "reason": row.expression_reason_manual_formula
                 if isinstance(row.expression_reason_manual_formula, str)
                 else None,
+                **({"financial_inputs": expression_financial_inputs(row, fields)} if fields else {}),
             }
-            for row in frame.loc[frame.date.isin(dates)].sort_values(["date", "instrument"]).itertuples()
+            for _, row in frame.loc[frame.date.isin(dates)].sort_values(["date", "instrument"]).iterrows()
         ]
-        preview = {"formula_id": version.id, "data_version": manifest["id"], "rows": rows}
+        preview = {
+            "formula_id": version.id,
+            "data_version": manifest["id"],
+            "rows": rows,
+            **financial_provenance(binding, factors),
+        }
         if source:
             if version.id != source["formula_id"] or manifest["id"] != source["sample"]["data_version"]:
                 raise ValueError("试算公式或数据版本与原候选不一致")
@@ -252,7 +299,9 @@ def execute_formula_task(context: TaskContext, execution: dict) -> dict:
         manifest.get("benchmark", "000300.SH"),
         CrosscheckConfig(manifest.get("cross_validation", {}).get("mode", "off")),
     )
-    config = ResearchConfig(data, BacktestConfig(**execution["backtest"]), context.runs_root, factors)
+    config = ResearchConfig(
+        data, BacktestConfig(**execution["backtest"]), context.runs_root, factors, financials=binding
+    )
     _validate_inputs(config, frozen)
     dataset = register_snapshot_dataset(frozen.root, execution, context.repository, context.storage_root)
     store = context.result_store_factory(dataset["id"] if dataset else None)
@@ -278,4 +327,5 @@ def _result_links(result: dict) -> dict:
         "factor_run_id": result["factor_run_id"],
         "backtest_run_id": result["backtest_id"],
         "evaluation_run_id": result["evaluation_id"],
+        **({"financial_version": result["financial_version"]} if "financial_version" in result else {}),
     }

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from finance_quant.checksums import canonical_json_sha256
-from finance_quant.research.factor_expression import OPERATION_VERSION, Expression, parse_expression
+from finance_quant.research.factor_expression import Expression, parse_expression
 
 MANUAL_FORMULA = "manual_formula"
 PRICE_RETURN_VERSION = "price-return-v1"
@@ -69,7 +69,7 @@ class ExpressionVersion:
         return {
             "family": MANUAL_FORMULA,
             "schema_version": 2,
-            "operation_version": OPERATION_VERSION,
+            "operation_version": self.expression.operation_version,
             "operator": "expression",
             "expression": self.expression.as_list(),
         }
@@ -95,9 +95,9 @@ def parse_formula(document: Any) -> ManualVersion:
 def read_formula_version(document: Any) -> ManualVersion:
     if not isinstance(document, dict) or document.get("operator") != "expression":
         return FormulaVersion.from_record(document)
-    if document.get("operation_version") != OPERATION_VERSION:
-        raise ValueError("Unsupported expression operation version")
-    version = ExpressionVersion(parse_expression(document.get("expression")))
+    version = ExpressionVersion(
+        parse_expression(document.get("expression"), operation_version=document.get("operation_version"))
+    )
     if canonical_json_sha256(document) != canonical_json_sha256(version.as_dict()):
         raise ValueError("Expression version or checksum mismatch")
     return version

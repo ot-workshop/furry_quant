@@ -7,7 +7,7 @@ import pandas as pd
 
 from finance_quant.data.temporal_audit import factor_temporal_audit, validate_valuation_times
 from finance_quant.research.factor_expression import evaluate_expression
-from finance_quant.research.factor_library import FACTOR_LIBRARY, describe_spec, requires_financials
+from finance_quant.research.factor_library import FACTOR_LIBRARY, describe_spec, requires_financials, uses_financials
 from finance_quant.research.factor_sections import exclusion_rows, rank_section, section_eligibility
 from finance_quant.research.fundamentals import attach_fundamentals, fundamental_events
 from finance_quant.research.gross_margin import classify_frame
@@ -84,7 +84,7 @@ def _prepare_frame(market, config, dynamic_context, exchange_calendar, financial
         for _, section in frame.groupby("instrument")
     ):
         raise ValueError("因子输入股票池存在交易日缺口，拒绝缩短滚动窗口")
-    fundamental = any(FACTOR_LIBRARY[spec.name].fundamental for spec in config.specs)
+    fundamental = uses_financials(config)
     if fundamental:
         if financials is None and requires_financials(config):
             raise ValueError("所选基本面因子需要财务数据：请先在“数据管理 → 财务数据”下载后重新提交")

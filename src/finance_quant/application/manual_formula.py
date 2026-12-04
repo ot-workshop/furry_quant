@@ -15,6 +15,7 @@ from finance_quant.application.evaluation_workflow import evaluate_configured
 from finance_quant.application.factor_workflow import load_configured_snapshot
 from finance_quant.application.real_workflow import run_configured
 from finance_quant.configuration import ResearchConfig, parse_config, unique_json_fields
+from finance_quant.data.financials import financial_root
 from finance_quant.data.market import FrozenMarketSnapshot, freeze_market_snapshot, load_frozen_snapshot
 from finance_quant.data.symbols import to_qlib
 from finance_quant.provenance import fingerprint, report_code_sha256, source_provenance
@@ -89,6 +90,16 @@ def _validate_price_only(config: ResearchConfig) -> None:
         raise ValueError("Manual formulas use only the frozen market leaf")
 
 
+def _validate_scope(config: ResearchConfig, version: ManualVersion, data_root: Path) -> None:
+    if not isinstance(version, ExpressionVersion) or not version.expression.financial_fields:
+        _validate_price_only(config)
+        return
+    if config.neutralization != NeutralizationConfig() or config.backtest.benchmark is not None:
+        raise ValueError("Manual formulas use the frozen market leaf and its benchmark")
+    if config.financials is None or config.financials.root.resolve() != financial_root(data_root).resolve():
+        raise ValueError("The formula needs a pinned financial version in the managed data root")
+
+
 def _validate_inputs(config: ResearchConfig, frozen: FrozenMarketSnapshot) -> None:
     market, benchmark, calendar, manifest = load_configured_snapshot(config, frozen_snapshot=frozen)
     if manifest.get("universe_type", "fixed_user_selection") != "fixed_user_selection":
@@ -105,7 +116,7 @@ def _validate_inputs(config: ResearchConfig, frozen: FrozenMarketSnapshot) -> No
         raise ValueError("Market dates do not match the frozen exchange sessions")
     spec = config.factors.specs[0]
     if isinstance(spec.formula_version, ExpressionVersion):
-        if missing := spec.formula_version.expression.required_fields.difference(market.columns):
+        if missing := spec.formula_version.expression.market_fields.difference(market.columns):
             raise ManualFormulaError(
                 "snapshot", "missing_expression_fields", f"Frozen market fields missing: {', '.join(sorted(missing))}."
             )
@@ -121,6 +132,8 @@ def _recipe(config: ResearchConfig, snapshot: FrozenMarketSnapshot, formula_sour
     document = config.as_dict()
     del document["runs_dir"]
     document["data"]["root"] = snapshot.relative_path.as_posix()
+    if config.financials:
+        document["financials"] = {"root": "financials", "version": config.financials.version}
     return {
         "schema_version": 1,
         "snapshot": snapshot.binding(),
@@ -139,7 +152,7 @@ def _execute(
     stage=None,
 ) -> dict:
     store = result_store or ResultStore(config.runs_dir)
-    # The local recipe uses the frozen market leaf as its only data source.
+    # The recipe pins the market leaf and, when required, the financial version.
     execution = replace(config, neutralization=NeutralizationConfig(allow_latest=False))
     with formula_stage(
         "backtest", "backtest_failed", "Backtest failed. Check the frozen range, warm-up and trade inputs."
@@ -162,15 +175,16 @@ def _execute(
         "factor_run_id": evaluation["factor_run_id"],
         "backtest_id": backtest["run_id"],
         "evaluation_id": evaluation["run_id"],
+        **({"financial_version": config.financials.version} if config.financials else {}),
     }
 
 
 def run_formula(config: ResearchConfig, formula_id: str, *, data_root: Path) -> dict:
     version = _registered_formula(ResultStore(config.runs_dir), formula_id)
     with formula_stage(
-        "configuration", "unsupported_configuration", "Use the frozen market benchmark and price-only inputs."
+        "configuration", "unsupported_configuration", "Use a managed market snapshot and the required pinned inputs."
     ):
-        _validate_price_only(config)
+        _validate_scope(config, version, data_root)
         if config.factors != FactorConfig():
             raise ValueError("The formula command owns factor selection")
         if source_provenance()["dependency_lock_sha256"] is None:
@@ -208,11 +222,11 @@ def replay_formula(evaluation_id: str, *, store: ResultStore, data_root: Path, o
         if Path(snapshot["snapshot_dir"]).is_absolute():
             raise ValueError("Replay requires a managed relative leaf")
         config = parse_config({**recipe["config"], "runs_dir": str(output.resolve())}, data_root.resolve())
-        _validate_price_only(config)
         (spec,) = config.factors.specs
         version = spec.formula_version
         if not isinstance(version, (FormulaVersion, ExpressionVersion)):
             raise ValueError("Missing frozen formula version")
+        _validate_scope(config, version, data_root)
         formula_source = recipe.get("formula_source")
         if formula_source is not None and formula_source["formula_id"] != version.id:
             raise ValueError("Saved formula version differs from the replay recipe")
