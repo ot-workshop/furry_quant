@@ -101,6 +101,28 @@ def test_paired_comparison_keeps_datasets_and_old_results_immutable(engine, tmp_
             first = saved
         else:
             assert task["result"]["reused"] and saved == first
+    if mode in {"market_warehouse", "market_projection"}:
+        run_id = saved["metadata"]["id"]
+        report_file = store.path("experiments", run_id).with_name("report.md")
+        original_report = report_file.read_bytes()
+        run_digest = store.digest("experiments", run_id)
+        old_metadata = {
+            key: value for key, value in saved["metadata"].items() if key not in {"source_label", "dataset_id"}
+        }
+        old_metadata.update(source="official_tushare_market_warehouse", is_synthetic=False)
+        # Reproduce the provenance fields that earlier warehouse runs stored.
+        with engine.begin() as connection:
+            connection.execute(research_run.update().where(research_run.c.id == run_id).values(metadata=old_metadata))
+        expected = "合成行情" if mode == "market_projection" else "来源未标注"
+        for suffix in ("", "/download"):
+            current = client.get(f"/api/v1/experiments/{run_id}{suffix}").json()
+            assert current["metadata"]["source_label"] == expected
+            assert current["metadata"]["is_synthetic"] is (mode == "market_projection")
+            assert current["rows"] == saved["rows"]
+        assert f"行情来源：{expected}" in client.get(f"/api/v1/experiments/{run_id}/report").text
+        assert store.get("experiments", run_id)["metadata"]["source"] == old_metadata["source"]
+        assert store.digest("experiments", run_id) == run_digest
+        assert report_file.read_bytes() == original_report
     if mode == "market_warehouse":
         monkeypatch.setattr(limits, "MAX_STOCKS", 1)
         replay = client.post(
@@ -108,7 +130,7 @@ def test_paired_comparison_keeps_datasets_and_old_results_immutable(engine, tmp_
         )
         assert replay.status_code == 202 and replay.json()["id"] == identifier
         assert client.get(f"/api/v1/research/tasks/{identifier}").json() == task
-        assert client.get(f"/api/v1/experiments/{saved['metadata']['id']}").json() == saved
+        assert client.get(f"/api/v1/experiments/{saved['metadata']['id']}").json()["rows"] == saved["rows"]
 
 
 def test_warehouse_budget_failure_preserves_postgres_inventory_and_queue_row(engine, tmp_path, workspace, monkeypatch):

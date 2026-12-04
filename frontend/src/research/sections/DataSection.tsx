@@ -224,7 +224,7 @@ export function DataSection({
               onChange={(warehouseId: string) => changeData({ warehouseId })}
               options={historicalChoices.map((item) => ({
                 value: item.id,
-                label: `${item.start} ~ ${item.end} · 历史涉及${item.codes_count}只`,
+                label: `${item.source_label ?? "来源未标注"} · ${item.start} ~ ${item.end} · 历史涉及${item.codes_count}只`,
               }))}
             />
           )}

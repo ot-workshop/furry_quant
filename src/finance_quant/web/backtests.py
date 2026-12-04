@@ -112,7 +112,7 @@ def backtest_router(store, *, retention_days: int = 7) -> APIRouter:
 
     @router.get("/backtests/{run_id}")
     def backtest(run_id: str):
-        result = enrich_backtest(artifacts.get("backtests", run_id))
+        result = read_backtest(run_id)
         summary, metadata = result["summary"], result["metadata"]
         # An independent view replaces the equity series; its own binding takes priority.
         view = metadata.get("benchmark")
@@ -132,6 +132,9 @@ def backtest_router(store, *, retention_days: int = 7) -> APIRouter:
                 if manifest is not None:
                     metadata = {**metadata, "benchmark_name": snapshot_benchmark_name(manifest, code)}
         return {**summary, **metadata, "performance": result.get("performance")}
+
+    def read_backtest(run_id):
+        return enrich_backtest(artifacts.with_warehouse_source(artifacts.get("backtests", run_id)))
 
     @router.get("/backtests/{run_id}/weight-decision")
     def dynamic_weight_decision(run_id: str, date: str):
@@ -206,7 +209,7 @@ def backtest_router(store, *, retention_days: int = 7) -> APIRouter:
 
     @router.get("/backtests/{run_id}/download")
     def download(run_id: str):
-        result = enrich_backtest(artifacts.get("backtests", run_id))
+        result = read_backtest(run_id)
         return JSONResponse(
             result,
             headers={"Content-Disposition": f'attachment; filename="{run_id}.json"'},
