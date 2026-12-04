@@ -404,6 +404,7 @@ function RequestSummary({ task }: { task: ResearchTask }) {
 export function TaskDetail({ task }: { task: ResearchTask }) {
   const failed = task.status === "failed" || task.status === "interrupted";
   const failure = describeTaskFailure(task);
+  const missing = failure ? task.error_details?.missing_scores : undefined;
   return (
     <Flex vertical gap={12} className="task-detail-panel">
       <div className="task-detail-header">
@@ -432,7 +433,40 @@ export function TaskDetail({ task }: { task: ResearchTask }) {
           />
         </div>
       ) : null}
-      {failure ? (
+      {isExperimentTask(task) ? (
+        <div className="sr-only" role="status">
+          {missing ? failure?.fullText : null}
+        </div>
+      ) : null}
+      {missing ? (
+        <div className="task-detail-reason">
+          <Typography.Text strong>
+            {failure?.stageLabel ?? "方案比较失败"} · {missing.candidate_name}
+            缺少评分
+          </Typography.Text>
+          <ul className="task-missing-scores">
+            {missing.stocks.map((stock) => (
+              <li key={stock.code}>
+                <span className="numeric-token">{stock.code}</span>
+                <span>
+                  <span className="numeric-token">{stock.first_date}</span>
+                  {" 至 "}
+                  <span className="numeric-token">{stock.last_date}</span>
+                </span>
+                <span>{stock.missing_days} 个决策日无评分</span>
+                {stock.reasons.map((reason) => (
+                  <span key={reason.factor}>
+                    {reason.factor} · {reason.message}
+                  </span>
+                ))}
+              </li>
+            ))}
+          </ul>
+          <Typography.Text>
+            请检查上述股票的数据，或从各方案共用的股票池移除缺分股票，再重新比较。
+          </Typography.Text>
+        </div>
+      ) : failure ? (
         <Typography.Text
           type={failure.tone === "neutral" ? "secondary" : undefined}
           className="task-detail-reason"

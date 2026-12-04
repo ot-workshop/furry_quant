@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 from collections.abc import Mapping
@@ -177,7 +176,7 @@ class FormulaDraftInference:
     endpoint: str = field(repr=False)
     model: str
     api_key: str = field(default="", repr=False)
-    timeout: float = 15.0
+    connect_timeout: float = 15.0
 
     @classmethod
     def from_environment(cls, env: Mapping[str, str]) -> FormulaDraftInference | None:
@@ -220,10 +219,10 @@ class FormulaDraftInference:
             ],
             "response_format": {"type": "json_object"},
         }
+        timeout = httpx.Timeout(self.connect_timeout, read=None)
         try:
             async with (
-                asyncio.timeout(self.timeout),
-                httpx.AsyncClient(trust_env=False, timeout=self.timeout) as client,
+                httpx.AsyncClient(trust_env=False, timeout=timeout) as client,
                 client.stream("POST", self.endpoint, json=payload, headers=headers) as response,
             ):
                 response.raise_for_status()
@@ -232,8 +231,18 @@ class FormulaDraftInference:
                     if len(buffer) + len(chunk) > MAX_MODEL_RESPONSE:
                         raise _invalid_response()
                     buffer.extend(chunk)
-        except (TimeoutError, httpx.TimeoutException):
-            raise DraftError(504, "模型响应超时。请重试或手写公式。") from None
-        except (httpx.HTTPError, UnicodeError):
+        except (httpx.ConnectTimeout, httpx.PoolTimeout):
+            raise DraftError(504, "连接模型超时。请重试或手写公式。") from None
+        except (httpx.WriteError, httpx.WriteTimeout):
+            raise DraftError(502, "未能把请求发送给模型。请重试或手写公式。") from None
+        except (httpx.RemoteProtocolError, httpx.ReadError):
+            raise DraftError(502, "模型连接在完整返回前中断。请重试或手写公式。") from None
+        except httpx.HTTPStatusError:
+            raise DraftError(502, "模型服务返回错误。请稍后重试或手写公式。") from None
+        except httpx.ConnectError:
+            raise DraftError(502, "暂时无法连接模型。请稍后重试或手写公式。") from None
+        except (httpx.DecodingError, UnicodeError):
+            raise _invalid_response() from None
+        except httpx.HTTPError:
             raise DraftError(502, "模型暂不可用。请稍后重试或手写公式。") from None
         return _checked_draft(_model_content(buffer), language)

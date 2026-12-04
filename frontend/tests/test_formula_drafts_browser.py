@@ -234,9 +234,9 @@ def test_late_response_and_clarification_leave_editor_intact(engine, library, tm
 
 
 def test_recheck_and_retry_are_explicit(engine, library, tmp_path, browser):
-    release = Event()
+    replies = {RETURN_IDEA: ModelReply(status=503)}
     with (
-        inference_server({RETURN_IDEA: ModelReply.draft(RETURN_FORMULA, gate=release)}, timeout=4) as (model, received),
+        inference_server(replies) as (model, received),
         serve(engine, tmp_path, data_root=tmp_path / "data", formula_inference=model) as origin,
         browser.new_context(viewport={"width": 390, "height": 800}) as context,
     ):
@@ -251,14 +251,14 @@ def test_recheck_and_retry_are_explicit(engine, library, tmp_path, browser):
         expect(generate).to_be_enabled()
         expect(description).to_have_value(RETURN_IDEA)
         assert received == []
-        with page.expect_response(lambda response: response.url.endswith(FORMULAS + "/draft")) as timeout:
+        with page.expect_response(lambda response: response.url.endswith(FORMULAS + "/draft")) as failed:
             generate.press("Enter")
-        assert timeout.value.status == 504
-        assert len(received) == 1, "First request must reach the deliberately blocked model"
-        expect(page.get_by_text("模型响应超时。", exact=False)).to_be_visible()
+        assert failed.value.status == 502
+        assert len(received) == 1
+        expect(page.get_by_text("模型服务返回错误。", exact=False)).to_be_visible()
         expect(page.get_by_role("link", name="手写公式", exact=True)).to_be_visible()
         expect(description).to_have_value(RETURN_IDEA)
-        release.set()
+        replies[RETURN_IDEA] = ModelReply.draft(RETURN_FORMULA)
         retry = button(page, "重试生成草稿")
         expect(retry).to_be_enabled()
         with page.expect_response(lambda response: response.url.endswith(FORMULAS + "/draft")) as retried:

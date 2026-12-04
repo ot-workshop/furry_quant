@@ -6,6 +6,8 @@ import {
   Card,
   Descriptions,
   Flex,
+  Grid,
+  List,
   Steps,
   Table,
   Tag,
@@ -87,8 +89,49 @@ function row(
   );
 }
 
+function coverageRange(low: number, high: number) {
+  return low === 0 && high === 0 ? "0 只" : `${low}–${high} 只`;
+}
+
 function ExperimentView({ result }: { result: ExperimentResult }) {
   const { metadata, plan, selection, rows, shared_parameters: shared } = result;
+  const { xs: narrow } = Grid.useBreakpoint();
+  const candidateName = (item: ExperimentRow) =>
+    plan.candidates.find((candidate) => candidate.id === item.candidate_id)
+      ?.name ?? item.candidate_id;
+  const periodName = (item: ExperimentRow) =>
+    PERIODS.find((period) => period.key === item.period)?.label;
+  const rowKey = (item: ExperimentRow) => `${item.candidate_id}-${item.period}`;
+  const coverageColumns = [
+    {
+      title: "逐日股票池范围",
+      value: (item: ExperimentRow) =>
+        item.coverage
+          ? coverageRange(item.coverage.min_pool, item.coverage.max_pool)
+          : `${shared.codes.length} 只`,
+    },
+    {
+      title: "逐日有效评分范围",
+      value: (item: ExperimentRow) =>
+        item.coverage
+          ? coverageRange(item.coverage.min_scored, item.coverage.max_scored)
+          : "未记录",
+    },
+    {
+      title: "有评分的决策日",
+      value: (item: ExperimentRow) =>
+        item.coverage
+          ? `${item.coverage.scored_days}/${item.coverage.signal_days}`
+          : "未记录",
+    },
+  ];
+  const resultLinks = (item: ExperimentRow) => (
+    <Flex gap={10} wrap>
+      <AppLink to={paths.backtest(item.backtest_run_id)}>回测</AppLink>
+      <AppLink to={paths.factors({ run: item.factor_run_id })}>评分</AppLink>
+      <AppLink to={paths.evaluation(item.evaluation_run_id)}>评估</AppLink>
+    </Flex>
+  );
   const chosen = plan.candidates.find((c) => c.id === selection.candidate_id);
   const test = row(rows, selection.candidate_id, "test");
   return (
@@ -279,67 +322,64 @@ function ExperimentView({ result }: { result: ExperimentResult }) {
       </Section>
       <Section
         title="分段结果明细"
-        description="各分段独立从空仓开始。股票池按当时资格变化；有效评分差异单独列出，测试段只运行已锁定方案。"
+        description={
+          shared.universe
+            ? "各分段独立从空仓开始。股票池按当时资格变化，测试段只运行已锁定方案。"
+            : "各分段独立从空仓开始。各方案共用同一固定股票池，测试段只运行已锁定方案。"
+        }
       >
-        <Table<ExperimentRow>
-          size="small"
-          rowKey={(item) => `${item.candidate_id}-${item.period}`}
-          dataSource={rows}
-          pagination={false}
-          scroll={{ x: 950 }}
-          columns={[
-            {
-              title: "方案",
-              render: (_, item) =>
-                plan.candidates.find(
-                  (candidate) => candidate.id === item.candidate_id,
-                )?.name ?? item.candidate_id,
-            },
-            {
-              title: "分段",
-              render: (_, item) =>
-                PERIODS.find((period) => period.key === item.period)?.label,
-            },
-            { title: "交易日", dataIndex: "trading_days" },
-            {
-              title: "逐日股票池范围",
-              render: (_, item) =>
-                item.coverage
-                  ? `${item.coverage.min_pool}–${item.coverage.max_pool} 只`
-                  : `${shared.codes.length} 只`,
-            },
-            {
-              title: "逐日有效评分范围",
-              render: (_, item) =>
-                item.coverage
-                  ? `${item.coverage.min_scored}–${item.coverage.max_scored} 只`
-                  : "—",
-            },
-            {
-              title: "有评分的决策日",
-              render: (_, item) =>
-                item.coverage
-                  ? `${item.coverage.scored_days}/${item.coverage.signal_days}`
-                  : "—",
-            },
-            {
-              title: "结果",
-              render: (_, item) => (
-                <Flex gap={10} wrap>
-                  <AppLink to={paths.backtest(item.backtest_run_id)}>
-                    回测
-                  </AppLink>
-                  <AppLink to={paths.factors({ run: item.factor_run_id })}>
-                    评分
-                  </AppLink>
-                  <AppLink to={paths.evaluation(item.evaluation_run_id)}>
-                    评估
-                  </AppLink>
+        {narrow ? (
+          <List
+            className="experiment-coverage-list"
+            dataSource={rows}
+            rowKey={rowKey}
+            renderItem={(item) => (
+              <List.Item>
+                <Flex vertical gap={8}>
+                  <Typography.Text strong>
+                    {candidateName(item)} · {periodName(item)}
+                  </Typography.Text>
+                  <Descriptions
+                    size="small"
+                    column={1}
+                    items={[
+                      {
+                        key: "days",
+                        label: "交易日",
+                        children: item.trading_days,
+                      },
+                      ...coverageColumns.map(({ title, value }) => ({
+                        key: title,
+                        label: title,
+                        children: value(item),
+                      })),
+                    ]}
+                  />
+                  {resultLinks(item)}
                 </Flex>
-              ),
-            },
-          ]}
-        />
+              </List.Item>
+            )}
+          />
+        ) : (
+          <Table<ExperimentRow>
+            size="small"
+            rowKey={rowKey}
+            dataSource={rows}
+            pagination={false}
+            scroll={{ x: 950 }}
+            columns={[
+              { title: "方案", render: (_, item) => candidateName(item) },
+              { title: "分段", render: (_, item) => periodName(item) },
+              { title: "交易日", dataIndex: "trading_days" },
+              ...coverageColumns.map(({ title, value }) => ({
+                title,
+                key: title,
+                render: (_: unknown, item: ExperimentRow) => value(item),
+              })),
+              { title: "结果", render: (_, item) => resultLinks(item) },
+            ]}
+          />
+        )}
       </Section>
       {test ? (
         <Section
