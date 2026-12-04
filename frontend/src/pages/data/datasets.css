@@ -1,0 +1,22 @@
+.dynamic-dataset-picker .ant-table-cell {
+  overflow-wrap: anywhere;
+}
+
+.dynamic-dataset-picker .dynamic-dataset-select {
+  min-height: 44px;
+  width: 100%;
+}
+
+.dynamic-dataset-picker .dynamic-dataset-range {
+  display: none;
+}
+
+.dynamic-dataset-range span {
+  white-space: nowrap;
+}
+
+@media (max-width: 767px) {
+  .dynamic-dataset-picker .dynamic-dataset-range {
+    display: inline;
+  }
+}

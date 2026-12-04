@@ -20,6 +20,8 @@ import type {
 } from "../../types";
 import { dateText } from "../../utils/format";
 import { CROSS_STATUS, VALIDATION } from "./shared";
+import "./datasets.css";
+
 export default function Datasets({
   chooseForDynamic = false,
 }: {
@@ -77,10 +79,11 @@ export default function Datasets({
         state={status}
         empty={(data) =>
           data.snapshots.length ||
-          data.historical_indices?.length ||
-          data.market_universes?.length ? null : (
+          (!chooseForDynamic &&
+            (data.historical_indices?.length ||
+              data.market_universes?.length)) ? null : (
             <EmptyState
-              title="还没有研究数据集"
+              title={chooseForDynamic ? "还没有固定股票池" : "还没有研究数据集"}
               description="在“行情下载”中选择自选股票或沪深300，预览并确认下载后即会生成。"
               action={
                 <Button
@@ -96,10 +99,10 @@ export default function Datasets({
       >
         {(data) => (
           <Flex vertical gap={24}>
-            {data.market_universes?.length ? (
+            {!chooseForDynamic && data.market_universes?.length ? (
               <HistoricalDatasets items={data.market_universes} market />
             ) : null}
-            {data.historical_indices?.length ? (
+            {!chooseForDynamic && data.historical_indices?.length ? (
               <HistoricalDatasets items={data.historical_indices} />
             ) : null}
             {data.snapshots.length ? (
@@ -199,6 +202,10 @@ function SnapshotDatasets({
     <Flex vertical gap={8}>
       <Typography.Text strong>固定股票池</Typography.Text>
       <Table<ResearchDataset>
+        className={eligible ? "dynamic-dataset-picker" : undefined}
+        tableLayout={eligible ? "fixed" : undefined}
+        scroll={eligible ? { x: "100%" } : undefined}
+        size={eligible ? "small" : undefined}
         rowKey="id"
         dataSource={items}
         pagination={{ pageSize: 20, hideOnSinglePage: true }}
@@ -217,16 +224,33 @@ function SnapshotDatasets({
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                   {row.id}
                 </Typography.Text>
+                {eligible ? (
+                  <Typography.Text
+                    type="secondary"
+                    className="dynamic-dataset-range"
+                  >
+                    <span>{dateText(row.start)}</span>
+                    {" ~ "}
+                    <span>{dateText(row.end)}</span>
+                  </Typography.Text>
+                ) : null}
               </Flex>
             ),
           },
           {
             title: "范围",
+            responsive: eligible ? ["md"] : undefined,
             render: (_, row) => `${dateText(row.start)} ~ ${dateText(row.end)}`,
           },
-          { title: "交易日", align: "right", dataIndex: "trading_days" },
+          {
+            title: "交易日",
+            align: "right",
+            dataIndex: "trading_days",
+            responsive: eligible ? ["md"] : undefined,
+          },
           {
             title: "覆盖",
+            responsive: eligible ? ["md"] : undefined,
             render: (_, row) => (
               <StatusTag
                 status={row.coverage.status ?? "incomplete"}
@@ -236,6 +260,7 @@ function SnapshotDatasets({
           },
           {
             title: "核验",
+            responsive: eligible ? ["md"] : undefined,
             render: (_, row) =>
               row.validation_counts ? (
                 Object.entries(row.validation_counts)
@@ -257,10 +282,13 @@ function SnapshotDatasets({
           {
             title: "",
             align: "right",
+            width: eligible ? 124 : undefined,
             render: (_, row) =>
               eligible ? (
                 eligible.has(row.id) ? (
                   <AppLink
+                    button={{}}
+                    className="dynamic-dataset-select"
                     to={
                       paths.newResearch() +
                       "?dynamic_snapshot=" +
