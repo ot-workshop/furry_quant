@@ -12,6 +12,7 @@ from finance_quant.application.alpha_sessions import (
     create_session,
     get_session,
     list_sessions,
+    request_holdout,
     submit_round,
 )
 from finance_quant.task_contracts import TaskConflict
@@ -110,6 +111,15 @@ def alpha_sessions_router(service) -> APIRouter:
                 key,
                 prepare=_prepare_round,
                 verify_retrieval=verify_references,
+            ),
+        )
+
+    @router.post("/{session_id}/rounds/{round_id}/holdout", status_code=202)
+    async def evaluate_holdout(session_id: str, round_id: str, request: Request):
+        return await write(
+            request,
+            lambda connection, document, key: request_holdout(
+                connection, service.store, session_id, round_id, document, key
             ),
         )
 

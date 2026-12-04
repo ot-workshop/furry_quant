@@ -12,6 +12,7 @@ from finance_quant.application.alpha_sessions import (
     cancel_session,
     create_session,
     get_session,
+    request_holdout,
     submit_round,
 )
 from finance_quant.persistence.alpha_sessions import cancelled_task
@@ -192,3 +193,58 @@ def test_auto_rejects_inherited_candidate_outside_logical_fields(engine, tmp_pat
     assert child["plan"]["feedback"]["excluded_candidates"] == [
         {"horizon_id": "d1", "fold": 1, "formula_id": "formula-example", "reason": "inherited_expression_outside_scope"}
     ]
+
+
+def test_manual_feedback_seals_both_rounds_and_evaluates_the_frozen_child(engine, tmp_path):
+    store = PgTaskStore(tmp_path, engine=engine)
+    identifier = make_session(engine, autonomous=False, rounds=3)
+    body = {"search": SEARCH, "holdout_policy": "seal"}
+    root = submit(engine, store, identifier, body, "manual-parent")
+    with engine.connect() as connection, pytest.raises(TaskConflict):
+        request_holdout(connection, store, identifier, root["round_id"], {}, "holdout-child")
+    assert store.claim() == root["task_id"]
+    parent_result = result(SEARCH, sealed=True)
+    store.finish(root["task_id"], "succeeded", result=parent_result)
+    advance_sessions(store)
+    assert store.claim() is None
+    parent = read(engine, store, identifier)["rounds"][0]
+    assert parent["status"] == "awaiting_feedback" and parent["holdout_task"] is None
+
+    child_plan = {**SEARCH, "seeds": ["rolling_mean(close, 3)"]}
+    child = submit(
+        engine, store, identifier, {**body, "search": child_plan, "parent_round_id": root["round_id"]}, "manual-child"
+    )
+    assert not child["plan"]["historical_replay"]
+    assert store.claim() == child["task_id"]
+    child_result = result(child_plan, sealed=True)
+    store.finish(child["task_id"], "succeeded", result=child_result)
+    advance_sessions(store)
+    assert store.claim() is None
+    remaining = read(engine, store, identifier)["remaining"]
+
+    with engine.connect() as connection:
+        queued = request_holdout(connection, store, identifier, child["round_id"], {}, "holdout-child")
+        replay = request_holdout(connection, store, identifier, child["round_id"], {}, "holdout-child")
+        assert queued["holdout_task"]["id"] == replay["holdout_task"]["id"]
+        with pytest.raises(TaskConflict):
+            request_holdout(connection, store, identifier, root["round_id"], {}, "holdout-child")
+
+    holdout = queued["holdout_task"]["id"]
+    binding = store.get(holdout, private=True)["execution"]
+    assert binding["attempt_id"] == child["task_id"] and binding["plan"] == child_plan
+    assert binding["holdout_only"] and not binding["selection_only"]
+    assert binding["expected_selection_sha256"] == child_result["alpha_search"]["selection_sha256"]
+    assert store.claim() == holdout
+    evaluated = result(child_plan, sealed=False)
+    store.finish(holdout, "succeeded", result=evaluated)
+    advance_sessions(store)
+    current = read(engine, store, identifier)
+    assert current["remaining"] == remaining
+    assert current["rounds"][0]["task"]["result"] == parent_result
+    assert current["rounds"][1]["task"]["result"] == child_result
+    assert current["rounds"][1]["holdout_task"]["result"] == evaluated
+    assert current["rounds"][1]["status"] == "completed"
+    assert store.claim() is None
+
+    later = submit(engine, store, identifier, {**body, "parent_round_id": child["round_id"]}, "manual-revisit")
+    assert later["plan"]["historical_replay"]

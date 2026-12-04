@@ -27,7 +27,7 @@ def confirm_candidate(connection, service, session_id, payload, key):
         record = next((row for row in session["rounds"] if row["round_id"] == payload["round_id"]), None)
         if record is None:
             raise ValueError("轮次不属于当前会话")
-        task = record["task"]
+        task = record["holdout_task"] or record["task"]
         report = (task["result"] or {}).get("alpha_search")
         if task["status"] != "succeeded" or not report or report.get("holdout_state") != "evaluated":
             raise ValueError("请在留出评价完成后确认前瞻")
