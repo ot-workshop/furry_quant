@@ -24,6 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 ca-cer
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 COPY src/ ./src/
+COPY docs/factor-library.md docs/lookahead-audit.md ./docs/
 RUN test -f /app/src/finance_quant/data/__init__.py \
     && test -f /app/src/finance_quant/application/__init__.py \
     && python -c "from pathlib import Path; import site; Path(site.getsitepackages()[0], 'finance_quant-source.pth').write_text('/app/src\\n', encoding='utf-8')"

@@ -6,6 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from finance_quant.application.alpha_forward import confirm_candidate
+from finance_quant.application.alpha_retrieval import propose_seeds, search_references, verify_references
 from finance_quant.application.alpha_sessions import (
     cancel_session,
     create_session,
@@ -73,6 +74,21 @@ def alpha_sessions_router(service) -> APIRouter:
     async def create(request: Request):
         return await write(request, create_session)
 
+    @router.get("/references")
+    def references(q: str = ""):
+        try:
+            return search_references(q)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+
+    @router.post("/seeds")
+    async def seeds(request: Request):
+        document = await research_json(request)
+        try:
+            return propose_seeds(document)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+
     @router.get("/{session_id}")
     def detail(session_id: str):
         return read(lambda connection: get_session(connection, service.store, session_id))
@@ -87,7 +103,13 @@ def alpha_sessions_router(service) -> APIRouter:
         return await write(
             request,
             lambda connection, document, key: submit_round(
-                connection, service, session_id, document, key, prepare=_prepare_round
+                connection,
+                service,
+                session_id,
+                document,
+                key,
+                prepare=_prepare_round,
+                verify_retrieval=verify_references,
             ),
         )
 

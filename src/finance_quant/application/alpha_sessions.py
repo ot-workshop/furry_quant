@@ -296,7 +296,7 @@ def _existing_round(connection, session_id, key, digest):
     return _check_replay(row, digest)
 
 
-def submit_round(connection, service, session_id, body, key, *, prepare):
+def submit_round(connection, service, session_id, body, key, *, prepare, verify_retrieval=None):
     digest = submission_fingerprint("alpha-round", body, key)
     parent_id, feedback, retrieval = _round_input(body)
     with connection.begin():
@@ -304,6 +304,8 @@ def submit_round(connection, service, session_id, body, key, *, prepare):
         previous = _existing_round(connection, session_id, key, digest)
         if previous is not None:
             return _public_round(connection, service.store, previous)
+    if verify_retrieval is not None:
+        retrieval = verify_retrieval(retrieval) if retrieval else {"query": "", "items": []}
     request, execution = prepare(service, body["search"])
     with connection.begin():
         lock_submissions(connection)
