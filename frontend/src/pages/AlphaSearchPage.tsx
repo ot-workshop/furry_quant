@@ -277,6 +277,9 @@ function AlphaParameters({
           maxCount={limits.max_codes}
           maxTagCount="responsive"
         />
+        <p className="formula-muted" aria-live="polite">
+          已选 {codes.length} 只股票
+        </p>
         <label htmlFor="alpha-fields">计算字段</label>
         <Select
           mode="multiple"
@@ -376,6 +379,7 @@ function AlphaParameters({
           <label>
             每档每折候选数
             <InputNumber
+              aria-label="每档每折候选数"
               value={candidateCount}
               min={1}
               max={limits.candidate_count}
@@ -386,6 +390,7 @@ function AlphaParameters({
           <label>
             每档每折限时（秒）
             <InputNumber
+              aria-label="每档每折限时（秒）"
               value={foldSeconds}
               min={1}
               max={limits.fold_seconds}
@@ -396,6 +401,7 @@ function AlphaParameters({
           <label>
             总限时（秒）
             <InputNumber
+              aria-label="总限时（秒）"
               value={totalSeconds}
               min={1}
               max={limits.total_seconds}

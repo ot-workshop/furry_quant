@@ -94,6 +94,7 @@ def alpha_search_options(service):
                 "id": identifier,
                 "label": f"{manifest.get('label') or '合成行情'} · {identifier} · {len(manifest['codes'])} 只",
                 "source": manifest.get("source", "synthetic"),
+                "is_subset": "projection" in manifest,
                 "version": identifier,
                 "start": days[0],
                 "end": days[-1],
@@ -104,6 +105,7 @@ def alpha_search_options(service):
                 "defaults": defaults,
             }
         )
+    snapshots.sort(key=lambda row: (row.get("is_subset", False), row["id"]))
     return {
         "modes": [
             {
