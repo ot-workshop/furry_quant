@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from alembic import command
@@ -18,7 +18,7 @@ from finance_quant.application.tasks import TaskService
 from finance_quant.persistence.database import check_schema, database_url, make_engine
 from finance_quant.persistence.market import MarketRepository
 from finance_quant.persistence.results import PgResultStore
-from finance_quant.persistence.schema import dataset
+from finance_quant.persistence.schema import dataset, research_task
 from finance_quant.persistence.tasks import PgTaskStore
 from support.financial import publish
 from support.fixed_pool import publish_fixture_snapshot
@@ -72,6 +72,49 @@ def test_postgres_task_queue_claims_and_finishes(engine, tmp_path):
     assert saved["status"] == "succeeded"
     assert saved["result"] == {"ok": True}
     assert saved["progress"] == {"completed": 4, "total": 4}
+
+
+def test_postgres_research_activity_filters_before_recent_limit(engine, tmp_path):
+    store = PgTaskStore(tmp_path / "runs", engine=engine)
+    now = datetime.now(timezone.utc)
+    trials = [
+        {"formula_action": "formula_preview", "parameters": {"search_task_id": "saved-search"}}
+        if index % 2
+        else {"formula_action": "formula_preview"}
+        for index in range(108)
+    ]
+    requests = [
+        ("research", "succeeded", {}),
+        ("research", "queued", {"formula_action": "formula_run"}),
+        ("research", "succeeded", {"formula_action": "formula_search"}),
+        ("maintenance", "succeeded", {}),
+        *(("research", ("queued", "running", "failed")[index % 3], request) for index, request in enumerate(trials)),
+    ]
+    rows = [
+        {
+            "id": f"task-{index:032x}",
+            "idempotency_key": f"activity-{index:03}",
+            "fingerprint": "a" * 64,
+            "request": request,
+            "execution": {},
+            "kind": kind,
+            "status": status,
+            "name": f"Task {index}",
+            "stage": "queued",
+            "message": "",
+            "completed": 0,
+            "total": 4,
+            "created_at": now + timedelta(seconds=index),
+        }
+        for index, (kind, status, request) in enumerate(requests)
+    ]
+    with engine.begin() as connection:
+        connection.execute(research_task.insert(), rows)
+    visible = store.list(research_activity=True)
+    assert visible["total"] == 3
+    assert [item["id"] for item in visible["items"]] == [rows[index]["id"] for index in (2, 1, 0)]
+    assert len(store.list()["items"]) == 100 and store.list()["total"] == len(rows)
+    assert store.get(rows[-1]["id"])["request"]["formula_action"] == "formula_preview"
 
 
 def test_postgres_result_store_persists_dataset_binding(engine, tmp_path):

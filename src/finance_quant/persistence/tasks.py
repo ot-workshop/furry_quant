@@ -15,9 +15,11 @@ from sqlalchemy import func, select, text, update
 from finance_quant.paths import runs_root
 from finance_quant.task_contracts import (
     BACKTEST_PURGE_KIND,
+    FORMULA_PREVIEW_MODE,
     FORMULA_SEARCH_MODE,
     FORMULA_SEARCH_SECONDS,
     FORWARD_ATTEMPT_KINDS,
+    RESEARCH_ACTIVITY_KINDS,
     TASK_EXECUTION_LOCK,
     TaskConflict,
     submission_fingerprint,
@@ -142,14 +144,19 @@ class PgTaskStore:
             result["execution"] = row["execution"]
         return result
 
-    def list(self):
-        with self.engine.connect() as connection:
-            rows = (
-                connection.execute(select(task).order_by(task.c.created_at.desc(), task.c.id.desc()).limit(100))
-                .mappings()
-                .all()
+    def list(self, *, research_activity=False):
+        filters = (
+            (
+                task.c.kind.in_(RESEARCH_ACTIVITY_KINDS),
+                task.c.request["formula_action"].astext.is_distinct_from(FORMULA_PREVIEW_MODE),
             )
-            count = connection.execute(select(func.count()).select_from(task)).scalar_one()
+            if research_activity
+            else ()
+        )
+        statement = select(task).where(*filters).order_by(task.c.created_at.desc(), task.c.id.desc()).limit(100)
+        with self.engine.connect() as connection:
+            rows = connection.execute(statement).mappings().all()
+            count = connection.execute(select(func.count()).select_from(task).where(*filters)).scalar_one()
             return {"items": self._public_with_attempts(connection, rows), "total": count}
 
     def create(self, request, execution, key, *, connection=None, submission=None):

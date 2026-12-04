@@ -37,7 +37,15 @@ export default function TasksPage({ focus }: { focus: string | null }) {
     lookup
       ? async (signal) => {
           try {
-            return { task: await researchApi.task(lookup, signal) };
+            const task = await researchApi.task(lookup, signal);
+            const visible =
+              (!task.kind ||
+                task.kind === "research" ||
+                task.kind === "experiment" ||
+                task.kind === "backtest_purge") &&
+              (!("formula_action" in task.request) ||
+                task.request.formula_action !== "formula_preview");
+            return { task: visible ? task : null };
           } catch (error) {
             if (
               error instanceof ApiError &&
@@ -98,10 +106,7 @@ export default function TasksPage({ focus }: { focus: string | null }) {
       />
       {lookup ? (
         <Section title="指定任务">
-          {focusedTask &&
-          (focusedTask.kind === "research" ||
-            focusedTask.kind === "experiment" ||
-            !focusedTask.kind) ? (
+          {focusedTask ? (
             <>
               <StatusTag status={focusedTask.status} />
               <TaskDetail task={focusedTask} />

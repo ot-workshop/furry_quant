@@ -18,10 +18,8 @@ from finance_quant.application.research_requests import research_options
 from finance_quant.data.financials import financial_root
 from finance_quant.data.industries import industry_root
 from finance_quant.research.dynamic_weights import WeightRules
-from finance_quant.task_contracts import BACKTEST_PURGE_KIND, FinancialVersionChanged, TaskConflict
+from finance_quant.task_contracts import FinancialVersionChanged, TaskConflict
 from finance_quant.web.write_requests import research_json, research_write_gate
-
-RESULT_TASK_KINDS = {"research", "experiment", BACKTEST_PURGE_KIND}
 
 
 def research_router(service, *, result_store=None):
@@ -56,8 +54,7 @@ def research_router(service, *, result_store=None):
     @router.get("/tasks")
     def tasks():
         """Research and experiment tasks; data downloads are reported by their own panels."""
-        result = service.store.list()
-        items = [r for r in result["items"] if r.get("kind", "research") in RESULT_TASK_KINDS]
+        items = service.store.list(research_activity=True)["items"]
         return {"items": items, "total": len(items)}
 
     @router.get("/market-download")
