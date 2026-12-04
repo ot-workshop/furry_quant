@@ -30,6 +30,7 @@ export interface FactorRun {
   data_version: string;
   dataset_id?: string | null;
   is_synthetic: boolean;
+  source_label?: string;
   factor_definitions?: Record<string, FactorDescriptor>;
   factor_config?: Array<{
     name: string;
@@ -211,6 +212,7 @@ export interface BacktestList {
 }
 
 export interface BacktestDetail {
+  source_label?: string;
   monthly_weights?: MonthlyWeightResult;
   dynamic_weights?: DynamicWeightComparison;
   formula_source?: import("./api/formulas").FormulaSource;
@@ -600,6 +602,7 @@ export interface EvaluationConfig {
 }
 
 export interface EvaluationMetadata {
+  source_label?: string;
   formula_source?: import("./api/formulas").FormulaSource;
   temporal_audit?: TemporalAuditData;
   id: string;

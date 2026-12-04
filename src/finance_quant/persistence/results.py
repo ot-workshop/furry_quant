@@ -75,16 +75,7 @@ class PgResultStore(FileResultStore):
         """Read bounded presentation metadata for this exact registered market snapshot."""
         if not identifier.startswith("snapshot-") or len(identifier) != 73:
             return None
-        with self.engine.connect() as connection:
-            record = (
-                connection.execute(
-                    select(dataset.c.relative_path, dataset.c.manifest).where(
-                        dataset.c.id == identifier, dataset.c.status == "ready"
-                    )
-                )
-                .mappings()
-                .one_or_none()
-            )
+        record = self._ready_dataset_manifest(identifier)
         if record is None:
             return None
         binding = record["manifest"]
@@ -95,27 +86,62 @@ class PgResultStore(FileResultStore):
             or binding.get("source_manifest_sha256") != identifier.removeprefix("snapshot-")
         ):
             return None
-        path = self.storage_root / record["relative_path"] / "manifest.json"
-        try:
-            if not path.is_relative_to(self.storage_root) or path.resolve(strict=True) != path:
-                return None
-            if not S_ISREG(path.lstat().st_mode):
-                return None
-            limit = 1024 * 1024
-            with path.open("rb") as source:
-                raw = source.read(limit + 1)
-            if len(raw) > limit or sha256_bytes(raw) != binding["source_manifest_sha256"]:
-                return None
-            manifest = json.loads(raw)
-        except (OSError, RecursionError, TypeError, ValueError):
-            return None
+        manifest = self._read_bound_manifest(record["relative_path"], binding["source_manifest_sha256"], 1024 * 1024)
         if (
-            isinstance(manifest, dict)
+            manifest is not None
             and manifest.get("id") == data_version
             and manifest.get("files") == binding.get("files")
         ):
             return manifest
         return None
+
+    def warehouse_manifest(self, identifier: str, data_version: str) -> dict | None:
+        """Verify the original manifest carried by a frozen warehouse or stock projection."""
+        record = self._ready_dataset_manifest(identifier)
+        if record is None or not isinstance(binding := record["manifest"], dict):
+            return None
+        kind = binding.get("kind")
+        if kind in ("historical_market_projection", "historical_market_warehouse"):
+            prefix, schema = "market-", "historical-market-warehouse-v1"
+        elif kind == "historical_index_warehouse":
+            prefix, schema = "csi300-", "historical-index-warehouse-v1"
+        else:
+            return None
+        digest = binding.get("source_manifest_sha256")
+        if not isinstance(digest, str) or len(digest) != 64 or data_version != prefix + digest[:20]:
+            return None
+        manifest = self._read_bound_manifest(record["relative_path"], digest, 16 * 1024 * 1024)
+        if manifest is not None and manifest.get("schema_version") == schema:
+            return manifest
+        return None
+
+    def _ready_dataset_manifest(self, identifier):
+        with self.engine.connect() as connection:
+            return (
+                connection.execute(
+                    select(dataset.c.relative_path, dataset.c.manifest).where(
+                        dataset.c.id == identifier, dataset.c.status == "ready"
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+
+    def _read_bound_manifest(self, relative_path, digest, limit):
+        try:
+            path = self.storage_root / relative_path / "manifest.json"
+            if not path.is_relative_to(self.storage_root) or path.resolve(strict=True) != path:
+                return None
+            if not S_ISREG(path.lstat().st_mode):
+                return None
+            with path.open("rb") as source:
+                raw = source.read(limit + 1)
+            if len(raw) > limit or sha256_bytes(raw) != digest:
+                return None
+            manifest = json.loads(raw)
+        except (OSError, RecursionError, TypeError, ValueError):
+            return None
+        return manifest if isinstance(manifest, dict) else None
 
     def attach_dataset(self, category, run_id, dataset_id):
         """Link reused immutable results without changing their document digest."""

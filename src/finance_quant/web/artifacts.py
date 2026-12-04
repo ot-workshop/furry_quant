@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import re
+
 from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
+from finance_quant.data.snapshot_sources import factor_source_name, snapshot_benchmark_name, warehouse_source_metadata
 from finance_quant.persistence.results import PgResultStore
+from finance_quant.research.experiments import split_source_limitations
+
+_WAREHOUSE_VERSION = re.compile(r"(?:market|csi300)-[0-9a-f]{20}")
 
 
 class ArtifactReader:
@@ -23,6 +29,34 @@ class ArtifactReader:
         except SQLAlchemyError:
             # The saved result is still readable when optional label evidence is unavailable.
             return None
+
+    def with_warehouse_source(self, result: dict) -> dict:
+        """Project legacy warehouse labels for current reads without editing archived artifacts."""
+        metadata = result["metadata"]
+        version = metadata.get("data_version")
+        if not isinstance(version, str) or not _WAREHOUSE_VERSION.fullmatch(version) or metadata.get("source_label"):
+            return result
+        manifest = None
+        identifier = metadata.get("dataset_id")
+        if isinstance(self.store, PgResultStore) and isinstance(identifier, str):
+            try:
+                manifest = self.store.warehouse_manifest(identifier, version)
+            except SQLAlchemyError:
+                pass
+        source = warehouse_source_metadata(manifest or {})
+        metadata = {**metadata, **source}
+        if metadata.get("validation_kind") == "retrospective_split" and "limitations" in result:
+            result = {**result, "limitations": split_source_limitations(result["limitations"], source)}
+        if "summary" in result:
+            benchmark = metadata.get("benchmark")
+            if not (isinstance(benchmark, dict) and benchmark.get("series_sha256")):
+                metadata["benchmark_name"] = snapshot_benchmark_name(source, "000300.SH")
+            return {
+                **result,
+                "metadata": metadata,
+                "summary": {**result["summary"], "is_synthetic": source["is_synthetic"]},
+            }
+        return {**result, "metadata": metadata}
 
     def get(self, category: str, identifier: str) -> dict:
         try:
@@ -61,6 +95,8 @@ def page(items: list, offset: int, limit: int) -> dict:
 def factor_metadata(result: dict) -> dict:
     """Remove large date-indexed diagnostics from factor list responses."""
     metadata = dict(result["metadata"])
+    if metadata.get("source_label") and isinstance(name := metadata.get("name"), str):
+        metadata["name"] = factor_source_name(name, metadata)
     metadata.pop("industry_coverage_by_date", None)
     if result.get("tables"):
         for key in [

@@ -118,8 +118,10 @@ function EvaluationView({ result }: { result: EvaluationResult }) {
         title={metadata.name}
         subtitle={`${metadata.start} ~ ${metadata.end} · ${metadata.sample_size} 只股票 · ${formatDateTime(metadata.created_at)}`}
         tags={
-          metadata.is_synthetic ? (
-            <Tag color="warning">合成样本</Tag>
+          metadata.source_label || metadata.is_synthetic ? (
+            <Tag color={metadata.is_synthetic ? "warning" : undefined}>
+              {metadata.source_label ?? "合成样本"}
+            </Tag>
           ) : undefined
         }
         extra={

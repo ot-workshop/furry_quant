@@ -7,6 +7,7 @@ from filelock import FileLock, Timeout
 
 from finance_quant.application.comparison_inputs import candidate_config, prepare_comparison
 from finance_quant.application.historical_workflow import run_historical_research
+from finance_quant.data.snapshot_sources import snapshot_source_metadata
 from finance_quant.provenance import fingerprint, source_provenance
 from finance_quant.research.comparison import comparison_markdown, return_differences
 from finance_quant.storage import ResultStore
@@ -39,6 +40,7 @@ def run_comparison(
         prepared_sample = prepare_comparison(config, plan, dynamic_request, expected_sha=expected_sha)
     if execution_source is None:
         execution_source = (prepared_sample["meta"]["id"], prepared_sample["meta"]["manifest_sha256"])
+    source = prepared_sample.get("source_details") or snapshot_source_metadata(prepared_sample["meta"])
     data_version, manifest_sha256 = execution_source
     provenance = {
         **source_provenance(),
@@ -137,7 +139,7 @@ def run_comparison(
                         "name": plan.name,
                         "created_at": datetime.now(timezone.utc).isoformat(),
                         "data_version": data_version,
-                        "is_synthetic": False,
+                        **source,
                         "validation_kind": "return_comparison",
                         "selected_candidate": None,
                         "provenance": provenance,

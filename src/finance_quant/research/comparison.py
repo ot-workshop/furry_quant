@@ -46,10 +46,12 @@ def return_differences(rows, settings):
 
 def comparison_markdown(result):
     names = {c["id"]: c["name"] for c in result["plan"]["candidates"]}
+    source_label = result["metadata"].get("source_label")
     lines = [
         "# 收益来源对照",
         "",
         result["metadata"]["name"],
+        *(["", f"行情来源：{source_label}"] if source_label else []),
         "",
         "各方案使用同一研究区间和交易参数；这是历史对照，不进行样本外选优。",
         "",

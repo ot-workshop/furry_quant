@@ -18,6 +18,7 @@ from finance_quant.data.historical_warehouse import execution_market, load_histo
 from finance_quant.data.industries import optional_industries
 from finance_quant.data.market_universe import load_market_input
 from finance_quant.data.pool_inputs import filter_input, load_snapshot_input
+from finance_quant.data.snapshot_sources import snapshot_benchmark_name, snapshot_source_metadata
 from finance_quant.data.symbols import to_qlib
 from finance_quant.integrations.qlib_runner import run_qlib
 from finance_quant.provenance import report_code_sha256
@@ -120,6 +121,7 @@ def run_historical_research(
     market, benchmark, sessions, meta = load_research_input(
         request, warehouse_root, config, backtest, expected_sha=expected_sha
     )
+    source = snapshot_source_metadata(meta)
     provenance = {
         **source_provenance(),
         "data_version": meta["id"],
@@ -165,8 +167,8 @@ def run_historical_research(
             id=factor_id,
             created_at=datetime.now(timezone.utc).isoformat(),
             provenance=provenance,
-            source=meta["source"],
             validation_counts=meta["validation_counts"],
+            **source,
         )
         store.publish("factors", factor_id, factors)
     gc.collect()
@@ -205,20 +207,15 @@ def run_historical_research(
             benchmark=to_qlib(meta.get("benchmark", "000300.SH")),
             **{key: getattr(backtest, key) for key in EXECUTION_FIELDS},
         )
-        result["summary"].update(id=run_id, name="沪深300历史成分股动态回测", is_synthetic=False)
+        result["summary"].update(id=run_id, name="沪深300历史成分股动态回测", is_synthetic=source["is_synthetic"])
         result["metadata"].update(
             provenance=run_provenance,
             data_version=meta["id"],
             factor_run_id=factor_id,
             data_snapshot=str(warehouse_root),
-            source=meta["source"],
             point_in_time_certified=False,
             validation_counts=meta["validation_counts"],
-            benchmark_name=(
-                "沪深300价格指数（000300.SH）"
-                if meta.get("benchmark", "000300.SH") == "000300.SH"
-                else f"价格指数（{meta['benchmark']}）"
-            ),
+            benchmark_name=snapshot_benchmark_name(meta, meta.get("benchmark", "000300.SH")),
             position_note="Qlib复权收益口径的等效持股数量；不是逐笔现金分红和券商实有股数账本",
             limitations=[
                 "历史成分为月度快照后下一交易日生效，可能滞后实际调仓，精确公告可用时点未认证",
@@ -231,6 +228,7 @@ def run_historical_research(
                 "费用使用已保存模式与参数；分项模式佣金含规费、印花税及过户费另计，冲击成本为固定成交额比例压力假设；每日估值历史修订与发布时间未独立认证",
                 financial_limitation(factors["metadata"]),
             ],
+            **source,
         )
 
         if filtered:
@@ -313,7 +311,6 @@ def run_historical_research(
         result["metadata"] = {
             "id": eval_id,
             "name": "沪深300历史动态池因子评估",
-            "is_synthetic": False,
             "created_at": datetime.now(timezone.utc).isoformat(),
             "data_version": meta["id"],
             "factor_run_id": factor_id,
@@ -324,9 +321,9 @@ def run_historical_research(
             "end": backtest.end,
             "sample_size": int(market.instrument.nunique()),
             "provenance": eval_provenance,
-            "source": meta["source"],
             "membership_policy": meta["membership_policy"],
             "point_in_time_certified": False,
+            **source,
         }
         if filtered:
             result["metadata"]["name"] = meta["universe_label"] + "因子评估"

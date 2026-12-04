@@ -39,7 +39,7 @@ def evaluation_router(store, *, data_root=None, runs_root=None) -> APIRouter:
     artifacts = ArtifactReader(store)
 
     def read_evaluation(run_id):
-        return evaluation_financial_audit(artifacts.get("evaluations", run_id))
+        return evaluation_financial_audit(artifacts.with_warehouse_source(artifacts.get("evaluations", run_id)))
 
     @router.get("/evaluations")
     def evaluations():
@@ -171,7 +171,7 @@ def evaluation_router(store, *, data_root=None, runs_root=None) -> APIRouter:
 
     @router.get("/evaluations/{run_id}/report")
     def download_evaluation_report(run_id: str):
-        report = evaluation_markdown(artifacts.get("evaluations", run_id))
+        report = evaluation_markdown(artifacts.with_warehouse_source(artifacts.get("evaluations", run_id)))
         return PlainTextResponse(
             report,
             media_type="text/markdown",

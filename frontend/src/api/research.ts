@@ -181,6 +181,7 @@ export interface HistoricalIndexOption {
   st_coverage?: { covered: number; total: number };
   id: string;
   label: string;
+  source_label?: string;
   start: string;
   end: string;
   data_start: string;

@@ -13,6 +13,7 @@ import pyarrow.parquet as pq
 from finance_quant.checksums import file_sha256, sha256_bytes
 from finance_quant.data.index_universe import historical_codes, members_on
 from finance_quant.data.pool_inputs import security_coverage
+from finance_quant.data.snapshot_sources import warehouse_source_metadata
 from finance_quant.data.symbols import to_qlib
 from finance_quant.data.temporal_audit import restore_valuation_dates
 
@@ -39,6 +40,7 @@ def warehouse_option(root, *, expected_sha=None):
         manifest, calendar, digest = warehouse_header(root, expected_sha=expected_sha)
     except (OSError, ValueError, KeyError):
         return None
+    source = warehouse_source_metadata(manifest)
     dates = calendar.loc[
         calendar.is_open & calendar.date.between(pd.Timestamp(manifest["data_start"]), pd.Timestamp(manifest["end"])),
         "date",
@@ -46,7 +48,8 @@ def warehouse_option(root, *, expected_sha=None):
     return {
         "id": "csi300-" + digest[:20],
         "manifest_sha256": digest,
-        "label": "沪深300历史成分股（每日动态股票池）",
+        "label": f"沪深300历史成分股（每日动态股票池） · {source['source_label']}",
+        **source,
         **({"shared_version": manifest["shared_version"]} if manifest.get("shared_version") else {}),
         "start": manifest["start"],
         "end": manifest["end"],
@@ -169,7 +172,7 @@ def load_historical_input(root, start, end, lookback, *, expected_sha=None):
     benchmark = benchmark.loc[benchmark.date.between(left, finish)].copy()
     meta = {
         "id": "csi300-" + digest[:20],
-        "source": "official_tushare_historical_warehouse",
+        **warehouse_source_metadata(manifest),
         "snapshot_dir": str(root),
         "manifest_sha256": digest,
         "start": left.strftime("%Y%m%d"),

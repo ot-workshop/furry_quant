@@ -17,8 +17,14 @@ from finance_quant.application.experiment_inputs import preflight as _preflight
 from finance_quant.application.factor_workflow import fingerprint, load_configured_snapshot, source_provenance
 from finance_quant.application.historical_workflow import run_historical_research
 from finance_quant.application.real_workflow import run_configured
-from finance_quant.data.snapshot_sources import is_synthetic_snapshot, snapshot_source, snapshot_source_label
-from finance_quant.research.experiments import ExperimentPlan, experiment_markdown, select_candidate
+from finance_quant.data.snapshot_sources import snapshot_source_metadata
+from finance_quant.research.experiments import (
+    VALUATION_SOURCE_LIMITATION,
+    ExperimentPlan,
+    experiment_markdown,
+    select_candidate,
+    split_source_limitations,
+)
 from finance_quant.research.fundamentals import financial_provenance
 from finance_quant.storage import ResultStore
 
@@ -32,7 +38,7 @@ LIMITATIONS = [
     "固定股票池由用户事后选择，不能代表全市场或历史指数成分，存在选股和幸存者偏差。",
     "Qlib 模拟含当前配置费用、固定比例冲击成本、整手约束和涨跌停限制；尚无成交量容量、排队成交或独立现金分红台账。",
     "策略按复权收益口径计算，基准是价格指数，分红口径不同；收益差不能直接解释为选股能力。",
-    "BaoStock 回退仅覆盖行情与复权；估值仍来自 Tushare，未独立核验估值披露时点。",
+    VALUATION_SOURCE_LIMITATION,
 ]
 
 
@@ -77,6 +83,7 @@ def run_experiment(
     # Pin the physical immutable directory once: another download may advance
     # the managed root's latest pointer while this multi-run experiment executes.
     frozen_config = replace(config, data=replace(config.data, root=Path(manifest["snapshot_dir"])))
+    source = snapshot_source_metadata(manifest)
     shared = {
         "backtest": {k: v for k, v in asdict(config.backtest).items() if k not in {"start", "end"}},
         "codes": sorted(config.data.codes),
@@ -226,12 +233,7 @@ def run_experiment(
                         "name": plan.name,
                         "created_at": datetime.now(timezone.utc).isoformat(),
                         "data_version": manifest["id"],
-                        "is_synthetic": dynamic_request is None and is_synthetic_snapshot(manifest),
-                        **(
-                            {"source": snapshot_source(manifest), "source_label": snapshot_source_label(manifest)}
-                            if dynamic_request is None
-                            else {}
-                        ),
+                        **source,
                         "selected_candidate": chosen.id,
                         "validation_kind": "retrospective_split",
                         **({"factor_selection": factor_selection} if factor_selection is not None else {}),
@@ -258,6 +260,8 @@ def run_experiment(
                         for text in LIMITATIONS
                     ],
                 }
+                if dynamic_request is not None:
+                    result["limitations"] = split_source_limitations(result["limitations"], source)
                 if dynamic_request is not None:
                     result["limitations"].append(
                         "历史指数成分按月度快照的下一交易日生效，真实公告与调仓时点未认证。"

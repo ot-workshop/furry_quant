@@ -22,7 +22,7 @@ def experiment_router(store) -> APIRouter:
 
     @router.get("/experiments/{run_id}")
     def experiment(run_id: str):
-        result = artifacts.get("experiments", run_id)
+        result = read_experiment(run_id)
         metadata = result["metadata"]
         if (
             metadata.get("validation_kind") == "retrospective_split"
@@ -38,16 +38,19 @@ def experiment_router(store) -> APIRouter:
                 )
         return result
 
+    def read_experiment(run_id):
+        return artifacts.with_warehouse_source(artifacts.get("experiments", run_id))
+
     @router.get("/experiments/{run_id}/download")
     def download_experiment(run_id: str):
         return JSONResponse(
-            artifacts.get("experiments", run_id),
+            read_experiment(run_id),
             headers={"Content-Disposition": f'attachment; filename="{run_id}.json"'},
         )
 
     @router.get("/experiments/{run_id}/report")
     def download_experiment_report(run_id: str):
-        report = experiment_markdown(artifacts.get("experiments", run_id))
+        report = experiment_markdown(read_experiment(run_id))
         return PlainTextResponse(
             report,
             media_type="text/markdown",

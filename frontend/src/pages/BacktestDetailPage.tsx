@@ -292,7 +292,11 @@ export default function BacktestDetailPage({
                   ? "历史成分动态池"
                   : "固定股票池"}
             </Tag>
-            {data.is_synthetic ? <Tag color="warning">合成样本</Tag> : null}
+            {data.source_label || data.is_synthetic ? (
+              <Tag color={data.is_synthetic ? "warning" : undefined}>
+                {data.source_label ?? "合成样本"}
+              </Tag>
+            ) : null}
           </>
         }
         subtitle={`${data.start_date} ~ ${data.end_date} · ${REBALANCE_LABELS[data.rebalance_policy?.frequency ?? "daily"]}调仓 · 创建于 ${formatDateTime(data.created_at)}`}
