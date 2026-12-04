@@ -101,9 +101,7 @@ export default function ExperimentNewPage({
   const search = new URLSearchParams(window.location.search);
   const fromTask = selection ? null : search.get("from");
   const [tab, setTab] = useState(() =>
-    fromTask || search.get("mode") === "comparison"
-      ? "comparison"
-      : "split",
+    fromTask || search.get("mode") === "comparison" ? "comparison" : "split",
   );
   const [openedFromSplit, setOpenedFromSplit] = useState(false);
   const pendingFocus = useRef<"comparison" | "split" | null>(null);
