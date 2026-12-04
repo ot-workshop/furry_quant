@@ -200,6 +200,10 @@ def select_candidate(rows: list[dict], candidate_ids: list[str]) -> dict:
     }
 
 
+def _coverage_range(low: int, high: int) -> str:
+    return "0 只" if low == high == 0 else f"{low}–{high} 只"
+
+
 def experiment_markdown(result: dict) -> str:
     if result["metadata"].get("validation_kind") == "return_comparison":
         return comparison_markdown(result)
@@ -255,15 +259,23 @@ def experiment_markdown(result: dict) -> str:
         "",
         "## 各段结果",
         "",
-        "| 方案 | 区间 | 交易日 | 净收益 | 基准收益 | 收益差 | 最大回撤 | 费用 |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| 方案 | 区间 | 交易日 | 净收益 | 基准收益 | 收益差 | 最大回撤 | 费用 | "
+        "逐日股票池范围 | 逐日有效评分范围 | 有评分的决策日 |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for row in result["rows"]:
         m = row["metrics"]
+        coverage = row.get("coverage")
+        pool = f"{len(result['shared_parameters']['codes'])} 只"
+        scores = days = "未记录"
+        if coverage is not None:
+            pool = _coverage_range(coverage["min_pool"], coverage["max_pool"])
+            scores = _coverage_range(coverage["min_scored"], coverage["max_scored"])
+            days = f"{coverage['scored_days']}/{coverage['signal_days']}"
         lines.append(
             f"| {names[row['candidate_id']]} | {periods[row['period']]} | {row['trading_days']} | "
             f"{m['total_return']:.2%} | {m['benchmark_return']:.2%} | {m['excess_return']:.2%} | "
-            f"{m['max_drawdown']:.2%} | {m['total_cost_amount']:.2f} |"
+            f"{m['max_drawdown']:.2%} | {m['total_cost_amount']:.2f} | {pool} | {scores} | {days} |"
         )
     lines += ["", "## 可追溯结果", ""]
     for row in result["rows"]:

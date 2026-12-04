@@ -16,6 +16,8 @@ export interface ExperimentMetadata {
   data_version: string;
   dataset_id?: string | null;
   is_synthetic: boolean;
+  source?: string;
+  source_label?: string;
   selected_candidate: string | null;
   validation_kind: string;
 }

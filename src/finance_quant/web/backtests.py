@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from finance_quant.application.dynamic_weight_tasks import weight_decision
+from finance_quant.data.snapshot_sources import is_synthetic_snapshot, snapshot_benchmark_name
 from finance_quant.persistence.backtest_lifecycle import change_lifecycle, read_lifecycle
 from finance_quant.persistence.backtest_purge import enqueue_purge
 from finance_quant.persistence.purge_files import supported
@@ -112,11 +113,25 @@ def backtest_router(store, *, retention_days: int = 7) -> APIRouter:
     @router.get("/backtests/{run_id}")
     def backtest(run_id: str):
         result = enrich_backtest(artifacts.get("backtests", run_id))
-        return {
-            **result["summary"],
-            **result["metadata"],
-            "performance": result.get("performance"),
-        }
+        summary, metadata = result["summary"], result["metadata"]
+        # An independent view replaces the equity series; its own binding takes priority.
+        view = metadata.get("benchmark")
+        if isinstance(view, dict) and view.get("series_sha256"):
+            name, code = view.get("name"), view.get("code")
+            if isinstance(name, str) and isinstance(code, str):
+                metadata = {**metadata, "benchmark_name": f"{name}（{code}）"}
+        elif metadata.get("data_snapshot"):
+            provenance = metadata.get("provenance") or {}
+            code = provenance.get("benchmark")
+            if isinstance(code, str):
+                manifest = artifacts.snapshot_manifest(metadata)
+                if manifest is None and is_synthetic_snapshot(
+                    {"source": metadata.get("source"), "is_synthetic": summary.get("is_synthetic")}
+                ):
+                    manifest = {"is_synthetic": True}
+                if manifest is not None:
+                    metadata = {**metadata, "benchmark_name": snapshot_benchmark_name(manifest, code)}
+        return {**summary, **metadata, "performance": result.get("performance")}
 
     @router.get("/backtests/{run_id}/weight-decision")
     def dynamic_weight_decision(run_id: str, date: str):

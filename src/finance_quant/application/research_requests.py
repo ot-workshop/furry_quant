@@ -46,6 +46,7 @@ from finance_quant.data.market import (
 from finance_quant.data.market_universe import market_option, market_roots
 from finance_quant.data.pool_inputs import security_coverage
 from finance_quant.data.shared_market import validation_counts
+from finance_quant.data.snapshot_sources import snapshot_source, snapshot_source_label
 from finance_quant.data.symbols import to_qlib
 from finance_quant.data.validation_config import CrosscheckConfig
 from finance_quant.research.factor_expression import VALUATION_INPUTS
@@ -288,13 +289,7 @@ def research_options(
     for identifier, (market, _, calendar, manifest) in registry.items():
         names = market.drop_duplicates("instrument").set_index("instrument")["name"].to_dict()
         codes = [{"code": code, "name": names.get(to_qlib(code), code)} for code in sorted(manifest["codes"])]
-        source_label = (
-            "官方共享行情"
-            if manifest.get("source") == "official_tushare_shared"
-            else "联合数据"
-            if manifest.get("source") == "tushare_baostock"
-            else "Tushare 数据"
-        )
+        source_label = snapshot_source_label(manifest)
         snapshots.append(
             {
                 "id": identifier,
@@ -319,7 +314,7 @@ def research_options(
                 ],
                 **security_coverage(manifest["snapshot_dir"], manifest, sorted(manifest["codes"])),
                 "validation_mode": manifest.get("cross_validation", {}).get("mode", "off"),
-                "source": manifest.get("source", "third_party_tushare_compatible"),
+                "source": snapshot_source(manifest),
             }
         )
     # Shared exports are listed before derived subsets; the first export is the default.

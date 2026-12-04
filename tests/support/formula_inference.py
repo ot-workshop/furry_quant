@@ -22,6 +22,8 @@ class ModelReply:
     finish_reason: str = "stop"
     refusal: str | None = None
     gate: Event | None = None
+    arrived: Event | None = None
+    status: int = 200
 
     @classmethod
     def draft(cls, raw_formula, direction="higher", **options):
@@ -33,7 +35,7 @@ class ModelReply:
 
 
 @contextmanager
-def inference_server(replies, *, timeout=5.0):
+def inference_server(replies, *, connect_timeout=5.0):
     received = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -41,6 +43,8 @@ def inference_server(replies, *, timeout=5.0):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             received.append({"path": self.path, "body": body, "auth": self.headers.get("Authorization")})
             reply = replies[body["messages"][-1]["content"]]
+            if reply.arrived is not None:
+                reply.arrived.set()
             if reply.gate is not None:
                 reply.gate.wait(timeout=10)
             payload = json.dumps(
@@ -54,7 +58,7 @@ def inference_server(replies, *, timeout=5.0):
                 }
             ).encode()
             try:
-                self.send_response(200)
+                self.send_response(reply.status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
@@ -70,7 +74,9 @@ def inference_server(replies, *, timeout=5.0):
         thread.start()
         try:
             yield (
-                FormulaDraftInference(f"http://127.0.0.1:{server.server_port}/draft", "test-model", "fixture", timeout),
+                FormulaDraftInference(
+                    f"http://127.0.0.1:{server.server_port}/draft", "test-model", "fixture", connect_timeout
+                ),
                 received,
             )
         finally:

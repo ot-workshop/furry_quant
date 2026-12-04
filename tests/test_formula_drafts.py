@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 import pandas as pd
@@ -108,30 +109,38 @@ def test_ambiguous_unsupported_and_failed_model_results(tmp_path, reply, status,
     assert service.store.list()["total"] == 0
 
 
-def test_timeout_and_request_admission(tmp_path, monkeypatch):
+def test_waits_for_model_after_connect_deadline_and_keeps_request_admission(tmp_path, monkeypatch):
     monkeypatch.delenv("ALLOWED_ORIGINS", raising=False)
-    release = Event()
-    with inference_server({"等待": ModelReply.draft("close", gate=release)}, timeout=1.5) as (model, received):
+    release, arrived = Event(), Event()
+    with (
+        inference_server({"等待": ModelReply.draft("close", gate=release, arrived=arrived)}, connect_timeout=0.5) as (
+            model,
+            received,
+        ),
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        client, service = client_for(tmp_path, model)
+        for body in (
+            {},
+            {"description": 1},
+            {"description": " "},
+            {"description": "x" * 1001},
+            {"description": "等待", "snapshot": "extra"},
+        ):
+            assert client.post(DRAFT_URL, json=body).status_code == 422
+        refused = client.post(DRAFT_URL, json={"description": "等待"}, headers={"Origin": "https://other.invalid"})
+        assert refused.status_code == 403 and received == []
+        pending = pool.submit(client.post, DRAFT_URL, json={"description": "等待"})
         try:
-            client, service = client_for(tmp_path, model)
-            for body in (
-                {},
-                {"description": 1},
-                {"description": " "},
-                {"description": "x" * 1001},
-                {
-                    "description": "等待",
-                    "snapshot": "extra",
-                },
-            ):
-                assert client.post(DRAFT_URL, json=body).status_code == 422
-            refused = client.post(DRAFT_URL, json={"description": "等待"}, headers={"Origin": "https://other.invalid"})
-            assert refused.status_code == 403 and received == []
-            response = client.post(DRAFT_URL, json={"description": "等待"})
-            assert response.status_code == 504 and "响应超时" in response.json()["detail"]
-            assert len(received) == 1 and service.store.list()["total"] == 0
+            assert arrived.wait(timeout=10)
+            with pytest.raises(TimeoutError):
+                pending.result(timeout=0.75)
+            assert len(received) == 1
         finally:
             release.set()
+        response = pending.result(timeout=5)
+        assert response.status_code == 200 and response.json()["expression"] == "close"
+        assert service.store.list()["total"] == 0
 
 
 def test_disabled_drafts_keep_manual_validation(tmp_path):

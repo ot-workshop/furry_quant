@@ -16,7 +16,12 @@ from finance_quant.api import create_app
 from finance_quant.application import task_worker
 from finance_quant.application.tasks import TaskService
 from finance_quant.storage import ResultStore
-from finance_quant.task_contracts import TaskConflict, submission_fingerprint
+from finance_quant.task_contracts import (
+    FORMULA_PREVIEW_MODE,
+    RESEARCH_ACTIVITY_KINDS,
+    TaskConflict,
+    submission_fingerprint,
+)
 
 TERMINAL_MESSAGES = {"succeeded": "计算完成", "failed": "运行失败", "interrupted": "运行中断", "paused": "下载已暂停"}
 
@@ -56,10 +61,20 @@ class MemoryTaskStore:
                 result["execution"] = copy.deepcopy(row["execution"])
             return result
 
-    def list(self):
+    def list(self, *, research_activity=False):
         with self._lock:
-            rows = sorted(self._rows.values(), key=lambda r: (r["created_at"], r["id"]), reverse=True)
-            return {"items": [self._public(row) for row in rows[:100]], "total": len(rows)}
+            rows = self._rows.values()
+            visible = (
+                row
+                for row in rows
+                if not research_activity
+                or (
+                    row["kind"] in RESEARCH_ACTIVITY_KINDS
+                    and row["request"].get("formula_action") != FORMULA_PREVIEW_MODE
+                )
+            )
+            recent = sorted(visible, key=lambda r: (r["created_at"], r["id"]), reverse=True)
+            return {"items": [self._public(row) for row in recent[:100]], "total": len(recent)}
 
     def create(self, request, execution, key, *, connection=None):
         return self._create("research", request, execution, key, 4)

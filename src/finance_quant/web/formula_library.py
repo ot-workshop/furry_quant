@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
@@ -25,6 +25,7 @@ from finance_quant.application.research_requests import _fields
 from finance_quant.persistence.formula_library import active_formulas, formula_history, publish_revision
 from finance_quant.research.factor_expression import expression_syntax
 from finance_quant.task_contracts import TaskConflict
+from finance_quant.web.client_connection import while_connected
 from finance_quant.web.write_requests import ResearchMaintenanceRejected, research_json, research_write_gate
 
 
@@ -49,7 +50,8 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
         if inference is None:
             raise HTTPException(503, "草稿生成尚未配置，可继续手写公式。")
         try:
-            return await inference.generate(description.strip())
+            draft = await while_connected(request.receive, inference.generate(description.strip()))
+            return draft if draft is not None else Response(status_code=204)
         except DraftError as error:
             raise HTTPException(error.status, str(error)) from None
 

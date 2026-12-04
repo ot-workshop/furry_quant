@@ -17,6 +17,7 @@ from finance_quant.application.experiment_inputs import preflight as _preflight
 from finance_quant.application.factor_workflow import fingerprint, load_configured_snapshot, source_provenance
 from finance_quant.application.historical_workflow import run_historical_research
 from finance_quant.application.real_workflow import run_configured
+from finance_quant.data.snapshot_sources import is_synthetic_snapshot, snapshot_source, snapshot_source_label
 from finance_quant.research.experiments import ExperimentPlan, experiment_markdown, select_candidate
 from finance_quant.research.fundamentals import financial_provenance
 from finance_quant.storage import ResultStore
@@ -66,10 +67,9 @@ def run_experiment(
             execution_source=comparison_source,
             frozen_dataset_id=frozen_dataset_id,
         )
-    candidate_coverage = None
     if dynamic_request is None:
         market, _, calendar, manifest = load_configured_snapshot(config)
-        counts = _preflight(config, plan, market, calendar)
+        counts, candidate_coverage = _preflight(config, plan, market, calendar)
     else:
         manifest, counts, candidate_coverage = dynamic_preflight(
             config, plan, dynamic_request, expected_sha=expected_sha
@@ -186,9 +186,8 @@ def run_experiment(
                         "factor_run_id": backtest["factor_run_id"],
                         "evaluation_run_id": diagnostic["run_id"],
                         "metrics": metrics,
+                        "coverage": candidate_coverage[candidate.id][period.name],
                     }
-                    if candidate_coverage is not None:
-                        row["coverage"] = candidate_coverage[candidate.id][period.name]
                     row["artifact_sha256"] = {
                         category: store.digest(category, row[field])
                         for category, field in (
@@ -227,7 +226,12 @@ def run_experiment(
                         "name": plan.name,
                         "created_at": datetime.now(timezone.utc).isoformat(),
                         "data_version": manifest["id"],
-                        "is_synthetic": False,
+                        "is_synthetic": dynamic_request is None and is_synthetic_snapshot(manifest),
+                        **(
+                            {"source": snapshot_source(manifest), "source_label": snapshot_source_label(manifest)}
+                            if dynamic_request is None
+                            else {}
+                        ),
                         "selected_candidate": chosen.id,
                         "validation_kind": "retrospective_split",
                         **({"factor_selection": factor_selection} if factor_selection is not None else {}),

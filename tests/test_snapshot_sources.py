@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from finance_quant.application.research_requests import lookup_snapshot_meta
+from finance_quant.checksums import sha256_bytes
+from finance_quant.data.snapshot_sources import is_synthetic_snapshot, snapshot_benchmark_name, snapshot_source_label
+from support.fakes import make_app, make_service
+
+
+@pytest.mark.parametrize(
+    ("manifest", "label", "synthetic"),
+    [
+        ({"source": "synthetic-mixed-research"}, "合成行情（四股混选）", True),
+        ({"source": "synthetic_gbm"}, "合成行情（几何布朗运动）", True),
+        ({"source": "synthetic-market-and-company-financials"}, "合成行情（财务联调样例）", True),
+        ({"source": "synthetic_template_search_v1"}, "合成行情", True),
+        ({"source": "synthetic_monthly_weights"}, "合成行情", True),
+        ({"source": "official_tushare_shared"}, "官方共享行情", False),
+        ({"source": "tushare_baostock"}, "联合数据", False),
+        ({"source": "third_party_tushare_compatible"}, "Tushare 兼容数据", False),
+        ({"source": "third_party_tushare_compatible", "is_synthetic": True}, "合成行情", True),
+        ({"source": "synthetic-unregistered", "is_synthetic": "true"}, "来源未标注", False),
+        ({"source": None, "is_synthetic": 1}, "来源未标注", False),
+        ({}, "来源未标注", False),
+    ],
+)
+def test_label_uses_only_explicit_market_source(manifest, label, synthetic):
+    assert snapshot_source_label(manifest) == label
+    assert is_synthetic_snapshot(manifest) is synthetic
+
+
+def test_legacy_options_stay_selectable_without_assigning_vendor(workspace):
+    data, runs, request = workspace
+    relative, _, _ = lookup_snapshot_meta(data, request["data"]["snapshot_id"])
+    manifest_path = data / relative / "manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest.pop("source", None)
+    manifest.pop("is_synthetic", None)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    digest = sha256_bytes(manifest_path.read_bytes())
+    service = make_service(runs, data)
+    with TestClient(make_app(runs, service=service), base_url="http://127.0.0.1") as client:
+        reply = client.get("/api/v1/research/options")
+        assert reply.status_code == 200
+        (option,) = reply.json()["snapshots"]
+        assert option["label"].startswith("来源未标注 · ")
+        assert option["source"] == "unknown" and option["id"] == request["data"]["snapshot_id"]
+        reply = client.post("/api/v1/research/tasks", json=request, headers={"Idempotency-Key": "legacy-market"})
+        assert reply.status_code == 202, reply.text
+    assert sha256_bytes(manifest_path.read_bytes()) == digest
+
+
+def test_benchmark_source_maps_same_code_without_mixing_origins():
+    assert snapshot_benchmark_name({"is_synthetic": True}, "000300.SH") == "合成基准（000300.SH）"
+    assert snapshot_benchmark_name({"source": "official_tushare_shared"}, "000300.SH") == "沪深300价格指数（000300.SH）"
+    assert snapshot_benchmark_name({}, "000300.SH") == "基准（000300.SH，来源未标注）"

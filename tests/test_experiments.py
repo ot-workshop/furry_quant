@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from test_managed_data import Provider
 
-from finance_quant.application import experiment_tasks, research_requests, task_context, task_worker
+from finance_quant.application import experiment_inputs, experiment_tasks, research_requests, task_context, task_worker
 from finance_quant.application import experiment_workflow as workflow
 from finance_quant.configuration import BacktestConfig, DataConfig, ResearchConfig
 from finance_quant.data.financials import financial_root
@@ -235,6 +235,88 @@ def test_preflight_rejects_unfair_or_unusable_intervals(setup, monkeypatch, chan
     assert calls == []
 
 
+def test_fixed_pool_checks_the_declared_stock_even_if_all_its_market_rows_are_absent(setup):
+    config, plan = setup
+    market, _, calendar, _ = workflow.load_configured_snapshot(config)
+    market = market.loc[market.instrument.ne("SH600519")]
+    decisions = experiment_inputs.period_decisions(config, plan, calendar)
+    with pytest.raises(experiment_inputs.FixedPoolMissingScores) as failure:
+        experiment_inputs.preflight(config, plan, market, calendar)
+    assert failure.value.details == {
+        "candidate_id": "momentum",
+        "candidate_name": "动量",
+        "stocks": [
+            {
+                "code": "600519.SH",
+                "first_date": decisions["development"][0],
+                "last_date": decisions["test"][-1],
+                "missing_days": sum(map(len, decisions.values())),
+                "reasons": [],
+            }
+        ],
+    }
+
+
+def test_fixed_pool_reports_nonconsecutive_missing_days_and_ignores_unknown_causes(setup, monkeypatch):
+    config, plan = setup
+    market, _, calendar, _ = workflow.load_configured_snapshot(config)
+    decisions = experiment_inputs.period_decisions(config, plan, calendar)
+    dates = [day for period in decisions.values() for day in period]
+    gap = {dates[1], dates[4]}
+    instrument = "SH600519"
+    scored = [
+        {"date": date, "instrument": code, "composite": 0.0}
+        for date in dates
+        for code in market.instrument.unique()
+        if (date, code) != (dates[1], instrument) and (date, code) != (dates[4], instrument)
+    ]
+
+    monkeypatch.setattr(
+        experiment_inputs,
+        "market_factors",
+        lambda *args, **kwargs: {
+            "history": scored,
+            "diagnostics": [
+                {
+                    "date": dates[1],
+                    "instrument": instrument,
+                    "reasons": {"value": "missing_or_stale_ttm_profit"},
+                }
+            ],
+            "metadata": {"factor_definitions": {"value": {"label": "盈利收益率"}}},
+        },
+    )
+    with pytest.raises(experiment_inputs.FixedPoolMissingScores) as failure:
+        experiment_inputs.preflight(config, plan, market, calendar)
+    assert failure.value.details["stocks"] == [
+        {
+            "code": "600519.SH",
+            "first_date": min(gap),
+            "last_date": max(gap),
+            "missing_days": 2,
+            "reasons": [],
+        }
+    ]
+    error = task_worker.runtime_failure_details(failure.value, "prepare", "task-test")
+    assert error["missing_scores"] == failure.value.details
+    assert "600519.SH" in error["summary"]
+    assert "财报" not in error["summary"]
+
+
+def test_fixed_pool_reports_all_declared_stocks_when_the_scorer_emits_no_rows(setup):
+    config, _ = setup
+    document = plan_document()
+    document["candidates"][1]["factors"][0]["window"] = 252
+    plan = ExperimentPlan.from_dict(document)
+    market, _, calendar, _ = workflow.load_configured_snapshot(config)
+    decisions = experiment_inputs.period_decisions(config, plan, calendar)
+    with pytest.raises(experiment_inputs.FixedPoolMissingScores) as failure:
+        experiment_inputs.preflight(config, plan, market, calendar)
+    gaps = failure.value.details["stocks"]
+    assert [row["code"] for row in gaps] == sorted(config.data.codes)
+    assert all(row["missing_days"] == sum(map(len, decisions.values())) and not row["reasons"] for row in gaps)
+
+
 def test_future_prices_do_not_change_validation_signals_and_labels_cannot_exit_period(setup):
     config, plan = setup
     market, _, calendar, _ = workflow.load_configured_snapshot(config)
@@ -259,7 +341,18 @@ def test_native_split_accounts_diagnostics_report_and_readonly_api(setup):
     store = ResultStore(config.runs_dir)
     result = store.get("experiments", completed["run_id"])
     assert len(result["rows"]) == 5
+    stored_markdown = experiment_markdown(result)
     for row in result["rows"]:
+        days = row["trading_days"]
+        assert row["coverage"] == {
+            "signal_days": days,
+            "scored_days": days,
+            "min_pool": 3,
+            "max_pool": 3,
+            "min_scored": 3,
+            "max_scored": 3,
+        }
+        assert f"| 3–3 只 | 3–3 只 | {days}/{days} |" in stored_markdown
         backtest = store.get("backtests", row["backtest_run_id"])
         assert len(backtest["equity"]) == row["trading_days"] + 1
         assert backtest["equity"][0]["equity"] == 1
@@ -276,7 +369,27 @@ def test_native_split_accounts_diagnostics_report_and_readonly_api(setup):
     assert client.get(url).json() == result
     assert client.get(url + "/download").json() == result
     report = client.get(url + "/report")
-    assert report.text == experiment_markdown(result)
+    assert report.text == stored_markdown
+    legacy = {
+        **result,
+        "rows": [{key: value for key, value in row.items() if key != "coverage"} for row in result["rows"]],
+    }
+    assert "| 3 只 | 未记录 | 未记录 |" in experiment_markdown(legacy)
+    zeros = {
+        **legacy,
+        "rows": [
+            {
+                **result["rows"][0],
+                "coverage": {
+                    **result["rows"][0]["coverage"],
+                    "scored_days": 0,
+                    "min_scored": 0,
+                    "max_scored": 0,
+                },
+            }
+        ],
+    }
+    assert f"| 3–3 只 | 0 只 | 0/{result['rows'][0]['trading_days']} |" in experiment_markdown(zeros)
     assert "不能拼接净值" in report.text and "不代表全新未见样本" in report.text
     assert client.get("/api/v1/experiments/missing").status_code == 404
     assert client.post("/api/v1/experiments").status_code == 405

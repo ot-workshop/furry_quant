@@ -333,6 +333,17 @@ export interface TaskErrorDetails {
   exception_type?: string;
   summary?: string;
   trace?: Array<{ file: string; function: string; line: number }>;
+  missing_scores?: {
+    candidate_id: string;
+    candidate_name: string;
+    stocks: Array<{
+      code: string;
+      first_date: string;
+      last_date: string;
+      missing_days: number;
+      reasons: Array<{ factor: string; message: string }>;
+    }>;
+  };
 }
 
 export interface ResearchTask {

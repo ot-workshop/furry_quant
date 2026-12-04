@@ -37,9 +37,9 @@ from finance_quant.research.fundamentals import expression_financial_inputs, fin
 from finance_quant.research.manual_formula import MANUAL_FORMULA, ExpressionVersion, read_formula_version
 from finance_quant.research.market_factors import calculate_factor_values
 from finance_quant.research.registry import FactorConfig, FactorSpec
-from finance_quant.task_contracts import TaskConflict
+from finance_quant.task_contracts import FORMULA_PREVIEW_MODE, TaskConflict
 
-PREVIEW = "formula_preview"
+PREVIEW = FORMULA_PREVIEW_MODE
 RUN = "formula_research"
 REPLAY = "formula_replay"
 FORMULA_MODES = {PREVIEW, RUN, REPLAY}

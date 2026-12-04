@@ -135,12 +135,14 @@ def market_factors(
     industry_history=None,
     financials=None,
     scoring_universe=None,
+    allow_empty_scores: bool = False,
 ) -> dict:
     """Score a market frame.
 
     ``financials`` is the :class:`~finance_quant.research.fundamentals.FundamentalData`
     of the pinned financial version. Earnings yield and gross margin can keep
     genuinely missing values when their configured score policies allow it.
+    Fixed-pool preflight can inspect exclusions even when no scores were emitted.
     """
     config = FactorConfig() if config is None else config
     if not isinstance(config, FactorConfig):
@@ -250,7 +252,7 @@ def market_factors(
                 },
             )
             coverage.setdefault(day, {"eligible": 0, "universe": declared})
-    if not history_count:
+    if not history_count and not allow_empty_scores:
         if scoring_universe is not None:
             raise ValueError("共同样本没有足够的有效评分，请扩大股票池或调整因子与缺失处理")
         if dynamic_context is not None and "universe_filters" in dynamic_context:

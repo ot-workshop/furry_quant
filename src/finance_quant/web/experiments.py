@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse, PlainTextResponse
 
+from finance_quant.data.snapshot_sources import is_synthetic_snapshot, snapshot_source, snapshot_source_label
 from finance_quant.research.experiments import experiment_markdown
 from finance_quant.web.artifacts import ArtifactReader
 
@@ -21,7 +22,21 @@ def experiment_router(store) -> APIRouter:
 
     @router.get("/experiments/{run_id}")
     def experiment(run_id: str):
-        return artifacts.get("experiments", run_id)
+        result = artifacts.get("experiments", run_id)
+        metadata = result["metadata"]
+        if (
+            metadata.get("validation_kind") == "retrospective_split"
+            and not result.get("shared_parameters", {}).get("universe")
+            and "source_label" not in metadata
+        ):
+            manifest = artifacts.snapshot_manifest(metadata)
+            if manifest is not None and manifest.get("files") == metadata.get("provenance", {}).get("data_checksums"):
+                metadata.update(
+                    source=snapshot_source(manifest),
+                    source_label=snapshot_source_label(manifest),
+                    is_synthetic=is_synthetic_snapshot(manifest),
+                )
+        return result
 
     @router.get("/experiments/{run_id}/download")
     def download_experiment(run_id: str):
