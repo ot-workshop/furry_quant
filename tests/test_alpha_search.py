@@ -123,3 +123,58 @@ def test_timed_out_duplicate_does_not_remove_previously_committed_scores(search_
     assert first["status"] == "evaluated" and result["winner"] == first["formula_id"]
     assert duplicate["reason"] == "duplicate_formula" and duplicate["formula_id"] == first["formula_id"]
     assert list(result["validation"]) == [first["formula_id"]]
+
+
+def test_holdout_coverage_recounts_durable_rows_when_summary_is_separate(monkeypatch):
+    version = search._version("close", {"close"})
+    evaluated = {
+        "rank_ic": {"summary": {"rank_ic": {"valid_dates": 2}}},
+        "rows": [
+            {
+                "date": "2024-01-02",
+                "entry_date": "2024-01-03",
+                "exit_date": "2024-01-04",
+                "label_available_at": "2024-01-04T15:00:00+08:00",
+                "label_exclusion": None,
+                "exclusion": None,
+            },
+            {
+                "date": "2024-01-02",
+                "entry_date": "2024-01-03",
+                "exit_date": "2024-01-04",
+                "label_available_at": "2024-01-04T15:00:00+08:00",
+                "label_exclusion": None,
+                "exclusion": "missing_candidate_score",
+            },
+        ],
+    }
+    store = SimpleNamespace(get=lambda *_args: evaluated)
+    monkeypatch.setattr(search, "_test_fold", lambda *_args, **_kwargs: {"evaluation_id": "real-evaluation"})
+    result = search._held_out(
+        {
+            "observation_cutoffs": ["2024-02-01T18:00:00+08:00"],
+            "certification": "synthetic",
+            "availability_sha256": "0" * 64,
+            "portfolio": {},
+            "min_valid_days": 2,
+        },
+        {"test": {"start_index": 0, "end_index": 1}},
+        {
+            "winner": version.id,
+            "reason": None,
+            "fold": 1,
+            "attempts": [{"formula_id": version.id, "formula_version": version.as_dict()}],
+        },
+        "d1",
+        None,
+        None,
+        pd.bdate_range("2024-01-02", periods=4),
+        (),
+        {},
+        None,
+        store,
+        "search-example",
+    )
+    assert result["status"] == "completed"
+    assert result["holdout"]["coverage"]["retained"] == 2
+    assert result["holdout"]["coverage"]["scored_stock_days"] == 1

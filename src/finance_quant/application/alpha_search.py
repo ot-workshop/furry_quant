@@ -450,7 +450,7 @@ def _held_out(plan, fold, result, horizon, config, frozen, sessions, instruments
             "diagnostics": measured,
             "coverage": {
                 **_coverage(evaluated["rows"]),
-                "scored_stock_days": evaluated["summary"]["retained"],
+                "scored_stock_days": sum(row["exclusion"] is None for row in evaluated["rows"]),
                 "observation_cutoff": replay_plan["report_cutoff"],
             },
             "portfolio": execution,
