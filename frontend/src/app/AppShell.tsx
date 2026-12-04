@@ -78,7 +78,7 @@ function menuItems(section: Section): MenuProps["items"] {
           key: "formula-from-text",
           className: "factor-nav-item",
           icon: <TranslationOutlined />,
-          label: factorLink("formula-from-text", "中文转公式"),
+          label: factorLink("formula-from-text", "文字转因子"),
         },
         {
           key: "formula-generate",
@@ -111,6 +111,7 @@ const TARGETS: Record<Section, string> = {
   dashboard: paths.dashboard(),
   research: paths.newResearch(),
   formulas: paths.formulas(),
+  "formula-help": paths.formulaHelp(),
   "formula-from-text": paths.formulaFromText(),
   "formula-generate": paths.formulaGenerate(),
   "forward-registrations": paths.forwardRegistrations(),
@@ -124,6 +125,7 @@ const TARGETS: Record<Section, string> = {
 };
 const FACTOR_SECTIONS = new Set<Section>([
   "formulas",
+  "formula-help",
   "formula-from-text",
   "formula-generate",
 ]);
@@ -239,7 +241,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           <Menu
             className="app-menu"
             mode="inline"
-            selectedKeys={[route.section]}
+            selectedKeys={[
+              route.section === "formula-help" ? "formulas" : route.section,
+            ]}
             items={items}
             onClick={go}
           />
@@ -264,7 +268,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         >
           <Menu
             mode="inline"
-            selectedKeys={[route.section]}
+            selectedKeys={[
+              route.section === "formula-help" ? "formulas" : route.section,
+            ]}
             items={items}
             style={{ borderInlineEnd: 0 }}
             onClick={go}
