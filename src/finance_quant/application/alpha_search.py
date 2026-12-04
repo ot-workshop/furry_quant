@@ -84,6 +84,7 @@ def freeze_alpha_search(
     min_valid_days=MIN_DAYS,
     certification="synthetic",
     model=None,
+    seed_overrides=None,
 ) -> dict:
     """Return the wire plan to save with a task before admission to any Worker."""
     horizons = validate_horizons(horizon_ids)
@@ -138,6 +139,15 @@ def freeze_alpha_search(
         raise ValueError("种子数不能超过每折候选预算")
     for seed in seeds:
         _version(seed, allowed_fields)
+    overrides = {} if seed_overrides is None else seed_overrides
+    segments = {f"{horizon}:{fold}" for horizon in horizons for fold in range(1, len(windows) + 1)}
+    if not isinstance(overrides, dict) or not set(overrides).issubset(segments):
+        raise ValueError("子轮种子必须与原周期和折相对应")
+    for expressions in overrides.values():
+        if not isinstance(expressions, list) or len(expressions) > budget["candidates_per_fold"]:
+            raise ValueError("子轮种子数不能超过本折预算")
+        for expression in expressions:
+            _version(expression, allowed_fields)
     if manifest.get("universe_type", "fixed_user_selection") != "fixed_user_selection":
         raise ValueError("Alpha-GPT 搜索需要受管固定股票池")
     if certification == "synthetic" and manifest.get("is_synthetic") is not True:
@@ -160,11 +170,12 @@ def freeze_alpha_search(
         "maturity": RULES,
         "certification": certification,
         "model": model,
+        **({"seed_overrides": overrides} if overrides else {}),
         **_bindings(config, frozen, evidence),
     }
 
 
-def _builtin_seeds(plan):
+def _builtin_seeds(plan, *, segment=None):
     configured = set(plan["field_names"])
     standard = [
         TEMPLATES[family].format(window=window) for family in TEMPLATES for window in WINDOWS if "close" in configured
@@ -178,7 +189,7 @@ def _builtin_seeds(plan):
         standard = [financial, *standard]
         if "adjusted_close" in configured:
             standard.insert(1, financial + " + adjusted_close / lag(adjusted_close, 5) - 1")
-    ordered = [*plan["seeds"], *standard, *variations]
+    ordered = [*plan.get("seed_overrides", {}).get(segment, plan["seeds"]), *standard, *variations]
     if not ordered:
         ordered = [f"rolling_mean({field}, {window})" for field in plan["field_names"] for window in (2, 3, 5)]
     return ordered
@@ -273,7 +284,7 @@ def _search_fold(
         return {**base, "status": "no_qualified_candidate", "reason": "insufficient_mature_labels"}
     if plan["mode"] == "transformer" and proposer_factory is None:
         return {**base, "status": "failed", "reason": "model_unavailable"}
-    seeds = _builtin_seeds(plan)
+    seeds = _builtin_seeds(plan, segment=f"{horizon}:{number}")
     allowed_fields = set(plan["field_names"])
     scores = {}
     accepted = set()
@@ -554,6 +565,7 @@ def run_alpha_search(
         min_valid_days=plan["min_valid_days"],
         certification=plan["certification"],
         model=plan["model"],
+        seed_overrides=plan.get("seed_overrides"),
     )
     if expected != plan:
         raise ValueError("搜索计划与冻结行情、财务、预算或运行版本不一致")

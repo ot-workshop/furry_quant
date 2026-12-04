@@ -10,7 +10,9 @@ import numpy as np
 import pandas as pd
 from sqlalchemy import select, text
 
+from finance_quant.application.forward_registration import forward_endpoints
 from finance_quant.application.research_requests import lookup_snapshot_meta
+from finance_quant.data.financials import FinancialBinding, financial_root
 from finance_quant.data.market import SCORE_SNAPSHOT_PREFIX, load_frozen_snapshot
 from finance_quant.data.symbols import to_qlib
 from finance_quant.persistence.forward import (
@@ -25,8 +27,12 @@ from finance_quant.persistence.forward import (
 from finance_quant.persistence.schema import forward_attempt, forward_registration
 from finance_quant.persistence.tasks import PgTaskStore, lock_submissions
 from finance_quant.provenance import source_provenance
+from finance_quant.research.alpha_horizons import HORIZON_RULES_VERSION
+from finance_quant.research.fundamentals import load_fundamentals
+from finance_quant.research.manual_formula import ExpressionVersion, read_formula_version
 from finance_quant.research.market_factors import calculate_factor_values
 from finance_quant.research.registry import FactorConfig, FactorSpec
+from finance_quant.research.rolling_maturity import causal_scores
 from finance_quant.task_contracts import FORWARD_SCORE_MODE, TaskConflict
 
 LOGGER = logging.getLogger(__name__)
@@ -53,7 +59,15 @@ def _frozen_schedule(row: dict) -> tuple[tuple[date, ...], datetime]:
     if sessions != tuple(sorted(set(sessions))) or signal not in sessions:
         raise ScoreInputError("frozen-calendar-mismatch")
     position = sessions.index(signal)
-    if sessions[position + 1 : position + 3] != (row["entry_date"], row["exit_date"]):
+    strategy = row["strategy_rules"]
+    horizon = strategy.get("horizon")
+    if horizon is None:
+        endpoints = sessions[position + 1 : position + 3]
+    else:
+        if strategy.get("horizon_rules") != HORIZON_RULES_VERSION or not isinstance(horizon, dict):
+            raise ScoreInputError("frozen-calendar-mismatch")
+        endpoints = forward_endpoints(sessions, signal, horizon["id"])
+    if endpoints != (row["entry_date"], row["exit_date"]):
         raise ScoreInputError("frozen-calendar-mismatch")
     return sessions, datetime.combine(row["entry_date"], time(9, 15), tzinfo=SHANGHAI)
 
@@ -180,7 +194,7 @@ def _price_evidence(section: pd.DataFrame) -> bool:
     return bool((np.isfinite(prices) & (prices > 0)).all())
 
 
-def _compute_score(row: dict, sessions: tuple[date, ...], market, benchmark, calendar) -> dict:
+def _compute_score(row: dict, sessions: tuple[date, ...], market, benchmark, calendar, *, data_root=None) -> dict:
     signal = pd.Timestamp(row["signal_date"])
     frozen_dates = pd.DatetimeIndex(sessions)
     dates = _market_dates(calendar)
@@ -208,6 +222,8 @@ def _compute_score(row: dict, sessions: tuple[date, ...], market, benchmark, cal
         raise ScoreInputError("frozen-pool-mismatch")
     if not market["instrument"].isin(instruments).all():
         raise ScoreInputError("score-pool-mismatch")
+    if row["factor"] == "expression":
+        return _compute_formula_score(row, frozen_dates, signal, market, instruments, data_root)
     spec = FactorSpec("momentum", 1.0, row["factor_window"])
     if (
         row["factor"] != spec.name
@@ -264,6 +280,59 @@ def _compute_score(row: dict, sessions: tuple[date, ...], market, benchmark, cal
     return {"pool_size": row["pool_size"], "top_k": row["top_k"], "scores": scores, "candidate_codes": candidates}
 
 
+def _compute_formula_score(row, sessions, signal, market, instruments, data_root):
+    rules = row["strategy_rules"]
+    candidate = rules["alpha_candidate"]
+    version = read_formula_version(candidate["formula_version"])
+    if (
+        not isinstance(version, ExpressionVersion)
+        or version.id != rules["factor_parameters"]["formula_id"]
+        or version.expression.lookback != row["factor_window"]
+        or rules["tie_break"] != "code_ascending"
+    ):
+        raise ScoreInputError("frozen-factor-mismatch")
+    financials = None
+    if version.expression.financial_fields:
+        pin = candidate.get("financials")
+        if not pin or data_root is None:
+            raise ScoreInputError("missing-financial-binding")
+        binding = FinancialBinding.from_dict(financial_root(data_root), pin)
+        if binding.as_dict() != pin:
+            raise ScoreInputError("financial-binding-mismatch")
+        financials = load_fundamentals(binding, row["pool_codes"])
+    through = signal.strftime("%Y-%m-%d")
+    values = causal_scores(market, sessions, tuple(instruments), through, version, financials=financials)
+    signal_rows = market.loc[market.date.eq(signal)].set_index("instrument")
+    scores = []
+    for instrument, code in instruments.items():
+        score = values.get((through, instrument))
+        state = (
+            signal_rows.loc[instrument, "is_suspended"]
+            if ("is_suspended" in signal_rows and instrument in signal_rows.index)
+            else None
+        )
+        reasons = []
+        if not isinstance(state, (bool, np.bool_)):
+            reasons.append("missing-trading-state")
+        if score is None or not np.isfinite(score):
+            reasons.append("missing-formula-score")
+            score = None
+        scores.append(
+            {
+                "code": code,
+                "formula_score": score,
+                "is_suspended": bool(state) if state is not None else None,
+                "reasons": reasons,
+            }
+        )
+    candidates = None
+    if all(not item["reasons"] for item in scores):
+        direction = -1 if row["factor_direction"] == "high" else 1
+        ordered = sorted(scores, key=lambda item: (direction * item["formula_score"], item["code"]))
+        candidates = [item["code"] for item in ordered[: row["top_k"]]]
+    return {"pool_size": row["pool_size"], "top_k": row["top_k"], "scores": scores, "candidate_codes": candidates}
+
+
 def run_forward_score(store: PgTaskStore, task: dict, data_root: Path) -> None:
     identifier = task["id"]
     try:
@@ -305,7 +374,11 @@ def run_forward_score(store: PgTaskStore, task: dict, data_root: Path) -> None:
             "registration_sha256": row["confirmed_evidence_sha256"],
             "signal_date": row["signal_date"].isoformat(),
             "score_snapshot": binding,
-            **_compute_score(row, sessions, market, benchmark, calendar),
+            **(
+                _compute_score(row, sessions, market, benchmark, calendar, data_root=data_root)
+                if row["factor"] == "expression"
+                else _compute_score(row, sessions, market, benchmark, calendar)
+            ),
         }
         if evidence["candidate_codes"] is None:
             fail_forward_task(store, identifier, "incomplete-score", kind="score", evidence=evidence)

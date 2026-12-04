@@ -1,0 +1,172 @@
+"""Alpha-GPT sessions reserve, advance and stop their real PostgreSQL queue tasks."""
+
+import os
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+import pytest
+from test_postgres_runtime import engine as engine
+
+from finance_quant.application.alpha_sessions import (
+    advance_sessions,
+    cancel_session,
+    create_session,
+    get_session,
+    submit_round,
+)
+from finance_quant.persistence.alpha_sessions import cancelled_task
+from finance_quant.persistence.tasks import PgTaskStore
+from finance_quant.task_contracts import TaskConflict
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("FINANCE_QUANT_TEST_POSTGRES") != "1", reason="requires isolated PostgreSQL"
+)
+
+SEARCH = {
+    "horizon_ids": ["d1"],
+    "folds": [
+        {"test": ["2024-07-01", "2024-08-01"]},
+        {"test": ["2025-07-01", "2025-08-01"]},
+    ],
+    "budget": {"candidates_per_fold": 2, "seconds_per_fold": 20, "total_seconds": 40},
+    "seeds": ["close / lag(close, 5) - 1"],
+    "field_names": ["close"],
+    "mode": "mutation",
+}
+
+
+def prepare(_, search):
+    return {"name": "test alpha search"}, {"mode": "alpha_search", "plan": search}
+
+
+def make_session(engine, *, autonomous=True, rounds=2, key="session-test"):
+    with engine.connect() as connection:
+        return create_session(
+            connection,
+            {
+                "intent": "固定池",
+                "autonomous": autonomous,
+                "budget": {
+                    "max_rounds": rounds,
+                    "max_proposals": 4 * rounds,
+                    "max_model_calls": 0,
+                    "max_search_seconds": 40 * rounds,
+                },
+            },
+            key,
+        )["session_id"]
+
+
+def submit(engine, store, session_id, body, key):
+    with engine.connect() as connection:
+        return submit_round(connection, SimpleNamespace(store=store), session_id, body, key, prepare=prepare)
+
+
+def read(engine, store, session_id):
+    with engine.connect() as connection:
+        return get_session(connection, store, session_id)
+
+
+def result(plan, *, sealed):
+    winner = "formula-example"
+    return {
+        "alpha_search": {
+            "plan": plan,
+            "holdout_state": "sealed" if sealed else "evaluated",
+            "selection_sha256": "0" * 64,
+            "usage": {"proposals": 1, "model_calls": 0, "search_seconds": 2},
+            "horizons": [
+                {
+                    "horizon_id": "d1",
+                    "status": "selected" if sealed else "completed",
+                    "folds": [
+                        {
+                            "fold": 1,
+                            "winner": winner,
+                            "attempts": [{"formula_id": winner, "expression": plan["seeds"][0]}],
+                        }
+                    ],
+                }
+            ],
+        }
+    }
+
+
+def test_auto_advance_is_atomic_and_keeps_parent_seal(engine, tmp_path):
+    store = PgTaskStore(tmp_path, engine=engine)
+    identifier = make_session(engine)
+    body = {"search": SEARCH, "retrieval": [{"document": "study-v1"}]}
+    with ThreadPoolExecutor(2) as workers:
+        futures = [workers.submit(submit, engine, store, identifier, body, "round-first") for _ in range(2)]
+        first, replay = [future.result() for future in futures]
+    assert first["task_id"] == replay["task_id"]
+    assert first["plan"]["selection_only"]
+    with pytest.raises(TaskConflict):
+        submit(engine, store, identifier, {**body, "feedback": "changed"}, "round-first")
+    assert store.claim() == first["task_id"]
+    sealed = result(SEARCH, sealed=True)
+    store.finish(first["task_id"], "succeeded", result=sealed)
+    # A different worker or a restarted supervisor can settle the committed result.
+    restored = PgTaskStore(tmp_path, engine=engine)
+    with ThreadPoolExecutor(2) as workers:
+        futures = [workers.submit(advance_sessions, restored) for _ in range(2)]
+        for future in futures:
+            future.result()
+    session = read(engine, restored, identifier)
+    assert len(session["rounds"]) == 2
+    parent, child = session["rounds"]
+    assert parent["task"]["result"] == sealed and parent["status"] == "selected"
+    assert child["parent_round_id"] == parent["round_id"]
+    assert child["plan"]["automatic"]
+    assert child["plan"]["changes"]["seed_overrides"]["before"] is None
+    assert set(child["plan"]["search"]["seed_overrides"]) == {"d1:1"}
+    assert child["plan"]["retrieval"] == body["retrieval"]
+    assert not child["plan"]["selection_only"]
+    assert set(session["remaining"].values()) == {0}
+    assert restored.claim() == child["task_id"]
+    restored.finish(child["task_id"], "succeeded", result=result(child["plan"]["search"], sealed=False))
+    advance_sessions(restored)
+    assert read(engine, restored, identifier)["rounds"][1]["status"] == "completed"
+    with pytest.raises(TaskConflict):
+        submit(engine, restored, identifier, {"search": SEARCH, "parent_round_id": child["round_id"]}, "round-third")
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+def test_cancel_preserves_terminal_state_and_suppresses_late_holdout(engine, tmp_path, claimed):
+    store = PgTaskStore(tmp_path, engine=engine)
+    identifier = make_session(engine)
+    first = submit(engine, store, identifier, {"search": SEARCH}, "round-first")
+    if claimed:
+        assert store.claim() == first["task_id"]
+    with engine.connect() as connection:
+        cancelled = cancel_session(connection, store, identifier)
+    assert cancelled["cancelled_at"]
+    if claimed:
+        with engine.connect() as connection:
+            assert cancelled_task(connection, first["task_id"])
+        store.finish(first["task_id"], "succeeded", result=result(SEARCH, sealed=False))
+    advance_sessions(store)
+    session = read(engine, store, identifier)
+    assert len(session["rounds"]) == 1
+    assert session["rounds"][0]["status"] == "cancelled"
+    assert session["rounds"][0]["task"]["result"] is None
+
+
+def test_manual_child_can_change_constraints_and_marks_reused_holdout(engine, tmp_path):
+    store = PgTaskStore(tmp_path, engine=engine)
+    identifier = make_session(engine, autonomous=False)
+    root = submit(engine, store, identifier, {"search": SEARCH}, "round-first")
+    assert store.claim() == root["task_id"]
+    store.finish(root["task_id"], "succeeded", result=result(SEARCH, sealed=False))
+    advance_sessions(store)
+    updated = {**SEARCH, "seeds": ["volume / rolling_mean(volume, 5)"]}
+    child = submit(
+        engine,
+        store,
+        identifier,
+        {"search": updated, "parent_round_id": root["round_id"], "feedback": {"candidate_id": "formula-example"}},
+        "round-feedback",
+    )
+    assert child["plan"]["historical_replay"]
+    assert child["plan"]["changes"]["seeds"] == {"before": SEARCH["seeds"], "after": updated["seeds"]}
+    assert read(engine, store, identifier)["rounds"][0]["plan"]["search"] == SEARCH

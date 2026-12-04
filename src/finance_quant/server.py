@@ -21,6 +21,7 @@ from sqlalchemy import text
 
 from finance_quant import paths as locations
 from finance_quant.api import create_app
+from finance_quant.application.alpha_sessions import advance_sessions
 from finance_quant.application.data_updates import enqueue_due, pause
 from finance_quant.application.formula_drafts import FormulaDraftInference
 from finance_quant.application.formula_search import search_failure_result
@@ -182,12 +183,16 @@ def consume(store, root, runs, data, stop, lock_connection):
 
     log = logging.getLogger(__name__)
     next_schedule = 0.0
+    next_alpha = 0.0
     while not stop.is_set():
         lock_connection.execute(text("SELECT 1"))
         lock_connection.commit()
         if time.monotonic() >= next_schedule:
             enqueue_due(store, data)
             next_schedule = time.monotonic() + 60
+        if isinstance(store, PgTaskStore) and time.monotonic() >= next_alpha:
+            advance_sessions(store)
+            next_alpha = time.monotonic() + 1
         identifier = store.claim()
         if not identifier:
             stop.wait(0.5)

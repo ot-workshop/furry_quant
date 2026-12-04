@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Identity,
     Index,
     Integer,
@@ -16,6 +17,7 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -239,6 +241,54 @@ research_task = Table(
     ),
 )
 Index("ix_task_queue", research_task.c.status, research_task.c.created_at)
+
+
+alpha_session = Table(
+    "alpha_session",
+    metadata,
+    Column("id", String(40), primary_key=True),
+    Column("idempotency_key", String(80), nullable=False, unique=True),
+    Column("request_sha256", String(64), nullable=False),
+    Column("configuration", JSONB, nullable=False),
+    timestamp("created_at", nullable=False, server_default=func.now()),
+    timestamp("cancelled_at"),
+)
+
+alpha_round = Table(
+    "alpha_round",
+    metadata,
+    Column("id", String(70), primary_key=True),
+    Column("session_id", String(40), ForeignKey("alpha_session.id"), nullable=False),
+    Column("parent_id", String(70)),
+    Column("ordinal", Integer, nullable=False),
+    Column("idempotency_key", String(80), nullable=False),
+    Column("request_sha256", String(64), nullable=False),
+    Column("task_id", String(40), ForeignKey("research_task.id"), nullable=False, unique=True),
+    Column("plan", JSONB, nullable=False),
+    Column("reservation", JSONB, nullable=False),
+    timestamp("created_at", nullable=False, server_default=func.now()),
+    timestamp("settled_at"),
+    Column("outcome", String(36)),
+    UniqueConstraint("session_id", "id", name="uq_alpha_round_session_id"),
+    UniqueConstraint("session_id", "ordinal", name="uq_alpha_round_ordinal"),
+    UniqueConstraint("session_id", "idempotency_key", name="uq_alpha_round_key"),
+    ForeignKeyConstraint(
+        ("session_id", "parent_id"), ("alpha_round.session_id", "alpha_round.id"), name="fk_alpha_round_parent"
+    ),
+    CheckConstraint("ordinal > 0", name="ck_alpha_round_ordinal"),
+)
+Index("ix_alpha_round_unsettled", alpha_round.c.session_id, postgresql_where=alpha_round.c.settled_at.is_(None))
+
+alpha_session_event = Table(
+    "alpha_session_event",
+    metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("session_id", String(40), ForeignKey("alpha_session.id"), nullable=False, index=True),
+    Column("round_id", String(70), ForeignKey("alpha_round.id")),
+    Column("event", String(24), nullable=False),
+    Column("detail", JSONB, nullable=False),
+    timestamp("created_at", nullable=False, server_default=func.now()),
+)
 
 update_partition = Table(
     "update_partition",

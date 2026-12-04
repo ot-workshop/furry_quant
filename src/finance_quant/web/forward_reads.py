@@ -33,7 +33,13 @@ from finance_quant.task_contracts import FORWARD_VERIFY_MODE
 
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
-_SCORE_REASONS = ("missing-warmup", "missing-price", "missing-trading-state", "nonfinite-momentum")
+_SCORE_REASONS = (
+    "missing-warmup",
+    "missing-price",
+    "missing-trading-state",
+    "nonfinite-momentum",
+    "missing-formula-score",
+)
 _LABEL_REASONS = ("nonfinite-return",) + tuple(
     f"{phase}-{reason}"
     for phase in ("entry", "exit")
@@ -324,6 +330,11 @@ def registration_detail(connection: Connection, registration_id: str) -> dict | 
         "state": state,
         "pool_codes": row["pool_codes"] if confirmed else None,
         "holding_sessions": holding_sessions if type(holding_sessions) is int and holding_sessions > 0 else None,
+        **(
+            {"horizon": strategy["horizon"], "alpha_candidate": strategy["alpha_candidate"]}
+            if confirmed and isinstance(strategy, dict) and "horizon" in strategy
+            else {}
+        ),
         "confirmed": confirmed,
         "confirmed_at": row["confirmed_at"] if confirmed else None,
         "score_deadline_at": score_deadline,
