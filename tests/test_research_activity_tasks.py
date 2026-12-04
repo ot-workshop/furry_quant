@@ -1,9 +1,16 @@
+from datetime import datetime, timedelta, timezone
+from itertools import count
+
 from fastapi.testclient import TestClient
 
+from support import fakes
 from support.fakes import MemoryTaskStore, make_app, make_service
 
 
-def test_research_activity_filters_before_selecting_recent_tasks(tmp_path):
+def test_research_activity_filters_before_selecting_recent_tasks(tmp_path, monkeypatch):
+    origin = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    ticks = count()
+    monkeypatch.setattr(fakes, "_now", lambda: (origin + timedelta(microseconds=next(ticks))).isoformat())
     store = MemoryTaskStore()
     regular = store.create({"name": "Older research"}, {}, "older-research")
     assert store.claim() == regular["id"]
