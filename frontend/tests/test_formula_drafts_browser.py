@@ -59,7 +59,7 @@ def test_research_idea_to_editable_formula(engine, library, tmp_path, browser, w
         else:
             menu = page.locator(".app-sider")
         library_link = menu.get_by_role("link", name="公式库", exact=True)
-        entry_link = menu.get_by_role("link", name="中文转公式", exact=True)
+        entry_link = menu.get_by_role("link", name="文字转因子", exact=True)
         expect(entry_link).to_be_visible()
         if mobile:
             assert entry_link.bounding_box()["height"] >= 44
@@ -71,7 +71,7 @@ def test_research_idea_to_editable_formula(engine, library, tmp_path, browser, w
             expect(entry_link).to_be_focused()
             page.keyboard.press("Enter")
         expect(page).to_have_url(origin + FROM_TEXT)
-        title = page.get_by_role("heading", name="中文转公式", exact=True)
+        title = page.get_by_role("heading", name="文字转因子", exact=True)
         expect(title).to_be_focused()
         if mobile:
             expect(menu).not_to_be_visible()
@@ -348,7 +348,7 @@ def test_unconfigured_model_keeps_handwriting_available(engine, library, tmp_pat
             name.fill("保留的手写公式")
             button(page, "校验表达式").press("Enter")
             expect(page.get_by_text("表达式校验通过", exact=True)).to_be_visible()
-            page.get_by_role("link", name="中文转公式", exact=True).press("Enter")
+            page.get_by_role("link", name="文字转因子", exact=True).press("Enter")
             expect(description).to_have_value(MEAN_IDEA)
             expression = page.get_by_role("textbox", name="表达式", exact=True)
             expect(expression).to_have_value("close")

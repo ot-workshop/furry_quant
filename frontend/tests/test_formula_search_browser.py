@@ -55,7 +55,7 @@ def open_from_dashboard(page, origin, mobile):
         assert link.bounding_box()["height"] >= 44
         link.tap()
     else:
-        nav.get_by_role("link", name="中文转公式", exact=True).focus()
+        nav.get_by_role("link", name="文字转因子", exact=True).focus()
         page.keyboard.press("Tab")
         expect(link).to_be_focused()
         page.keyboard.press("Enter")

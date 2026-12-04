@@ -33,11 +33,9 @@
   font-weight: 600;
 }
 
-.formula-entry-link {
-  display: inline-flex;
-  align-items: center;
+.formula-header-actions .ant-btn {
   min-height: 44px;
-  padding-inline: 4px;
+  white-space: nowrap;
 }
 
 .formula-draft-body,

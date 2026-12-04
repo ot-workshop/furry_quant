@@ -87,7 +87,7 @@ export default function FormulaLibraryPage({
   return (
     <>
       <PageHeader
-        title={draft ? "中文转公式" : "公式库"}
+        title={draft ? "文字转因子" : "公式库"}
         headingRef={(heading) => focusNavigationHeading(heading)}
         extra={
           id ? (
@@ -98,13 +98,14 @@ export default function FormulaLibraryPage({
               新建公式
             </Button>
           ) : draft ? null : (
-            <AppLink
-              to={paths.formulaFromText()}
-              focusHeading
-              className="formula-entry-link"
-            >
-              中文转公式
-            </AppLink>
+            <Flex gap={8} wrap className="formula-header-actions">
+              <AppLink to={paths.formulaHelp()} button={{}} focusHeading>
+                使用说明
+              </AppLink>
+              <AppLink to={paths.formulaFromText()} button={{}} focusHeading>
+                文字转因子
+              </AppLink>
+            </Flex>
           )
         }
       />

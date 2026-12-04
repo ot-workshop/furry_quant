@@ -42,7 +42,7 @@ ADDED = {
     "/backtests/removed-fixture": "已移出测试回测",
     "/formulas": "公式库",
     "/formulas/missing?revision=1": "公式库",
-    "/factor-build/from-text": "中文转公式",
+    "/factor-build/from-text": "文字转因子",
     "/factor-build/generate": "自动生成候选",
     "/forward-registrations": "前瞻登记",
     "/forward-registrations/new": "新建前瞻登记",
