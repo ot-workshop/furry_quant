@@ -285,7 +285,9 @@ def _search_fold(
         return {**base, "status": "no_qualified_candidate", "reason": "insufficient_mature_labels"}
     if plan["mode"] == "transformer" and proposer_factory is None:
         return {**base, "status": "failed", "reason": "model_unavailable"}
-    seeds = _builtin_seeds(plan, segment=f"{horizon}:{number}")
+    segment = f"{horizon}:{number}"
+    seeds = _builtin_seeds(plan, segment=segment)
+    configured_seeds = plan.get("seed_overrides", {}).get(segment, plan["seeds"])
     allowed_fields = set(plan["field_names"])
     scores = {}
     accepted = set()
@@ -303,10 +305,12 @@ def _search_fold(
                     break
                 attempt = {"slot": slot, "reward": None, "formula_id": None, "status": "rejected"}
                 try:
-                    from_model = proposer is not None and slot > len(plan["seeds"])
+                    from_model = proposer is not None and slot > len(configured_seeds)
                     if from_model:
                         model_calls += 1
                         proposal = proposer.propose(slot, attempts, deadline=deadline)
+                    elif slot <= len(configured_seeds):
+                        proposal = {"expression": configured_seeds[slot - 1], "parent_id": None, "operator": "seed"}
                     else:
                         proposal = _builtin_proposal(plan, seeds, slot, attempts)
                     expression = proposal["expression"]

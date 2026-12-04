@@ -20,6 +20,7 @@ import {
 import { useApiResource } from "../hooks/useApiResource";
 import { formatDuration, formatNumber, formatPercent } from "../utils/format";
 import { describeTaskFailure } from "../utils/taskFailure";
+import AlphaSessionPage from "./AlphaSessionPage";
 import AlphaSearchPage, { alphaMode, AlphaModeLinks } from "./AlphaSearchPage";
 import { FormulaPreviewValues } from "./FormulaPreviewValues";
 import "./formulaLibrary.css";
@@ -67,11 +68,14 @@ export default function FormulaSearchPage({
   taskId,
   previewId,
   searchMode,
+  sessionId,
 }: {
   taskId: string | null;
   previewId: string | null;
   searchMode?: string | null;
+  sessionId?: string | null;
 }) {
+  if (sessionId) return <AlphaSessionPage id={sessionId === "new" ? undefined : sessionId} />;
   const mode = alphaMode(searchMode ?? null);
   if (mode)
     return <AlphaSearchPage key={taskId ?? mode} mode={mode} taskId={taskId} />;
@@ -91,6 +95,7 @@ export default function FormulaSearchPage({
         <SearchTask key={taskId} id={taskId} previewId={previewId} />
       ) : (
         <>
+          <AppLink to={paths.alphaSession()} button={{ type: "primary" }} focusHeading>新建或打开研究会话</AppLink>
           <AlphaModeLinks />
           <SearchForm />
         </>

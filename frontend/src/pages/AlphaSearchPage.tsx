@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Alert, Button, Card, Flex, Input, InputNumber, Select } from "antd";
 import {
   alphaSearchApi,
@@ -87,9 +87,16 @@ export default function AlphaSearchPage({
 
 type Options = NonNullable<Awaited<ReturnType<typeof alphaSearchApi.options>>>;
 
-function AlphaForm({ mode }: { mode: AlphaMode }) {
+type AlphaFormProps = {
+  mode: AlphaMode;
+  initial?: AlphaSearchRequest;
+  onSubmit?: (body: AlphaSearchRequest) => void;
+  seedPanel?: (fields: string[], apply: (items: string[]) => void) => ReactNode;
+};
+
+export function AlphaForm({ mode, initial, onSubmit, seedPanel }: AlphaFormProps) {
   const data = useApiResource(alphaSearchApi.options, []);
-  const [snapshotId, setSnapshotId] = useState<string>();
+  const [snapshotId, setSnapshotId] = useState(initial?.snapshot_id);
   if (data.error)
     return <ErrorState message={data.error} onRetry={data.reload} />;
   if (!data.data) return <Loading rows={4} />;
@@ -129,6 +136,9 @@ function AlphaForm({ mode }: { mode: AlphaMode }) {
             snapshot={snapshot}
             mode={mode}
             available={modeOption?.available === true}
+            initial={snapshot.id === initial?.snapshot_id ? initial : undefined}
+            onSubmit={onSubmit}
+            seedPanel={seedPanel}
           />
         ) : (
           <Alert
@@ -147,26 +157,28 @@ function AlphaParameters({
   snapshot,
   mode,
   available,
-}: {
+  initial,
+  onSubmit,
+  seedPanel,
+}: AlphaFormProps & {
   options: Options;
   snapshot: AlphaSnapshot;
-  mode: AlphaMode;
   available: boolean;
 }) {
   const { limits, horizons } = options;
-  const [codes, setCodes] = useState(snapshot.codes.slice(0, limits.max_codes));
-  const [fields, setFields] = useState(snapshot.fields);
-  const [seeds, setSeeds] = useState("");
-  const [selectedHorizon, setSelectedHorizon] = useState(horizons[0]?.id ?? "");
-  const [folds, setFolds] = useState(snapshot.defaults);
+  const [codes, setCodes] = useState(initial ? initial.codes.filter((code) => snapshot.codes.includes(code)) : snapshot.codes.slice(0, limits.max_codes));
+  const [fields, setFields] = useState(initial ? initial.fields.filter((field) => snapshot.fields.includes(field)) : snapshot.fields);
+  const [seeds, setSeeds] = useState(initial?.seeds.join("\n") ?? "");
+  const [selectedHorizon, setSelectedHorizon] = useState(initial?.horizon_ids.length === 5 ? "all" : initial?.horizon_ids[0] ?? horizons[0]?.id ?? "");
+  const [folds, setFolds] = useState(initial?.folds ?? snapshot.defaults);
   const [candidateCount, setCandidateCount] = useState(
-    Math.min(6, limits.candidate_count),
+    initial?.candidate_count ?? Math.min(6, limits.candidate_count),
   );
   const [foldSeconds, setFoldSeconds] = useState(
-    Math.min(180, limits.fold_seconds),
+    initial?.fold_seconds ?? Math.min(180, limits.fold_seconds),
   );
   const [totalSeconds, setTotalSeconds] = useState(
-    Math.min(folds.length * foldSeconds, limits.total_seconds),
+    initial?.total_seconds ?? Math.min(folds.length * foldSeconds, limits.total_seconds),
   );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -231,6 +243,11 @@ function AlphaParameters({
       setError("请在允许的范围内选择股票、计算字段和持有周期。");
       return;
     }
+    if (onSubmit) {
+      setError(null);
+      onSubmit(request);
+      return;
+    }
     const payload = JSON.stringify(request);
     if (submission.current?.payload !== payload)
       submission.current = { payload, key: newIdempotencyKey("alpha-search") };
@@ -289,6 +306,10 @@ function AlphaParameters({
           onChange={setFields}
           maxTagCount="responsive"
         />
+        {seedPanel?.(fields, (items) => {
+          setSeeds(items.join("\n"));
+          setCandidateCount((current) => Math.max(current, items.length));
+        })}
         <label htmlFor="alpha-seeds">种子公式（每行一条）</label>
         <Input.TextArea
           id="alpha-seeds"
@@ -376,6 +397,7 @@ function AlphaParameters({
           <label>
             每档每折候选数
             <InputNumber
+              aria-label="每档每折候选数"
               value={candidateCount}
               min={1}
               max={limits.candidate_count}
@@ -386,6 +408,7 @@ function AlphaParameters({
           <label>
             每档每折限时（秒）
             <InputNumber
+              aria-label="每档每折限时（秒）"
               value={foldSeconds}
               min={1}
               max={limits.fold_seconds}
@@ -396,6 +419,7 @@ function AlphaParameters({
           <label>
             总限时（秒）
             <InputNumber
+              aria-label="总限时（秒）"
               value={totalSeconds}
               min={1}
               max={limits.total_seconds}
@@ -420,7 +444,7 @@ function AlphaParameters({
             loading={pending}
             disabled={!available}
           >
-            开始搜索
+            {onSubmit ? "检查本轮设置" : "开始搜索"}
           </Button>
         </Flex>
       </Flex>

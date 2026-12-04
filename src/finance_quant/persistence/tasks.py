@@ -408,9 +408,6 @@ class PgTaskStore:
             if result and result.get("purge_id"):
                 values["message"] = "已彻底删除"
 
-        if status == "cancelled":
-            statement = statement.where(task.c.execution["mode"].astext == ALPHA_SEARCH_MODE)
-
         def finish_in(connection):
             terminal = values
             if cancelled_task(connection, identifier, lock=True):
@@ -439,6 +436,8 @@ class PgTaskStore:
                     attempt_status = "failed" if status == "failed" else "interrupted"
                     self._close_forward_attempt(connection, identifier, kind, attempt_status, error or f"task-{status}")
             statement = update(task).where(task.c.id == identifier, task.c.status == "running").values(**terminal)
+            if status == "cancelled":
+                statement = statement.where(task.c.execution["mode"].astext == ALPHA_SEARCH_MODE)
             self._require_single_row(connection.execute(statement))
 
         if connection is not None:
