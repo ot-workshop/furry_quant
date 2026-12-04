@@ -470,7 +470,10 @@ function RoundEditor({
             条 · 总限时 {confirm.total_seconds} 秒
           </p>
           <p>
-            引用 {selection.items.length} 条 · 种子 {confirm.seeds.length} 条
+            {session.autonomous && !selection.items.length
+              ? "提交时自动检索已核准资料"
+              : `引用 ${selection.items.length} 条`}{" "}
+            · 种子 {confirm.seeds.length} 条
           </p>
           {confirm.seeds.length ? (
             <ul>
@@ -710,6 +713,15 @@ function RoundDetail({
         ) : null}
         {round.plan.feedback.text ? (
           <p>反馈 {round.plan.feedback.text}</p>
+        ) : null}
+        {round.plan.hypothesis ? (
+          <p>待验证假设 {round.plan.hypothesis.text}</p>
+        ) : null}
+        {round.plan.retrieval?.method === "automatic" ? (
+          <p>
+            自动检索「{round.plan.retrieval.query}」 · 采用{" "}
+            {round.plan.retrieval.items.length} 条引用
+          </p>
         ) : null}
         {round.parent_round_id ? (
           <details className="formula-search-evidence">

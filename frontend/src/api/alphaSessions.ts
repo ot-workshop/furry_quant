@@ -59,7 +59,12 @@ export interface AlphaRound {
   settled_at: string | null;
   plan: {
     feedback: RoundFeedback;
-    retrieval: { query: string; items: Citation[] } | null;
+    retrieval: {
+      query: string;
+      items: Citation[];
+      method?: "selected" | "automatic";
+    } | null;
+    hypothesis?: { text: string; parent_selection_sha256: string | null };
     changes: Record<string, { before: unknown; after: unknown }>;
     historical_replay: boolean;
     automatic: boolean;

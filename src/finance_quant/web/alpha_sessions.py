@@ -6,7 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from finance_quant.application.alpha_forward import confirm_candidate
-from finance_quant.application.alpha_retrieval import propose_seeds, search_references, verify_references
+from finance_quant.application.alpha_retrieval import propose_seeds, review_round_context, search_references
 from finance_quant.application.alpha_sessions import (
     cancel_session,
     create_session,
@@ -110,7 +110,7 @@ def alpha_sessions_router(service) -> APIRouter:
                 document,
                 key,
                 prepare=_prepare_round,
-                verify_retrieval=verify_references,
+                review_context=review_round_context,
             ),
         )
 

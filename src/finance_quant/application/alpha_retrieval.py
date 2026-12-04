@@ -14,8 +14,14 @@ from finance_quant.task_contracts import TaskConflict
 DOC_ROOT = Path(__file__).resolve().parents[3] / "docs"
 PUBLIC_SOURCE = "https://github.com/ot-workshop/furry_quant/blob/master/"
 APPROVED_DOCS = {
-    "factor-library": ("日频因子库", "factor-library.md", "## 指标口径"),
-    "lookahead-audit": ("可用时点和未来函数", "lookahead-audit.md", "## 基本原则"),
+    "factor-library": ("日频因子库", "factor-library.md", "## 指标口径", None),
+    "lookahead-audit": ("可用时点和未来函数", "lookahead-audit.md", "## 基本原则", None),
+    "alpha-gpt-paper": (
+        "Alpha-GPT 论文（EMNLP 2025）",
+        "alpha-gpt-reference.md",
+        "## 摘要摘录",
+        "https://aclanthology.org/2025.emnlp-demos.14/",
+    ),
 }
 TOKENS = re.compile(r"[a-z_0-9][a-z_0-9-]*|[\u3040-\u30ff\u3400-\u9fff]")
 
@@ -34,7 +40,7 @@ def _citation(document_id, title, location, source, version, text):
 
 def reference_catalog():
     citations = []
-    for identifier, (title, filename, section) in APPROVED_DOCS.items():
+    for identifier, (title, filename, section, source) in APPROVED_DOCS.items():
         try:
             document = (DOC_ROOT / filename).read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -44,7 +50,12 @@ def reference_catalog():
         paragraphs = [part.strip() for part in body.split("\n\n") if part.strip()]
         citations.extend(
             _citation(
-                identifier, title, f"{section[3:]} · 段落 {index}", PUBLIC_SOURCE + f"docs/{filename}", version, text
+                identifier,
+                title,
+                f"{section[3:]} · 段落 {index}",
+                source or PUBLIC_SOURCE + f"docs/{filename}",
+                version,
+                text,
             )
             for index, text in enumerate(paragraphs, 1)
             if len(text) <= 2200
@@ -110,6 +121,31 @@ def verify_references(selection):
             raise TaskConflict("所选引用版本已变化或不在本次检索中，请重新检索")
         result.append(row)
     return {"query": query, "items": result}
+
+
+def autonomous_context(intent, fields, retrieval, *, parent_selection_sha256=None):
+    if retrieval["items"] and retrieval.get("method") != "automatic":
+        retrieval = {**retrieval, "method": "selected"}
+    else:
+        query = retrieval["query"] or f"Alpha-GPT {intent}".strip()[:1000]
+        result = search_references(query)
+        by_document = {}
+        for item in result["items"]:
+            by_document.setdefault(item["document_id"], item)
+        retrieval = {"query": query, "items": list(by_document.values())[:3], "method": "automatic"}
+
+    proposal = propose_seeds({"intent": intent, "fields": fields, "autonomous": True})
+    text = proposal["hypothesis"]
+    if parent_selection_sha256 is not None:
+        text = f"{text}：按本轮预算复验父轮各周期各折的验证结果。"
+    return retrieval, {"text": text, "parent_selection_sha256": parent_selection_sha256}
+
+
+def review_round_context(retrieval, configuration, fields):
+    verified = verify_references(retrieval) if retrieval else {"query": "", "items": []}
+    if configuration["autonomous"]:
+        return autonomous_context(configuration["intent"], fields, verified)
+    return verified, None
 
 
 def propose_seeds(document):

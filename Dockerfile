@@ -30,7 +30,7 @@ RUN if [ "$(uname -m)" = x86_64 ]; then \
     && /opt/alpha-model/bin/python -c "import torch; assert torch.__version__ == '2.7.1+cpu'"; \
     fi
 COPY src/ ./src/
-COPY docs/factor-library.md docs/lookahead-audit.md ./docs/
+COPY docs/factor-library.md docs/lookahead-audit.md docs/alpha-gpt-reference.md ./docs/
 RUN test -f /app/src/finance_quant/data/__init__.py \
     && test -f /app/src/finance_quant/application/__init__.py \
     && python -c "from pathlib import Path; import site; Path(site.getsitepackages()[0], 'finance_quant-source.pth').write_text('/app/src\\n', encoding='utf-8')"
