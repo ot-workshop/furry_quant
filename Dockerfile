@@ -23,6 +23,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 ca-cer
     && groupadd --gid ${APP_GID} quant && useradd --uid ${APP_UID} --gid quant --create-home quant
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
+COPY scripts/transformer_cpu/ ./scripts/transformer_cpu/
+RUN if [ "$(uname -m)" = x86_64 ]; then \
+    UV_PROJECT_ENVIRONMENT=/opt/alpha-model UV_PYTHON_INSTALL_DIR=/opt/alpha-python \
+      uv sync --directory /app/scripts/transformer_cpu --python 3.12.11 --frozen --no-dev \
+    && /opt/alpha-model/bin/python -c "import torch; assert torch.__version__ == '2.7.1+cpu'"; \
+    fi
 COPY src/ ./src/
 COPY docs/factor-library.md docs/lookahead-audit.md ./docs/
 RUN test -f /app/src/finance_quant/data/__init__.py \

@@ -19,6 +19,7 @@ from finance_quant.application import (
     industry_download,
     market_download,
 )
+from finance_quant.application.alpha_search_queue import execute_alpha_search
 from finance_quant.application.backup_jobs import execute
 from finance_quant.application.dynamic_weight_tasks import run_dynamic_weight_task
 from finance_quant.application.evaluation_workflow import evaluate_configured
@@ -52,6 +53,7 @@ from finance_quant.persistence.purge_files import PurgeRejected
 from finance_quant.persistence.results import PgResultStore
 from finance_quant.persistence.tasks import PgTaskStore
 from finance_quant.task_contracts import (
+    ALPHA_SEARCH_MODE,
     BACKTEST_PURGE_KIND,
     DYNAMIC_WEIGHT_MODE,
     FORMULA_SEARCH_MODE,
@@ -188,6 +190,12 @@ def run_task(
                 result = execute_search(context, task["execution"], started)
                 if monotonic() >= started + FORMULA_SEARCH_SECONDS:
                     raise TimeoutError("自动生成候选超过 60 秒预算")
+            elif task["execution"].get("mode") == ALPHA_SEARCH_MODE:
+                result = execute_alpha_search(
+                    context, task["execution"], cancelled=lambda: store.alpha_search_stop_requested(identifier)
+                )
+                status = "cancelled" if result["alpha_search"]["holdout_state"] == "cancelled" else "succeeded"
+                return _finish_or_log(store, identifier, status, result=result)
             elif kind == "experiment":
                 result = run_experiment_task(context, task["request"], task["execution"])
             elif task["execution"]["mode"] == MONTHLY_WEIGHT_MODE:

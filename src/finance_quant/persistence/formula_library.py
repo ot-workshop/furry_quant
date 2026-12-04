@@ -88,6 +88,8 @@ def publish_revision(connection, *, entry_id, expected, document, key, prepare=N
                 document = {**document, "source": "template", "template_source": current["template_source"]}
             else:
                 document = {**document, "source": "manual"}
+        elif current.get("alpha_source") and current["formula_id"] == document["formula_id"]:
+            document = {**document, "source": current["source"], "alpha_source": current["alpha_source"]}
     row = (
         connection.execute(
             revisions.insert()

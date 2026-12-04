@@ -197,7 +197,7 @@ def _builtin_seeds(plan, *, segment=None):
 
 
 def _builtin_proposal(plan, seeds, slot, attempts):
-    if plan["mode"] == "template" or slot <= min(3, len(seeds)):
+    if plan["mode"] == "template" or slot <= max(len(plan["seeds"]), min(3, len(seeds))):
         return {"expression": seeds[(slot - 1) % len(seeds)], "parent_id": None, "operator": "seed"}
     trained = [attempt for attempt in attempts if attempt["status"] == "evaluated"]
     if not trained:
@@ -303,7 +303,8 @@ def _search_fold(
                     break
                 attempt = {"slot": slot, "reward": None, "formula_id": None, "status": "rejected"}
                 try:
-                    if proposer:
+                    from_model = proposer is not None and slot > len(plan["seeds"])
+                    if from_model:
                         model_calls += 1
                         proposal = proposer.propose(slot, attempts, deadline=deadline)
                     else:
@@ -356,7 +357,7 @@ def _search_fold(
                 attempts.append(attempt)
                 if stop:
                     break
-                if proposer:
+                if from_model:
                     proposer.observe(attempt["reward"] if attempt["status"] == "evaluated" else -1.0, deadline=deadline)
     except TimeoutError:
         stop = "cancelled" if cancelled() else "budget_exhausted"

@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
+from finance_quant.application.alpha_search_queue import alpha_search_options, read_alpha_search, submit_alpha_search
 from finance_quant.application.formula_drafts import MAX_DESCRIPTION, DraftError, FormulaDraftInference
 from finance_quant.application.formula_library import (
     PREVIEW,
@@ -14,6 +15,7 @@ from finance_quant.application.formula_library import (
     RUN,
     revision_document,
     revision_number,
+    save_alpha_candidate,
     save_search_candidate,
     submit_formula_task,
     validate_draft,
@@ -68,6 +70,24 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
     @router.get("/search/options")
     def formula_search_options():
         return search_options(service.data_root)
+
+    @router.get("/alpha-search/options")
+    def alpha_options():
+        return alpha_search_options(service)
+
+    @router.get("/alpha-search/{identifier}")
+    def alpha_detail(identifier: str):
+        try:
+            return read_alpha_search(service, identifier)
+        except FileNotFoundError:
+            raise HTTPException(404, "搜索任务不存在") from None
+
+    @router.get("/alpha-search/{identifier}/download")
+    def alpha_download(identifier: str):
+        detail = alpha_detail(identifier)
+        if detail["result"] is None:
+            raise HTTPException(409, "搜索结果尚未生成")
+        return JSONResponse(detail, headers={"Content-Disposition": f'attachment; filename="{identifier}.json"'})
 
     @router.get("/syntax")
     def syntax():
@@ -134,6 +154,8 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
     @router.post("", status_code=201)
     async def save(request: Request):
         def save_formula(connection, body, key):
+            if isinstance(body, dict) and "alpha_task_id" in body:
+                return save_alpha_candidate(connection, service, body, key)
             if isinstance(body, dict) and "search_task_id" in body:
                 return save_search_candidate(connection, service, body, key)
             return mutate(connection, body, key)
@@ -155,6 +177,18 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
                 conn, service, result_store, mode, body, key, entry_id=entry_id
             ),
         )
+
+    @router.post("/alpha-search", status_code=202)
+    async def alpha_start(request: Request):
+        return await write(request, lambda connection, body, key: submit_alpha_search(connection, service, body, key))
+
+    @router.post("/alpha-search/{identifier}/stop")
+    async def alpha_stop(identifier: str, request: Request):
+        def stop(connection, body, _key):
+            _fields(body, (), label="停止搜索")
+            return service.store.stop_alpha_search(identifier, connection)
+
+        return await write(request, stop)
 
     @router.post("/search", status_code=202)
     async def search(request: Request):

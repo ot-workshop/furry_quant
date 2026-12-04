@@ -164,6 +164,14 @@ export const paths = {
     if (preview) query.set("preview", preview);
     return `/factor-build/generate${query.size ? `?${query}` : ""}`;
   },
+  alphaSearch: (
+    mode: "template" | "mutation" | "transformer",
+    task?: string,
+  ) => {
+    const query = new URLSearchParams({ mode });
+    if (task) query.set("task", task);
+    return `/factor-build/generate?${query}`;
+  },
   forwardRegistrations: () => "/forward-registrations",
   newForwardRegistration: () => "/forward-registrations/new",
   forwardRegistration: (id: string) => `/forward-registrations/${encode(id)}`,
