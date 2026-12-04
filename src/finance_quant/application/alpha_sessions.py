@@ -366,6 +366,8 @@ def cancel_session(connection, store, session_id):
 
 def _child_seeds(report, plan):
     overrides = {}
+    excluded = []
+    allowed = set(plan["field_names"])
     for entry in report.get("horizons", []):
         for fold in entry.get("folds", []):
             winner = fold.get("winner")
@@ -376,19 +378,30 @@ def _child_seeds(report, plan):
             segment = f"{entry['horizon_id']}:{fold['fold']}"
             previous = plan.get("seed_overrides", {}).get(segment, plan["seeds"])
             # Neither another fold's later observations nor its selected candidates seed this fold.
+            try:
+                _version(expression, allowed)
+            except (ValueError, RecursionError):
+                excluded.append(
+                    {
+                        "horizon_id": entry["horizon_id"],
+                        "fold": fold["fold"],
+                        "formula_id": winner,
+                        "reason": "inherited_expression_outside_scope",
+                    }
+                )
+                continue
             seeds = [expression]
             if isinstance(expression, str):
                 derived = f"rolling_mean(({expression}), 2)"
-                configured = set(plan["field_names"])
                 try:
-                    _version(derived, configured)
+                    _version(derived, allowed)
                 except (ValueError, RecursionError):
                     pass
                 else:
                     seeds.insert(0, derived)
             seeds.extend(seed for seed in previous if seed not in seeds)
             overrides[segment] = seeds[: plan["budget"]["candidates_per_fold"]]
-    return overrides
+    return overrides, excluded
 
 
 def _settle_round(connection, store, session, row, task):
@@ -418,14 +431,17 @@ def _settle_round(connection, store, session, row, task):
         execution = task["execution"]
         rows = round_rows(connection, session["id"])
         plan = execution["plan"]
-        seeds = _child_seeds(report, plan)
-        if seeds and _can_reserve(_remaining(session["configuration"], rows), _reservation(plan)):
-            child_plan = {**plan, "seed_overrides": seeds}
+        seeds, excluded = _child_seeds(report, plan)
+        if _can_reserve(_remaining(session["configuration"], rows), _reservation(plan)):
+            child_plan = {name: value for name, value in plan.items() if name != "seed_overrides"}
+            if seeds:
+                child_plan["seed_overrides"] = seeds
             feedback = {
-                "text": "根据父轮验证通过的候选生成下一轮种子",
+                "text": "根据父轮验证通过的候选生成下一轮种子" if seeds else "按本轮允许字段生成种子",
                 "candidate_id": None,
                 "selection_sha256": report["selection_sha256"],
                 "candidate_ids": sorted(_winner_ids(report)),
+                "excluded_candidates": excluded,
             }
             parent_request = {key: value for key, value in task["request"].items() if key != "alpha_round_id"}
             _enqueue(

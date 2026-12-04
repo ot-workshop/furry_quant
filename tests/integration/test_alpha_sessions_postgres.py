@@ -171,3 +171,24 @@ def test_manual_child_can_change_constraints_and_marks_reused_holdout(engine, tm
     assert child["plan"]["historical_replay"]
     assert child["plan"]["changes"]["seeds"] == {"before": SEARCH["seeds"], "after": updated["seeds"]}
     assert read(engine, store, identifier)["rounds"][0]["plan"]["search"] == SEARCH
+
+
+def test_auto_rejects_inherited_candidate_outside_logical_fields(engine, tmp_path):
+    store = PgTaskStore(tmp_path, engine=engine)
+    identifier = make_session(engine)
+    plan = {**SEARCH, "field_names": ["adjusted_close"], "seeds": ["adjusted_close / lag(adjusted_close, 5) - 1"]}
+    root = submit(engine, store, identifier, {"search": plan}, "round-first")
+    assert store.claim() == root["task_id"]
+    parent_evidence = result(plan, sealed=True)
+    chosen = parent_evidence["alpha_search"]["horizons"][0]["folds"][0]["attempts"][0]
+    chosen["expression"] = "close / lag(close, 5) - 1"
+    store.finish(root["task_id"], "succeeded", result=parent_evidence)
+    advance_sessions(store)
+    parent, child = read(engine, store, identifier)["rounds"]
+    assert parent["task"]["result"] == parent_evidence
+    assert child["plan"]["search"]["field_names"] == ["adjusted_close"]
+    assert child["plan"]["search"]["seeds"] == plan["seeds"]
+    assert "seed_overrides" not in child["plan"]["search"]
+    assert child["plan"]["feedback"]["excluded_candidates"] == [
+        {"horizon_id": "d1", "fold": 1, "formula_id": "formula-example", "reason": "inherited_expression_outside_scope"}
+    ]
