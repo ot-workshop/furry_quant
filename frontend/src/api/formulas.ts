@@ -18,6 +18,7 @@ export interface ValidatedFormula {
   };
   lookback: number;
   fields: string[];
+  financial_fields?: string[];
 }
 
 export type DraftResult =
@@ -53,12 +54,18 @@ export interface FormulaSource {
 export interface FormulaPreview {
   formula_id: string;
   data_version: string;
+  financial_version?: string;
   source?: SearchSource;
   rows: {
     date: string;
     instrument: string;
     value: number | null;
     reason: string | null;
+    financial_inputs?: {
+      report_period: string | null;
+      available_at: string | null;
+      values: Record<string, number | null>;
+    };
   }[];
 }
 
@@ -163,8 +170,25 @@ export interface FormulaSearchResult extends FormulaSearchInputs {
 export interface FormulaSyntax {
   operation_version: string;
   fields: string[];
-  functions: { name: string; min_window: number; max_window: number }[];
+  functions: {
+    name: string;
+    min_window?: number;
+    max_window?: number;
+    domain?: string | null;
+  }[];
+  field_details?: Record<
+    string,
+    { label: string; unit: string; source: "price" | "valuation" | "financial" }
+  >;
+  templates?: {
+    id: string;
+    label: string;
+    expression: string;
+    direction: string;
+    lookback: number;
+  }[];
   examples: string[];
+  financial_example?: { expression: string; fields: string[] };
 }
 
 function write<T>(path: string, body: unknown, key: string) {
@@ -220,7 +244,11 @@ export const formulaApi = {
     write<SavedFormula>(`${entry(id)}/remove`, { revision }, key),
   preview: (
     body:
-      | { expression: FormulaInput; snapshot_id: string }
+      | {
+          expression: FormulaInput;
+          snapshot_id: string;
+          financial_version?: string | null;
+        }
       | FormulaSearchSelection,
     key: string,
   ) => write<ResearchTask>("/formulas/preview", body, key),
@@ -229,6 +257,7 @@ export const formulaApi = {
     body: {
       revision: number;
       snapshot_id: string;
+      financial_version?: string | null;
       backtest: { start: string; end: string; topk: number };
     },
     key: string,
@@ -248,6 +277,7 @@ export function expressionText(input: FormulaInput): string {
   if (!Array.isArray(left)) return JSON.stringify(input);
   const unary = op === "neg" ? "-" : op === "pos" ? "+" : null;
   if (unary) return `(${unary}${expressionText(left)})`;
+  if (right === undefined) return `${op}(${expressionText(left)})`;
   const symbols = { add: "+", sub: "-", mul: "*", div: "/" };
   if (
     Array.isArray(right) &&

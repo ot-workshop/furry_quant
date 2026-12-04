@@ -43,6 +43,7 @@ export interface Snapshot {
   validation_mode: ValidationMode;
   source: string;
   financial_coverage?: FinancialCoverage | null;
+  formula_valuation_fields?: string[];
   st_coverage?: FinancialCoverage;
   listing_coverage?: FinancialCoverage;
   security_by_code?: Record<

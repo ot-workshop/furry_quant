@@ -139,6 +139,7 @@ export default function FormulaLibraryPage({
             versions={versions}
             samples={samples}
             sampleState={options}
+            financialVersion={options.data?.financial_data?.version ?? null}
             readOnly={health.data?.read_only === true}
             draft={draft}
             focusRequest={focusRequest}
@@ -180,6 +181,7 @@ function FormulaEditor({
   versions,
   samples,
   sampleState,
+  financialVersion,
   readOnly,
   draft,
   focusRequest,
@@ -190,6 +192,7 @@ function FormulaEditor({
   versions: SavedFormula[];
   samples: Snapshot[];
   sampleState: { loading: boolean; error: string | null; reload: () => void };
+  financialVersion: string | null;
   readOnly: boolean;
   draft?: DraftDescription;
   focusRequest: RefObject<EditorFocus | null>;
@@ -224,6 +227,11 @@ function FormulaEditor({
   const keys = useRef(new Map<string, { payload: string; key: string }>());
   const sample = samples.find((item) => item.id === selection) ?? samples[0];
   const expression = entry && text === initial ? entry.expression : text;
+  const requiredFinancials = (validated ?? (text === initial ? entry : null))
+    ?.financial_fields;
+  const financialAvailable = Boolean(
+    financialVersion && (sample?.financial_coverage?.covered ?? 0) > 0,
+  );
   const clean = entry && name === entry.name && text === initial;
   const task = useApiResource(
     submission ? (signal) => researchApi.task(submission.id, signal) : null,
@@ -323,7 +331,13 @@ function FormulaEditor({
 
   const preview = () =>
     perform("preview", async () => {
-      const body = { expression, snapshot_id: sample.id };
+      const body = {
+        expression,
+        snapshot_id: sample.id,
+        ...(requiredFinancials?.length
+          ? { financial_version: financialVersion }
+          : {}),
+      };
       track(
         await formulaApi.preview(body, key("preview", body)),
         `试算 · ${sample.label}`,
@@ -373,6 +387,9 @@ function FormulaEditor({
         revision: entry.revision,
         snapshot_id: sample.id,
         backtest: { start, end, topk },
+        ...(entry.financial_fields?.length
+          ? { financial_version: financialVersion }
+          : {}),
       };
       track(
         await formulaApi.run(entry.id, body, key("run", body)),
@@ -495,11 +512,13 @@ function FormulaEditor({
             onChange={(event) => changeExpression(event.target.value)}
           />
           <p id="formula-syntax" className="formula-muted">
-            可用日线字段、加减乘除及窗口函数。
+            可用日线字段、数学函数和窗口运算。估值及财务字段取决于所选样本。
           </p>
           <FormulaSyntaxReference
             disabled={!editable || Boolean(busy)}
             insert={insertExpression}
+            valuationFields={sample?.formula_valuation_fields ?? []}
+            financialAvailable={financialAvailable}
           />
           {entry || validated ? (
             <div className="formula-evidence">
@@ -526,6 +545,18 @@ function FormulaEditor({
           {sample ? (
             <p className="formula-muted formula-sample-caption">
               {sample.start} 至 {sample.end}，{sample.codes.length} 只股票
+            </p>
+          ) : null}
+          {financialAvailable ? (
+            <p className="formula-muted formula-preview-meta">
+              财务版本 <code>{financialVersion}</code> ·{" "}
+              {sample?.financial_coverage?.covered}/{sample?.codes.length}{" "}
+              只股票
+            </p>
+          ) : null}
+          {requiredFinancials?.length && !financialAvailable ? (
+            <p className="formula-muted" role="status">
+              此表达式需要已发布且覆盖所选股票的财务数据。
             </p>
           ) : null}
           {sampleState.error ? (
@@ -562,6 +593,7 @@ function FormulaEditor({
                 Boolean(busy) ||
                 taskPending ||
                 !sample ||
+                Boolean(requiredFinancials?.length && !financialAvailable) ||
                 !text.trim()
               }
               onClick={preview}
@@ -603,7 +635,11 @@ function FormulaEditor({
               type="error"
               title={error}
               action={
-                entry ? <Button onClick={refresh}>刷新版本</Button> : undefined
+                error.includes("财务版本") ? (
+                  <Button onClick={sampleState.reload}>刷新财务版本</Button>
+                ) : entry ? (
+                  <Button onClick={refresh}>刷新版本</Button>
+                ) : undefined
               }
             />
           ) : null}
@@ -614,7 +650,13 @@ function FormulaEditor({
           key={sample.id}
           sample={sample}
           entry={entry}
-          disabled={readOnly || !clean || Boolean(busy) || taskPending}
+          disabled={
+            readOnly ||
+            !clean ||
+            Boolean(busy) ||
+            taskPending ||
+            Boolean(entry.financial_fields?.length && !financialAvailable)
+          }
           busy={busy === "run"}
           run={run}
         />

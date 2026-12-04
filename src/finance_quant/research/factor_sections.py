@@ -6,7 +6,9 @@ import numpy as np
 import pandas as pd
 
 from finance_quant.research.factor_library import FACTOR_LIBRARY, FILLABLE_FACTORS
+from finance_quant.research.fundamentals import expression_financial_inputs
 from finance_quant.research.gross_margin import details as gross_margin_details
+from finance_quant.research.manual_formula import ExpressionVersion
 from finance_quant.research.neutralization import residualize
 from finance_quant.research.registry import FACTOR_DIRECTIONS
 
@@ -177,6 +179,8 @@ def _factor_details(row, specs, *, scored):
             details[key] = detail
         elif spec.name == "gross_margin_ttm":
             details[key] = gross_margin_details(row, spec, scored=scored)
+        elif isinstance(version := spec.formula_version, ExpressionVersion) and version.expression.financial_fields:
+            details[key] = {"financial_inputs": expression_financial_inputs(row, version.expression.financial_fields)}
     return {"factor_details": details} if details else {}
 
 

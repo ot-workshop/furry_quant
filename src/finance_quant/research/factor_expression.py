@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import math
 from dataclasses import dataclass
+from fractions import Fraction
 from operator import add, mul, sub, truediv
 from statistics import mean, stdev
 from typing import Any
@@ -12,14 +13,53 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-OPERATION_VERSION = "daily-expression-v2"
+LEGACY_OPERATION_VERSION = "daily-expression-v2"
+OPERATION_VERSION = "daily-expression-v3"
 # Derived and unadjusted fields use the same daily bars as the built-in factors.
-FIELDS: dict[str, tuple[str, ...]] = {field: (field,) for field in ("open", "high", "low", "close", "volume", "amount")}
-FIELDS["adjusted_close"] = ("close", "adj_factor")
+PRICE_FIELDS: dict[str, tuple[str, ...]] = {
+    field: (field,) for field in ("open", "high", "low", "close", "volume", "amount")
+}
+PRICE_FIELDS["adjusted_close"] = ("close", "adj_factor")
+PRICE_DETAILS = {
+    "open": ("开盘价", "人民币元／股"),
+    "high": ("最高价", "人民币元／股"),
+    "low": ("最低价", "人民币元／股"),
+    "close": ("收盘价", "人民币元／股"),
+    "volume": ("成交量", "股"),
+    "amount": ("成交额", "人民币元"),
+    "adjusted_close": ("按首个有效复权因子归一的收盘价", "人民币元／股"),
+}
+VALUATION_INPUTS = {"total_mv": ("总市值", "人民币元"), "pb": ("市净率", "比值")}
+FINANCIAL_INPUTS = {
+    "ttm_net_profit": ("TTM 归母净利润", "人民币元"),
+    "roe_ttm": ("TTM 净资产收益率", "小数"),
+    "roa_ttm": ("TTM 总资产收益率", "小数"),
+}
+EXTENDED_FIELDS = VALUATION_INPUTS.keys() | FINANCIAL_INPUTS.keys()
+FIELDS = {**PRICE_FIELDS, **{field: (field,) for field in (*VALUATION_INPUTS, *FINANCIAL_INPUTS)}}
 BINARY = {"add": add, "sub": sub, "mul": mul, "div": truediv}
 BINARY_SYNTAX = {ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul", ast.Div: "div"}
 UNARY_SYNTAX = {ast.UAdd: "pos", ast.USub: "neg"}
-WINDOW_MINIMUM = {"lag": 0, "rolling_mean": 1, "rolling_std": 2}
+LEGACY_WINDOWS = {"lag": 0, "rolling_mean": 1, "rolling_std": 2}
+WINDOW_MINIMUM = {**LEGACY_WINDOWS, "rolling_min": 1, "rolling_max": 1, "rolling_sum": 1}
+MATH_OPERATORS = {"abs": np.abs, "log": np.log, "sqrt": np.sqrt}
+EXTENDED_OPERATORS = MATH_OPERATORS.keys() | (WINDOW_MINIMUM.keys() - LEGACY_WINDOWS.keys())
+TEMPLATES = (
+    ("momentum-20", "20 日动量", "adjusted_close / lag(adjusted_close, 20) - 1", "复权收益越高越优"),
+    ("reversal-21", "短期反转", "1 - lag(adjusted_close, 1) / lag(adjusted_close, 21)", "较早区间收益取负，值越高越优"),
+    (
+        "momentum-126",
+        "21／126 日中期动量",
+        "lag(adjusted_close, 21) / lag(adjusted_close, 126) - 1",
+        "跳过最近 21 日，复权收益越高越优",
+    ),
+    (
+        "low-volatility-10",
+        "10 日低波动",
+        "-15.874507866387544 * rolling_std(adjusted_close / lag(adjusted_close, 1) - 1, 10)",
+        "年化波动率取负，值越高越优",
+    ),
+)
 MAX_WINDOW = 252
 MAX_DEPTH = 24
 
@@ -29,14 +69,46 @@ def expression_syntax():
     return {
         "operation_version": OPERATION_VERSION,
         "fields": list(FIELDS),
+        "field_details": {
+            **{
+                field: {"label": label, "unit": unit, "source": "price"}
+                for field, (label, unit) in PRICE_DETAILS.items()
+            },
+            **{
+                field: {"label": label, "unit": unit, "source": "valuation"}
+                for field, (label, unit) in VALUATION_INPUTS.items()
+            },
+            **{
+                field: {"label": label, "unit": unit, "source": "financial"}
+                for field, (label, unit) in FINANCIAL_INPUTS.items()
+            },
+        },
         "functions": [
             {"name": name, "min_window": minimum, "max_window": MAX_WINDOW} for name, minimum in WINDOW_MINIMUM.items()
+        ]
+        + [
+            {"name": name, "domain": domain}
+            for name, domain in (("abs", None), ("log", "参数须大于 0"), ("sqrt", "参数须大于或等于 0"))
+        ],
+        "templates": [
+            {
+                "id": identifier,
+                "label": label,
+                "expression": text,
+                "direction": direction,
+                "lookback": parse_expression(text).lookback,
+            }
+            for identifier, label, text, direction in TEMPLATES
         ],
         "examples": [
             "adjusted_close / lag(adjusted_close, 1) - 1",
             "rolling_mean(volume, 20)",
             "rolling_std(adjusted_close, 20)",
         ],
+        "financial_example": {
+            "expression": "ttm_net_profit / total_mv",
+            "fields": ["ttm_net_profit", "total_mv"],
+        },
     }
 
 
@@ -54,6 +126,21 @@ class Expression:
         if self.operator == "field":
             return frozenset(FIELDS[str(self.value)])
         return frozenset(field for arg in self.args for field in arg.required_fields)
+
+    @property
+    def financial_fields(self) -> frozenset[str]:
+        return self.required_fields.intersection(FINANCIAL_INPUTS)
+
+    @property
+    def market_fields(self) -> frozenset[str]:
+        return self.required_fields.difference(FINANCIAL_INPUTS)
+
+    @property
+    def operation_version(self) -> str:
+        extended = self.operator in EXTENDED_OPERATORS or (self.operator == "field" and self.value in EXTENDED_FIELDS)
+        if extended or any(arg.operation_version == OPERATION_VERSION for arg in self.args):
+            return OPERATION_VERSION
+        return LEGACY_OPERATION_VERSION
 
     @property
     def lookback(self) -> int:
@@ -96,6 +183,10 @@ def _syntax(node: ast.expr, locations: dict[str, str], path: str, depth: int) ->
         ]
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
         operator = node.func.id
+        if operator in MATH_OPERATORS:
+            if len(node.args) != 1 or node.keywords:
+                raise ValueError(f"{location}: {operator} requires one expression")
+            return [operator, _syntax(node.args[0], locations, f"{path}[1]", depth + 1)]
         if operator not in WINDOW_MINIMUM:
             raise ValueError(f"{location}: unsupported operator {operator!r}")
         if len(node.args) != 2 or node.keywords:
@@ -134,7 +225,8 @@ def _validate(node: Any, locations: dict[str, str], path: str, depth: int) -> Ex
         if not WINDOW_MINIMUM[operator] <= args[1] <= MAX_WINDOW:
             raise ValueError(f"{position}: {operator} window must be {WINDOW_MINIMUM[operator]}–{MAX_WINDOW}")
         return Expression(operator, (_validate(args[0], locations, f"{path}[1]", depth + 1),), args[1])
-    arity = 2 if operator in BINARY else 1 if operator in {"pos", "neg"} else 0
+    unary = operator in UNARY_SYNTAX.values() or operator in MATH_OPERATORS
+    arity = 2 if operator in BINARY else int(unary)
     if not arity:
         raise ValueError(f"{here}: unsupported operator {operator!r}")
     if len(args) != arity:
@@ -144,7 +236,7 @@ def _validate(node: Any, locations: dict[str, str], path: str, depth: int) -> Ex
     )
 
 
-def parse_expression(document: Any) -> Expression:
+def parse_expression(document: Any, *, operation_version: str = OPERATION_VERSION) -> Expression:
     """Translate text to the same validated structure accepted from JSON callers."""
     locations: dict[str, str] = {}
     if isinstance(document, str):
@@ -155,7 +247,12 @@ def parse_expression(document: Any) -> Expression:
         except SyntaxError as error:
             raise ValueError(f"line {error.lineno}, column {error.offset}: {error.msg}") from None
         document = _syntax(parsed.body, locations, "expression", 1)
-    return _validate(document, locations, "expression", 1)
+    if operation_version not in (LEGACY_OPERATION_VERSION, OPERATION_VERSION):
+        raise ValueError("Unsupported expression operation version")
+    expression = _validate(document, locations, "expression", 1)
+    if operation_version == LEGACY_OPERATION_VERSION and expression.operation_version != operation_version:
+        raise ValueError("Expression uses syntax outside its recorded operation version")
+    return expression
 
 
 def _sample_std(window: np.ndarray) -> float:
@@ -164,6 +261,26 @@ def _sample_std(window: np.ndarray) -> float:
     except OverflowError:
         # The dispersion itself, not an intermediate square, exceeds float range.
         return math.inf
+
+
+def _window_sum(window: np.ndarray) -> float:
+    try:
+        return math.fsum(window)
+    except OverflowError:
+        total = sum(Fraction(float(value)) for value in window)
+        try:
+            return float(total)
+        except OverflowError:
+            return -math.inf if total < 0 else math.inf
+
+
+WINDOW_REDUCERS = {
+    "rolling_mean": mean,
+    "rolling_std": _sample_std,
+    "rolling_min": np.min,
+    "rolling_max": np.max,
+    "rolling_sum": _window_sum,
+}
 
 
 def evaluate_expression(frame: pd.DataFrame, expression: Expression) -> tuple[pd.Series, pd.Series]:
@@ -176,6 +293,10 @@ def evaluate_expression(frame: pd.DataFrame, expression: Expression) -> tuple[pd
     def field(name: str) -> tuple[pd.Series, pd.Series]:
         values = frame[name].astype(float)
         reason = blank.mask(values.isna(), "missing_input").mask(np.isinf(values), "non_finite_input")
+        if name in FINANCIAL_INPUTS:
+            reason = reason.mask(values.isna(), "missing_financial_input")
+        if name in VALUATION_INPUTS:
+            reason = reason.mask(reason.isna() & values.le(0), "nonpositive_valuation")
         return values.where(reason.isna()), reason
 
     def calculate(node: Expression) -> tuple[pd.Series, pd.Series]:
@@ -205,6 +326,12 @@ def evaluate_expression(frame: pd.DataFrame, expression: Expression) -> tuple[pd
                 values = BINARY[operator](values, right)
             elif operator == "neg":
                 values = -values
+            elif operator in MATH_OPERATORS:
+                if operator == "log":
+                    reason = reason.mask(reason.isna() & values.le(0), "invalid_log_domain")
+                if operator == "sqrt":
+                    reason = reason.mask(reason.isna() & values.lt(0), "invalid_sqrt_domain")
+                values = MATH_OPERATORS[operator](values.where(reason.isna()))
             elif operator in WINDOW_MINIMUM:
                 window = node.value
                 assert isinstance(window, int)
@@ -216,7 +343,7 @@ def evaluate_expression(frame: pd.DataFrame, expression: Expression) -> tuple[pd
                     counts = groups.transform(lambda s: s.rolling(window, min_periods=window).count())
                     # Recompute from each window. Incremental float sums/variance can
                     # carry overflow and cancellation past the bar that caused them.
-                    reducer = mean if operator == "rolling_mean" else _sample_std
+                    reducer = WINDOW_REDUCERS[operator]
                     values = groups.transform(lambda s: s.rolling(window, min_periods=window).apply(reducer, raw=True))
                     reason = blank.mask(counts.ne(window), "window_missing")
         reason = (

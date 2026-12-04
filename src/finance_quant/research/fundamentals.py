@@ -244,6 +244,16 @@ def fundamentals_for(binding: FinancialBinding | None, config, market: pd.DataFr
     return load_fundamentals(binding, [from_qlib(code) for code in market.instrument.unique()])
 
 
+def expression_financial_inputs(row, fields) -> dict:
+    """Observed financial operands at this row's decision time, before scoring."""
+    period, available = (row.get(column) for column in REPORT_COLUMNS)
+    return {
+        "report_period": period.strftime("%Y-%m-%d") if pd.notna(period) else None,
+        "available_at": available.tz_convert(EXCHANGE_TZ).isoformat() if pd.notna(available) else None,
+        "values": {field: float(row[field]) if math.isfinite(row[field]) else None for field in sorted(fields)},
+    }
+
+
 def financial_provenance(binding: FinancialBinding | None, config) -> dict:
     """Fingerprint entry; empty when no fundamental factor is selected so old results stay reusable."""
 

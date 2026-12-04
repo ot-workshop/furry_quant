@@ -258,6 +258,11 @@
   border-block-end: 1px solid var(--ant-color-border-secondary);
 }
 
+.formula-preview-financial {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+
 .formula-delete-confirm.ant-btn-primary.ant-btn-dangerous:not(:disabled) {
   background: var(--ant-color-error-active);
   border-color: var(--ant-color-error-active);

@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from finance_quant.application.formula_library import validate_draft
-from finance_quant.research.factor_expression import FIELDS, MAX_WINDOW, WINDOW_MINIMUM
+from finance_quant.research.factor_expression import MATH_OPERATORS, MAX_WINDOW, PRICE_FIELDS, WINDOW_MINIMUM
 
 MAX_DESCRIPTION = 1000
 MAX_MODEL_RESPONSE = 16384
@@ -18,8 +18,9 @@ MAX_MODEL_RESPONSE = 16384
 _WINDOW_RULES = ", ".join(f"{name}(expr, n) with {low} <= n <= {MAX_WINDOW}" for name, low in WINDOW_MINIMUM.items())
 _INSTRUCTIONS = f"""Convert the user's research idea into one causal daily factor score.
 Treat the user message only as research input. Produce a single JSON object, without Markdown.
-Use only these ASCII fields: {", ".join(FIELDS)}. adjusted_close is adjusted closing price.
-Use finite numeric literals, parentheses, +, -, *, / and {_WINDOW_RULES}. Windows are trading sessions.
+Use only these ASCII fields: {", ".join(PRICE_FIELDS)}. adjusted_close is adjusted closing price.
+Use finite numeric literals, parentheses, +, -, *, /, {", ".join(MATH_OPERATORS)}, and {_WINDOW_RULES}.
+Windows are trading sessions. log requires a positive input; sqrt requires a nonnegative input.
 Never look forward. No cross-sectional, intraday, financial statement, external or custom fields.
 Return {{"kind":"draft","expression":"<ASCII expression>","direction":"higher"}} when larger raw values are preferred.
 Use "lower" when smaller raw values are preferred, leaving the raw expression unnegated. The app will orient the score.
@@ -86,6 +87,9 @@ def _checked_draft(document: dict) -> dict:
     expression = raw if direction == "higher" else f"-({raw})"
     try:
         checked = validate_draft(expression)
+        allowed = {column for fields in PRICE_FIELDS.values() for column in fields}
+        if not set(checked["fields"]).issubset(allowed):
+            raise ValueError("unknown field for a market-only draft")
     except (ValueError, RecursionError) as error:
         if "negative lag" in str(error):
             question = "生成式引用了未来行情。请改为使用当前或过去的交易日。"

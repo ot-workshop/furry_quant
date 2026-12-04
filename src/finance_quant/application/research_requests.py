@@ -49,6 +49,7 @@ from finance_quant.data.shared_market import validation_counts
 from finance_quant.data.snapshot_sources import snapshot_source, snapshot_source_label
 from finance_quant.data.symbols import to_qlib
 from finance_quant.data.validation_config import CrosscheckConfig
+from finance_quant.research.factor_expression import VALUATION_INPUTS
 from finance_quant.research.factor_library import FACTOR_LIBRARY, requires_financials, uses_financials
 from finance_quant.research.fundamentals import fundamentals_for
 from finance_quant.research.manual_formula import MANUAL_FORMULA, ExpressionVersion
@@ -308,6 +309,9 @@ def research_options(
                 "is_synthetic": manifest.get("is_synthetic") is True
                 and manifest.get("universe_type") == "fixed_user_selection",
                 "codes": codes,
+                "formula_valuation_fields": [
+                    field for field in VALUATION_INPUTS if field in market and market[field].gt(0).any()
+                ],
                 **security_coverage(manifest["snapshot_dir"], manifest, sorted(manifest["codes"])),
                 "validation_mode": manifest.get("cross_validation", {}).get("mode", "off"),
                 "source": snapshot_source(manifest),
@@ -758,7 +762,7 @@ def validate_research_data(config: ResearchConfig, market, calendar) -> None:
         for spec in saved:
             version = spec.formula_version
             assert isinstance(version, ExpressionVersion)
-            if missing := version.expression.required_fields.difference(selected.columns):
+            if missing := version.expression.market_fields.difference(selected.columns):
                 raise ValueError(f"所选因子缺少数据字段：{', '.join(sorted(missing))}")
     try:
         result = market_factors(

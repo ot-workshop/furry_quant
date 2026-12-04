@@ -8,6 +8,8 @@ from fastapi.testclient import TestClient
 from finance_quant.application.formula_drafts import FormulaDraftInference
 from finance_quant.research.factor_expression import (
     FIELDS,
+    LEGACY_OPERATION_VERSION,
+    MATH_OPERATORS,
     MAX_WINDOW,
     OPERATION_VERSION,
     WINDOW_MINIMUM,
@@ -33,13 +35,15 @@ def test_syntax_reference_uses_current_grammar_without_inference_or_database(tmp
     syntax = response.json()
     assert syntax["operation_version"] == OPERATION_VERSION
     assert set(syntax["fields"]) == set(FIELDS)
-    assert {item["name"]: item["min_window"] for item in syntax["functions"]} == WINDOW_MINIMUM
-    assert all(item["max_window"] == MAX_WINDOW for item in syntax["functions"])
-    assert syntax["examples"]
-    for example in syntax["examples"]:
+    windows = [item for item in syntax["functions"] if "min_window" in item]
+    assert {item["name"]: item["min_window"] for item in windows} == WINDOW_MINIMUM
+    assert all(item["max_window"] == MAX_WINDOW for item in windows)
+    assert {item["name"] for item in syntax["functions"] if "min_window" not in item} == set(MATH_OPERATORS)
+    assert {item["lookback"] for item in syntax["templates"]} == {10, 20, 21, 126}
+    for example in syntax["examples"] + [item["expression"] for item in syntax["templates"]]:
         result = client.post("/api/v1/formulas/validate", json={"expression": example})
         assert result.status_code == 200, result.text
-        assert result.json()["formula_version"]["operation_version"] == OPERATION_VERSION
+        assert result.json()["formula_version"]["operation_version"] == LEGACY_OPERATION_VERSION
     assert service.store.list()["total"] == 0
 
 

@@ -17,6 +17,7 @@ from finance_quant.data.managed import atomic_json
 from finance_quant.data.market import write_market_snapshot_files
 from finance_quant.data.validation_config import CrosscheckConfig
 from finance_quant.manual_formula import main
+from finance_quant.research.factor_expression import evaluate_expression, parse_expression
 from finance_quant.research.manual_formula import MANUAL_FORMULA, ExpressionVersion, read_formula_version
 from finance_quant.research.market_factors import calculate_factor_values
 from finance_quant.research.registry import EvaluationConfig, FactorConfig, FactorSpec
@@ -409,3 +410,48 @@ def test_expression_rejection_is_locatable_and_persists_failure(tmp_path, capsys
     (receipt,) = store.root.glob("formula_failures/*/result.json")
     assert detail in json.loads(receipt.read_text(encoding="utf-8"))["detail"]
     assert not (store.root / "formulas").exists()
+
+
+@pytest.mark.parametrize(
+    "source, expected, reasons",
+    [
+        ("abs(close)", [4.0, 0.0, 9.0, 16.0], [None] * 4),
+        ("log(close)", [None, None, math.log(9), math.log(16)], ["invalid_log_domain"] * 2 + [None] * 2),
+        ("sqrt(close)", [None, 0.0, 3.0, 4.0], ["invalid_sqrt_domain"] + [None] * 3),
+        ("rolling_min(close, 2)", [None, -4.0, 0.0, 9.0], ["warmup"] + [None] * 3),
+        ("rolling_max(close, 2)", [None, 0.0, 9.0, 16.0], ["warmup"] + [None] * 3),
+        ("rolling_sum(close, 2)", [None, -4.0, 9.0, 25.0], ["warmup"] + [None] * 3),
+    ],
+)
+def test_extended_expression_math_windows_and_version(source, expected, reasons):
+    expr = parse_expression(source)
+    frame = pd.DataFrame({"instrument": [A] * 4, "close": [-4.0, 0.0, 9.0, 16.0]})
+    values, diagnostics = evaluate_expression(frame, expr)
+    assert [float(value) if math.isfinite(value) else None for value in values] == expected
+    assert diagnostics.where(diagnostics.notna(), None).tolist() == reasons
+
+    version = ExpressionVersion(expr)
+    record = version.as_dict()
+    assert record["operation_version"] == "daily-expression-v3"
+    assert read_formula_version(record) == version
+    legacy = {key: value for key, value in record.items() if key != "sha256"}
+    legacy["operation_version"] = "daily-expression-v2"
+    with pytest.raises(ValueError, match="recorded operation version"):
+        read_formula_version({**legacy, "sha256": canonical_json_sha256(legacy)})
+
+
+def test_extended_sum_resets_after_suspended_and_overflowing_windows():
+    frame = pd.DataFrame(
+        {
+            "instrument": [A] * 7,
+            "close": [1e308, 1e308, -1e308, 4.0, 5.0, 6.0, 7.0],
+            "is_suspended": [False, False, False, True, False, False, False],
+        }
+    )
+    values, reasons = evaluate_expression(frame, parse_expression("rolling_sum(close, 3)"))
+    assert values.iloc[2] == 1e308
+    assert reasons.iloc[3:6].tolist() == ["suspended", "window_missing", "window_missing"]
+    assert values.iloc[6] == 18
+    pair, pair_reasons = evaluate_expression(frame, parse_expression("rolling_sum(close, 2)"))
+    assert pair_reasons.iloc[1] == "non_finite_result"
+    assert pair.iloc[2] == 0.0
