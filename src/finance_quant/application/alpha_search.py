@@ -6,6 +6,7 @@ import json
 from contextlib import nullcontext
 from dataclasses import asdict
 from time import monotonic
+from typing import Any
 
 import pandas as pd
 from filelock import FileLock
@@ -277,7 +278,7 @@ def _search_fold(
         for name, limits in stages.items()
     }
     coverage = {name: _coverage(rows) for name, rows in labels.items()}
-    attempts = []
+    attempts: list[dict[str, Any]] = []
     base = {"fold": number, "coverage": coverage, "attempts": attempts, "winner": None, "holdout": None}
     model_calls = 0
     if any(item["valid_signal_days"] < plan["min_valid_days"] for item in coverage.values()):
@@ -463,7 +464,7 @@ def _compare_fixed(plan, seal, windows, market, sessions, instruments, evidence,
         return []
     fields = {column for name in plan["field_names"] for column in FIELDS[name]}
     seeds = _builtin_seeds(plan)[:2]
-    candidates = {}
+    candidates: dict[str, tuple[str | list, ExpressionVersion]] = {}
     for expression in seeds:
         version = _version(expression, fields)
         candidates.setdefault(version.id, (expression, version))
@@ -580,7 +581,7 @@ def run_alpha_search(
         try:
             selection = store.read_experiment_record(run_id, "selection")
         except FileNotFoundError:
-            seal = []
+            seal: list[dict[str, Any]] = []
             start = monotonic()
             overall_deadline = start + plan["budget"]["total_seconds"]
             total = len(plan["horizon_ids"]) * len(windows)
