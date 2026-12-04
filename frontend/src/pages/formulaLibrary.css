@@ -323,3 +323,42 @@
     min-width: 44px;
   }
 }
+
+.alpha-search-fold {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  min-width: 0;
+  padding: 12px;
+}
+
+.alpha-search-period,
+.alpha-search-budget {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.alpha-search-fold label,
+.alpha-search-budget label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.alpha-search-budget .ant-input-number {
+  width: 100%;
+}
+
+.alpha-evidence-block {
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  padding: 12px 0;
+}
+
+@media (max-width: 767px) {
+  .alpha-evidence-block .ant-btn {
+    min-height: 44px;
+  }
+}
