@@ -31,6 +31,7 @@ Do not replace an explicit cross-sectional request with a per-stock formula.
 Return {{"kind":"draft","expression":"<ASCII expression>","direction":"higher"}} when larger raw values are preferred.
 Use "lower" when smaller raw values are preferred, leaving the raw expression unnegated. The app will orient the score.
 If the idea leaves the field, window or preference unclear, or cannot be expressed, do not guess.
+Ask at most one concise question under 200 characters.
 Return {{"kind":"clarification","question":"<one specific question or supported alternative in the user's input language>"}} instead.
 """
 
@@ -43,24 +44,34 @@ _CLARIFICATIONS = {
         "field": "生成式用了未知行情字段。请说明要用开、高、低、收、成交量、成交额或复权收盘价。",
         "syntax": "生成式不符合日频表达式语法。请用日线字段、四则运算、滞后、滚动均值或滚动波动率说明想法。",
         "ranking": "当前支持逐股计算日频因子。请说明每只股票应计算什么分值，以及分值越高还是越低越优先。",
+        "financial": "文字草稿当前只支持日频行情字段，不能直接使用财报 ROE。请改用行情指标，例如指定窗口的收益率。",
     },
     "en": {
         "future": "The draft uses future prices. Please use the current session or past trading sessions.",
         "field": "The draft uses an unsupported field. Please use open, high, low, close, volume, amount, or adjusted close.",
         "syntax": "The draft uses unsupported syntax. Describe the daily fields, arithmetic, lag, rolling mean, or rolling standard deviation you need.",
         "ranking": "Drafts score each stock separately. What daily score should each stock receive, and should higher or lower values be preferred?",
+        "financial": "Text drafts use daily market data and cannot calculate ROE from financial statements. Which price-based measure and lookback should be used?",
     },
     "ja": {
         "future": "草稿が将来の相場データを参照しています。当日または過去の取引日を指定してください。",
         "field": "草稿に未対応の項目があります。始値、高値、安値、終値、出来高、売買代金、調整後終値から指定してください。",
         "syntax": "草稿の式が日次の構文に合いません。日次項目、四則演算、ラグ、移動平均、移動標準偏差で指定してください。",
         "ranking": "現在は銘柄ごとの日次スコアに対応しています。各銘柄のスコアの計算方法と、値が高い方か低い方かを指定してください。",
+        "financial": "テキストからの草稿は日次相場データに対応し、財務諸表のROEは計算できません。価格データで計算する指標と期間を指定してください。",
     },
 }
 _EXPLICIT_RANKING = re.compile(
     r"\brank\s+(?:the\s+|all\s+|each\s+|multiple\s+)*(?:stocks|securities|tickers)\s+(?:by|based\s+on)"
     r"|(?:给|对|将|把)[^。！？\n]{0,28}(?:股票|个股)[^。！？\n]{0,30}(?:排名|排序)"
     r"|(?:複数の|すべての|全)銘柄[^。！？\n]{0,32}(?:順位付け|順位を付け|ランキング)",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_ROE = re.compile(
+    r"^(?:please\s+)?(?:use|calculate|compute)\s+(?:the\s+)?(?:return on equity|roe)\b"
+    r"|^(?:请\s*)?(?:使用|计算|采用)\s*(?:ROE\b|净资产收益率)"
+    r"|^(?:自己資本利益率(?:\s*ROE)?|ROE)\s*を(?:使|用|計算)",
     re.IGNORECASE,
 )
 
@@ -188,6 +199,8 @@ class FormulaDraftInference:
         language = _clarification_language(description)
         if _EXPLICIT_RANKING.search(description):
             return _clarify(language, "ranking")
+        if _EXPLICIT_ROE.match(description):
+            return _clarify(language, "financial")
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         payload = {
             "model": self.model,
