@@ -37,14 +37,20 @@ import {
 import { PlusOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import {
+  comparisonPrefill,
   researchApi,
   type FactorDefinition,
   type FinancialCoverage,
   type ResearchOptions,
-  type ResearchRequest,
 } from "../api/research";
 import { navigate, paths } from "../app/routes";
-import { EmptyState, ErrorState, Loading, PageHeader } from "../components/ui";
+import {
+  AppLink,
+  EmptyState,
+  ErrorState,
+  Loading,
+  PageHeader,
+} from "../components/ui";
 import { useApiResource, type ApiState } from "../hooks/useApiResource";
 import {
   defaultForm,
@@ -92,9 +98,10 @@ export default function ExperimentNewPage({
 }: {
   selection?: string | null;
 }) {
-  const fromTask = new URLSearchParams(window.location.search).get("from");
+  const search = new URLSearchParams(window.location.search);
+  const fromTask = selection ? null : search.get("from");
   const [tab, setTab] = useState(() =>
-    new URLSearchParams(window.location.search).get("mode") === "comparison"
+    fromTask || search.get("mode") === "comparison"
       ? "comparison"
       : "split",
   );
@@ -121,28 +128,75 @@ export default function ExperimentNewPage({
     setTab(next);
   }
 
+  const sourceTask = useApiResource(
+    fromTask ? (signal) => researchApi.task(fromTask, signal) : null,
+    [fromTask],
+  );
   const resource = useApiResource(
     async (signal) => {
       const reference = selection ? parseSelectionReference(selection) : null;
-      const [options, seed, baseline] = await Promise.all([
+      const [options, seed] = await Promise.all([
         researchApi.options(signal),
         reference
           ? selectionApi.draft(reference, signal)
           : Promise.resolve(null),
-        fromTask ? researchApi.task(fromTask, signal) : Promise.resolve(null),
       ]);
       return {
         options: seed ? selectionOptions(options, seed) : options,
         seed,
-        baseline:
-          baseline?.kind === "research"
-            ? (baseline.request as ResearchRequest)
-            : null,
       };
     },
-    [selection, fromTask],
+    [selection],
   );
   const [retainingDraft, setRetainingDraft] = useState(false);
+  const prefill = sourceTask.data ? comparisonPrefill(sourceTask.data) : null;
+  const sourceUnavailable =
+    sourceTask.errorStatus === 404 || sourceTask.errorStatus === 403;
+  const prefillIssue =
+    prefill?.reason ??
+    (sourceUnavailable
+      ? "原任务已不可用。"
+      : sourceTask.error
+        ? "暂时无法读取原任务配置。"
+        : null);
+
+  if (fromTask && prefillIssue)
+    return (
+      <>
+        <PageHeader
+          title="收益来源对照"
+          back={{ to: paths.tasks(fromTask), label: "返回原任务" }}
+        />
+        <Card>
+          <Flex vertical align="start" gap={16}>
+            <Alert
+              type="warning"
+              showIcon
+              title="无法复用原任务配置"
+              description={prefillIssue}
+            />
+            <Flex gap={8} wrap>
+              <AppLink
+                to={paths.newReturnComparison()}
+                button={{ type: "primary" }}
+              >
+                新建收益来源对照
+              </AppLink>
+              {sourceTask.error && !sourceUnavailable ? (
+                <Button
+                  onClick={sourceTask.reload}
+                  loading={sourceTask.refreshing}
+                >
+                  重试读取原任务
+                </Button>
+              ) : null}
+            </Flex>
+          </Flex>
+        </Card>
+      </>
+    );
+  if (fromTask && !sourceTask.data) return <Loading rows={10} />;
+
   const options = { ...resource, data: resource.data?.options ?? null };
   if (options.data === null)
     return options.error ? (
@@ -234,7 +288,7 @@ export default function ExperimentNewPage({
           children: (
             <ReturnComparisonNew
               options={options.data}
-              research={resource.data?.baseline ?? null}
+              research={prefill?.request ?? null}
               active={tab === "comparison"}
               dateGuideRef={comparisonGuide}
               returnToSplit={
