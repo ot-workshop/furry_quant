@@ -362,3 +362,8 @@
     min-height: 44px;
   }
 }
+
+.alpha-citation-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

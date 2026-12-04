@@ -1,4 +1,8 @@
-import type { AlphaSearchRequest, AlphaSearchResult, AlphaSelection } from "./alphaSearch";
+import type {
+  AlphaSearchRequest,
+  AlphaSearchResult,
+  AlphaSelection,
+} from "./alphaSearch";
 import type { ResearchTask } from "./research";
 import { query, request } from "./http";
 
@@ -36,6 +40,7 @@ interface RoundFeedback {
 
 export interface AlphaRoundInput {
   parent_round_id: string | null;
+  holdout_policy?: "seal";
   feedback: RoundFeedback;
   search: AlphaSearchRequest;
   retrieval: { query: string; items: CitationKey[] };
@@ -47,6 +52,9 @@ export interface AlphaRound {
   ordinal: number;
   task_id: string;
   task: ResearchTask & { result?: { alpha_search?: AlphaSearchResult } };
+  holdout_task?:
+    | (ResearchTask & { result?: { alpha_search?: AlphaSearchResult } })
+    | null;
   status: string;
   settled_at: string | null;
   plan: {
@@ -68,7 +76,11 @@ export interface AlphaSession extends AlphaSessionInput {
 
 type Seeds =
   | { kind: "clarification"; question: string }
-  | { kind: "suggestions"; hypothesis: string; seeds: { name: string; expression: string; formula_id: string }[] };
+  | {
+      kind: "suggestions";
+      hypothesis: string;
+      seeds: { name: string; expression: string; formula_id: string }[];
+    };
 
 type Forward = Pick<AlphaSelection, "horizon_id" | "fold"> & {
   round_id: string;
@@ -82,17 +94,43 @@ type Forward = Pick<AlphaSelection, "horizon_id" | "fold"> & {
 const base = "/formulas/alpha-sessions";
 const sessionPath = (id: string) => `${base}/${encodeURIComponent(id)}`;
 function write<T>(path: string, body: unknown, key?: string) {
-  return request<T>(path, { method: "POST", body, headers: key ? { "Idempotency-Key": key } : undefined });
+  return request<T>(path, {
+    method: "POST",
+    body,
+    headers: key ? { "Idempotency-Key": key } : undefined,
+  });
 }
 
 export const alphaSessionApi = {
-  list: (signal: AbortSignal) => request<{ items: AlphaSession[] }>(base, { signal }),
-  create: (body: AlphaSessionInput, key: string) => write<AlphaSession>(base, body, key),
-  detail: (id: string, signal: AbortSignal) => request<AlphaSession & { rounds: AlphaRound[] }>(sessionPath(id), { signal }),
-  references: (text: string, signal: AbortSignal) => request<{ query: string; items: Citation[] }>(base + "/references" + query({ q: text }), { signal }),
-  seeds: (body: { intent: string; fields: string[]; autonomous: boolean }) => write<Seeds>(base + "/seeds", body),
-  run: (id: string, body: AlphaRoundInput, key: string) => write<AlphaRound>(sessionPath(id) + "/rounds", body, key),
+  list: (signal: AbortSignal) =>
+    request<{ items: AlphaSession[] }>(base, { signal }),
+  create: (body: AlphaSessionInput, key: string) =>
+    write<AlphaSession>(base, body, key),
+  detail: (id: string, signal: AbortSignal) =>
+    request<AlphaSession & { rounds: AlphaRound[] }>(sessionPath(id), {
+      signal,
+    }),
+  references: (text: string, signal: AbortSignal) =>
+    request<{ query: string; items: Citation[] }>(
+      base + "/references" + query({ q: text }),
+      { signal },
+    ),
+  seeds: (body: { intent: string; fields: string[]; autonomous: boolean }) =>
+    write<Seeds>(base + "/seeds", body),
+  run: (id: string, body: AlphaRoundInput, key: string) =>
+    write<AlphaRound>(sessionPath(id) + "/rounds", body, key),
+  holdout: (id: string, round: string, key: string) =>
+    write<AlphaRound>(
+      `${sessionPath(id)}/rounds/${encodeURIComponent(round)}/holdout`,
+      {},
+      key,
+    ),
   stop: (id: string) => write<AlphaSession>(sessionPath(id) + "/cancel", {}),
-  forward: (id: string, body: Forward, key: string) => write<{ registration_id: string; confirmed_at: string }>(sessionPath(id) + "/forward", body, key),
+  forward: (id: string, body: Forward, key: string) =>
+    write<{ registration_id: string; confirmed_at: string }>(
+      sessionPath(id) + "/forward",
+      body,
+      key,
+    ),
   download: (id: string) => "/api/v1" + sessionPath(id) + "/download",
 };

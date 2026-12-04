@@ -75,7 +75,10 @@ export default function FormulaSearchPage({
   searchMode?: string | null;
   sessionId?: string | null;
 }) {
-  if (sessionId) return <AlphaSessionPage id={sessionId === "new" ? undefined : sessionId} />;
+  if (sessionId)
+    return (
+      <AlphaSessionPage id={sessionId === "new" ? undefined : sessionId} />
+    );
   const mode = alphaMode(searchMode ?? null);
   if (mode)
     return <AlphaSearchPage key={taskId ?? mode} mode={mode} taskId={taskId} />;
@@ -95,7 +98,13 @@ export default function FormulaSearchPage({
         <SearchTask key={taskId} id={taskId} previewId={previewId} />
       ) : (
         <>
-          <AppLink to={paths.alphaSession()} button={{ type: "primary" }} focusHeading>新建或打开研究会话</AppLink>
+          <AppLink
+            to={paths.alphaSession()}
+            button={{ type: "primary" }}
+            focusHeading
+          >
+            新建或打开研究会话
+          </AppLink>
           <AlphaModeLinks />
           <SearchForm />
         </>

@@ -94,6 +94,7 @@ def alpha_search_options(service):
                 "id": identifier,
                 "label": f"{manifest.get('label') or '合成行情'} · {identifier} · {len(manifest['codes'])} 只",
                 "source": manifest.get("source", "synthetic"),
+                "is_subset": "projection" in manifest,
                 "version": identifier,
                 "start": days[0],
                 "end": days[-1],
@@ -104,6 +105,7 @@ def alpha_search_options(service):
                 "defaults": defaults,
             }
         )
+    snapshots.sort(key=lambda row: (row.get("is_subset", False), row["id"]))
     return {
         "modes": [
             {
@@ -333,5 +335,7 @@ def execute_alpha_search(context: TaskContext, execution: dict, *, cancelled=Non
         cancelled=cancelled,
         attempt_id=execution.get("attempt_id", context.identifier),
         selection_only=execution.get("selection_only", False),
+        holdout_only=execution.get("holdout_only", False),
+        expected_selection_sha256=execution.get("expected_selection_sha256"),
     )
     return {"alpha_search": {**result, "dataset_id": dataset["id"] if dataset else None}}

@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { Alert, Button, Card, Flex, Input, InputNumber, Select } from "antd";
 import {
   alphaSearchApi,
@@ -94,7 +100,12 @@ type AlphaFormProps = {
   seedPanel?: (fields: string[], apply: (items: string[]) => void) => ReactNode;
 };
 
-export function AlphaForm({ mode, initial, onSubmit, seedPanel }: AlphaFormProps) {
+export function AlphaForm({
+  mode,
+  initial,
+  onSubmit,
+  seedPanel,
+}: AlphaFormProps) {
   const data = useApiResource(alphaSearchApi.options, []);
   const [snapshotId, setSnapshotId] = useState(initial?.snapshot_id);
   if (data.error)
@@ -166,10 +177,22 @@ function AlphaParameters({
   available: boolean;
 }) {
   const { limits, horizons } = options;
-  const [codes, setCodes] = useState(initial ? initial.codes.filter((code) => snapshot.codes.includes(code)) : snapshot.codes.slice(0, limits.max_codes));
-  const [fields, setFields] = useState(initial ? initial.fields.filter((field) => snapshot.fields.includes(field)) : snapshot.fields);
+  const [codes, setCodes] = useState(
+    initial
+      ? initial.codes.filter((code) => snapshot.codes.includes(code))
+      : snapshot.codes.slice(0, limits.max_codes),
+  );
+  const [fields, setFields] = useState(
+    initial
+      ? initial.fields.filter((field) => snapshot.fields.includes(field))
+      : snapshot.fields,
+  );
   const [seeds, setSeeds] = useState(initial?.seeds.join("\n") ?? "");
-  const [selectedHorizon, setSelectedHorizon] = useState(initial?.horizon_ids.length === 5 ? "all" : initial?.horizon_ids[0] ?? horizons[0]?.id ?? "");
+  const [selectedHorizon, setSelectedHorizon] = useState(
+    initial?.horizon_ids.length === 5
+      ? "all"
+      : (initial?.horizon_ids[0] ?? horizons[0]?.id ?? ""),
+  );
   const [folds, setFolds] = useState(initial?.folds ?? snapshot.defaults);
   const [candidateCount, setCandidateCount] = useState(
     initial?.candidate_count ?? Math.min(6, limits.candidate_count),
@@ -178,7 +201,8 @@ function AlphaParameters({
     initial?.fold_seconds ?? Math.min(180, limits.fold_seconds),
   );
   const [totalSeconds, setTotalSeconds] = useState(
-    initial?.total_seconds ?? Math.min(folds.length * foldSeconds, limits.total_seconds),
+    initial?.total_seconds ??
+      Math.min(folds.length * foldSeconds, limits.total_seconds),
   );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -294,6 +318,9 @@ function AlphaParameters({
           maxCount={limits.max_codes}
           maxTagCount="responsive"
         />
+        <p className="formula-muted" aria-live="polite">
+          已选 {codes.length} 只股票
+        </p>
         <label htmlFor="alpha-fields">计算字段</label>
         <Select
           mode="multiple"
