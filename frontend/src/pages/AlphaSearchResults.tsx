@@ -56,6 +56,11 @@ const PHASES: Record<string, string> = {
   validation: "验证",
   test: "留出",
 };
+const OPERATORS: Record<string, string> = {
+  seed: "种子",
+  smooth_parent: "变异 · 对父式做滚动平滑",
+  transformer: "Transformer 提议",
+};
 const metric = (value: number | null | undefined) =>
   value == null ? "未计算" : formatNumber(value, 4);
 
@@ -77,6 +82,10 @@ function Holdout({ values }: { values: AlphaHoldout }) {
         {values.coverage.scored_stock_days} 个股票日
       </p>
       <p>
+        首次入场 {values.coverage.first_entry ?? "未记录"} · 最后退出{" "}
+        {values.coverage.last_exit ?? "未记录"}
+      </p>
+      <p>
         观察截止 {values.coverage.observation_cutoff} · 最近标签成熟{" "}
         {values.coverage.last_maturity ?? "未记录"}
       </p>
@@ -88,7 +97,9 @@ function Holdout({ values }: { values: AlphaHoldout }) {
         · 最大回撤{" "}
         {values.metrics.max_drawdown == null
           ? "未计算"
-          : formatPercent(values.metrics.max_drawdown)}
+          : formatPercent(values.metrics.max_drawdown)}{" "}
+        · 成交 {values.metrics.trade_count ?? "未记录"} 笔 · 费用{" "}
+        {metric(values.metrics.total_cost_amount)}
       </p>
       <Flex wrap gap={12}>
         <AppLink to={paths.evaluation(values.evaluation_id)}>查看评估</AppLink>
@@ -151,10 +162,37 @@ export function AlphaSearchResults({
                         {expressionText(candidate.expression)}
                       </pre>
                     ) : null}
+                    {candidate.operator ? (
+                      <p>
+                        {OPERATORS[candidate.operator] ?? candidate.operator}
+                      </p>
+                    ) : null}
+                    {candidate.parent_id ? (
+                      <p>
+                        父式版本 <code>{candidate.parent_id}</code>
+                      </p>
+                    ) : null}
+                    {candidate.model_evidence ? (
+                      <details>
+                        <summary>模型提议证据</summary>
+                        <p>令牌 {candidate.model_evidence.tokens.join("、")}</p>
+                        <p>
+                          响应摘要{" "}
+                          <code>
+                            {candidate.model_evidence.response_sha256}
+                          </code>
+                        </p>
+                      </details>
+                    ) : null}
                     {candidate.reason ? (
                       <p>{REASONS[candidate.reason] ?? candidate.reason}</p>
                     ) : null}
                     {candidate.message ? <p>{candidate.message}</p> : null}
+                    {candidate.training ? (
+                      <p>
+                        训练 <Diagnostics values={candidate.training} />
+                      </p>
+                    ) : null}
                     {candidate.formula_id &&
                     fold.validation?.[candidate.formula_id] ? (
                       <p>

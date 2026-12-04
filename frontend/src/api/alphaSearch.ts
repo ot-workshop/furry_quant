@@ -87,6 +87,9 @@ export interface AlphaCandidate {
   reason?: string | null;
   message?: string;
   training?: AlphaDiagnostics;
+  operator?: string | null;
+  parent_id?: string | null;
+  model_evidence?: { tokens: number[]; response_sha256: string };
   can_preview?: boolean;
 }
 

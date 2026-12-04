@@ -313,6 +313,8 @@ def _search_fold(
                         proposal = {"expression": configured_seeds[slot - 1], "parent_id": None, "operator": "seed"}
                     else:
                         proposal = _builtin_proposal(plan, seeds, slot, attempts)
+                    if "model_evidence" in proposal:
+                        attempt["model_evidence"] = proposal["model_evidence"]
                     expression = proposal["expression"]
                     version = _version(expression, allowed_fields)
                     attempt.update(
