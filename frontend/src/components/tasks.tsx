@@ -15,6 +15,7 @@ import {
   Typography,
 } from "antd";
 import {
+  comparisonPrefill,
   isExperimentTask,
   isForwardTask,
   researchApi,
@@ -800,16 +801,12 @@ export function TaskTable({
                         复用配置
                       </Button>
                     ) : null}
-                    {task.kind === "research" &&
-                    !isForwardTask(task) &&
-                    !("formula_action" in task.request) ? (
+                    {comparisonPrefill(task).request ? (
                       <Button
                         type="link"
                         onClick={(event) => {
                           event.stopPropagation();
-                          navigate(
-                            `${paths.newExperiment()}?mode=comparison&from=${encodeURIComponent(task.id)}`,
-                          );
+                          navigate(paths.newReturnComparison(task.id));
                         }}
                       >
                         用此配置新建对照

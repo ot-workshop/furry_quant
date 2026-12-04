@@ -62,7 +62,10 @@ const React = await import("react");
 const { act } = React;
 const { createRoot } = await import("react-dom/client");
 const { App, ConfigProvider } = await import("antd");
-const { tasksUi } = await load({ tasksUi: "./src/components/tasks" });
+const { tasksUi, research } = await load({
+  tasksUi: "./src/components/tasks",
+  research: "./src/api/research",
+});
 
 const sampleTasks = [
   {
@@ -78,7 +81,7 @@ const sampleTasks = [
     progress: { completed: 4, total: 4 },
     request: {
       name: "动量短线策略验证",
-      data: { mode: "market_warehouse" },
+      data: { mode: "market_warehouse", warehouse_id: "market-1" },
       factors: [{ name: "momentum", window: 20, weight: 1 }],
       backtest: {
         start: "2024-01-02",
@@ -87,6 +90,7 @@ const sampleTasks = [
         rebalance_frequency: "daily",
         initial_cash: 1000000,
       },
+      evaluation: { horizons: [1, 5, 10], groups: 3, min_cross_section: 3 },
     },
     result: {
       backtest_run_id: "bt-1",
@@ -98,6 +102,42 @@ const sampleTasks = [
     error_details: null,
   },
 ];
+
+test("comparison prefill accepts ordinary research and rejects incompatible task requests", () => {
+  const [source] = sampleTasks;
+  const { comparisonPrefill } = research;
+  for (const task of [
+    source,
+    { ...source, status: "failed", result: null },
+    { ...source, kind: undefined },
+  ]) {
+    assert.equal(comparisonPrefill(task).request, source.request);
+  }
+
+  for (const request of [
+    {
+      ...source.request,
+      weight_mode: "dynamic_weights",
+      evaluation: undefined,
+    },
+    { name: source.name, weight_mode: "monthly", sample_id: "sample-1" },
+    { ...source.request, formula_action: "formula_research" },
+    { ...source.request, registration_id: "fwd-1" },
+    { ...source.request, evaluation: null },
+    {
+      ...source.request,
+      evaluation: { ...source.request.evaluation, horizons: null },
+    },
+    {
+      ...source.request,
+      data: { mode: "snapshot", snapshot_id: "old", codes: null },
+    },
+  ]) {
+    assert.ok(comparisonPrefill({ ...source, request }).reason);
+  }
+
+  assert.ok(comparisonPrefill({ ...source, kind: "experiment" }).reason);
+});
 
 test("TaskTable restores head arrow button, single-toggle row click, keyboard Enter/Space/Escape, and detail isolation", async () => {
   const root = createRoot(document.getElementById("root"));
