@@ -36,7 +36,7 @@ def factor_router(store) -> APIRouter:
     @router.get("/factor-runs")
     def factor_runs():
         records, unavailable = store.list_metadata("factors")
-        items = [factor_metadata(result) for result in records]
+        items = [factor_metadata(artifacts.with_warehouse_source(result)) for result in records]
         items.sort(
             key=lambda item: (
                 not item["is_synthetic"],
@@ -61,7 +61,7 @@ def factor_router(store) -> APIRouter:
         offset: Annotated[int, Query(ge=0)] = 0,
         limit: Annotated[int, Query(ge=1, le=500)] = 50,
     ):
-        result = artifacts.get("factors", run_id)
+        result = artifacts.with_warehouse_source(artifacts.get("factors", run_id))
         if sort_by not in {"composite", "rank", "instrument", *result["metadata"]["weights"]}:
             raise HTTPException(422, "不支持的排序字段")
         selected_date = date.isoformat() if date else result["metadata"]["as_of"]
@@ -124,7 +124,8 @@ def factor_router(store) -> APIRouter:
         return {
             "items": [found[key] for key in sorted(found)],
             "scheme": results[0]["metadata"]["scheme"] if results else scheme,
-            "is_synthetic": bool(results) and all(result["metadata"]["is_synthetic"] for result in results),
+            "is_synthetic": bool(results)
+            and all(artifacts.with_warehouse_source(result)["metadata"]["is_synthetic"] for result in results),
         }
 
     @router.get("/factor-runs/{run_id}/tables/{name}")

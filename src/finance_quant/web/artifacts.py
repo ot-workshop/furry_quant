@@ -7,8 +7,9 @@ import re
 from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
-from finance_quant.data.snapshot_sources import snapshot_benchmark_name, warehouse_source_metadata
+from finance_quant.data.snapshot_sources import factor_source_name, snapshot_benchmark_name, warehouse_source_metadata
 from finance_quant.persistence.results import PgResultStore
+from finance_quant.research.experiments import split_source_limitations
 
 _WAREHOUSE_VERSION = re.compile(r"(?:market|csi300)-[0-9a-f]{20}")
 
@@ -44,6 +45,8 @@ class ArtifactReader:
                 pass
         source = warehouse_source_metadata(manifest or {})
         metadata = {**metadata, **source}
+        if metadata.get("validation_kind") == "retrospective_split" and "limitations" in result:
+            result = {**result, "limitations": split_source_limitations(result["limitations"], source)}
         if "summary" in result:
             benchmark = metadata.get("benchmark")
             if not (isinstance(benchmark, dict) and benchmark.get("series_sha256")):
@@ -92,6 +95,8 @@ def page(items: list, offset: int, limit: int) -> dict:
 def factor_metadata(result: dict) -> dict:
     """Remove large date-indexed diagnostics from factor list responses."""
     metadata = dict(result["metadata"])
+    if metadata.get("source_label") and isinstance(name := metadata.get("name"), str):
+        metadata["name"] = factor_source_name(name, metadata)
     metadata.pop("industry_coverage_by_date", None)
     if result.get("tables"):
         for key in [

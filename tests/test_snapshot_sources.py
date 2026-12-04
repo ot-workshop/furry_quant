@@ -14,6 +14,8 @@ from finance_quant.data.snapshot_sources import (
     snapshot_source_label,
     warehouse_source_metadata,
 )
+from finance_quant.research.experiments import VALUATION_SOURCE_LIMITATION
+from finance_quant.storage import ResultStore
 from support.fakes import make_app, make_service
 
 
@@ -79,3 +81,28 @@ def test_benchmark_source_maps_same_code_without_mixing_origins():
 def test_warehouse_requires_provenance_before_naming_the_provider(provenance, source, label, synthetic):
     manifest = {"schema_version": "historical-market-warehouse-v1", **provenance}
     assert warehouse_source_metadata(manifest) == {"source": source, "source_label": label, "is_synthetic": synthetic}
+
+
+def test_legacy_split_readback_projects_supplier_limitations_without_editing_the_archive(workspace):
+    data, runs, _ = workspace
+    store = ResultStore(runs)
+    identifier = "split-legacy-source"
+    original = {
+        "metadata": {
+            "id": identifier,
+            "validation_kind": "retrospective_split",
+            "data_version": "market-" + "a" * 20,
+            "is_synthetic": False,
+        },
+        "limitations": ["保留这条限制。", VALUATION_SOURCE_LIMITATION],
+    }
+    artifact = store.publish("experiments", identifier, original)
+    digest = sha256_bytes(artifact.read_bytes())
+    with TestClient(make_app(runs, service=make_service(runs, data)), base_url="http://127.0.0.1") as client:
+        for suffix in ("", "/download"):
+            response = client.get(f"/api/v1/experiments/{identifier}{suffix}")
+            assert response.status_code == 200
+            result = response.json()
+            assert result["metadata"]["source_label"] == "来源未标注"
+            assert result["limitations"] == ["保留这条限制。", "估值披露时点未独立核验。"]
+    assert sha256_bytes(artifact.read_bytes()) == digest

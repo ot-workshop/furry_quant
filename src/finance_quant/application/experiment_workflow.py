@@ -18,7 +18,13 @@ from finance_quant.application.factor_workflow import fingerprint, load_configur
 from finance_quant.application.historical_workflow import run_historical_research
 from finance_quant.application.real_workflow import run_configured
 from finance_quant.data.snapshot_sources import snapshot_source_metadata
-from finance_quant.research.experiments import ExperimentPlan, experiment_markdown, select_candidate
+from finance_quant.research.experiments import (
+    VALUATION_SOURCE_LIMITATION,
+    ExperimentPlan,
+    experiment_markdown,
+    select_candidate,
+    split_source_limitations,
+)
 from finance_quant.research.fundamentals import financial_provenance
 from finance_quant.storage import ResultStore
 
@@ -32,7 +38,7 @@ LIMITATIONS = [
     "固定股票池由用户事后选择，不能代表全市场或历史指数成分，存在选股和幸存者偏差。",
     "Qlib 模拟含当前配置费用、固定比例冲击成本、整手约束和涨跌停限制；尚无成交量容量、排队成交或独立现金分红台账。",
     "策略按复权收益口径计算，基准是价格指数，分红口径不同；收益差不能直接解释为选股能力。",
-    "BaoStock 回退仅覆盖行情与复权；估值仍来自 Tushare，未独立核验估值披露时点。",
+    VALUATION_SOURCE_LIMITATION,
 ]
 
 
@@ -252,13 +258,10 @@ def run_experiment(
                         if factor_selection is not None and text.startswith("当前使用手工设定")
                         else text
                         for text in LIMITATIONS
-                        if not (
-                            dynamic_request is not None
-                            and text.startswith("BaoStock 回退仅覆盖")
-                            and source["source"] in {"synthetic_market_warehouse", "unknown"}
-                        )
                     ],
                 }
+                if dynamic_request is not None:
+                    result["limitations"] = split_source_limitations(result["limitations"], source)
                 if dynamic_request is not None:
                     result["limitations"].append(
                         "历史指数成分按月度快照的下一交易日生效，真实公告与调仓时点未认证。"

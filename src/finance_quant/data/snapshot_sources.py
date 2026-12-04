@@ -65,6 +65,12 @@ def warehouse_source_metadata(manifest: Mapping) -> dict:
     return snapshot_source_metadata({"source": source})
 
 
+def factor_source_name(name: str, source: Mapping) -> str:
+    if name.startswith("真实行情：") and (is_synthetic_snapshot(source) or snapshot_source(source) == UNKNOWN_SOURCE):
+        return snapshot_source_label(source) + "：" + name.removeprefix("真实行情：")
+    return name
+
+
 def snapshot_benchmark_name(manifest: Mapping, code: str) -> str:
     if is_synthetic_snapshot(manifest):
         name = "合成基准"

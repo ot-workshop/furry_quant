@@ -9,12 +9,20 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from finance_quant.data.snapshot_sources import UNKNOWN_SOURCE
 from finance_quant.research.comparison import ComparisonSettings, comparison_markdown
 from finance_quant.research.neutralization import NeutralizationConfig, parse_neutralization
 from finance_quant.research.registry import FactorConfig, FactorSpec
 
 PERIODS = ("development", "validation", "test")
 SELECTION_METRIC = "validation_excess_return"
+VALUATION_SOURCE_LIMITATION = "BaoStock 回退仅覆盖行情与复权；估值仍来自 Tushare，未独立核验估值披露时点。"
+
+
+def split_source_limitations(limitations: list[str], source: dict) -> list[str]:
+    if not source.get("is_synthetic") and source.get("source") != UNKNOWN_SOURCE:
+        return limitations
+    return ["估值披露时点未独立核验。" if text == VALUATION_SOURCE_LIMITATION else text for text in limitations]
 
 
 def _object(value, fields: set[str], label: str) -> dict:

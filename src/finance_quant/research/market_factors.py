@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from finance_quant.data.snapshot_sources import factor_source_name
 from finance_quant.data.temporal_audit import factor_temporal_audit, validate_valuation_times
 from finance_quant.research.factor_expression import evaluate_expression
 from finance_quant.research.factor_library import FACTOR_LIBRARY, describe_spec, requires_financials, uses_financials
@@ -266,10 +267,11 @@ def market_factors(
         if neutralization.mode == "industry":
             raise ValueError("行业中性化后无有效区分：请检查历史行业覆盖，或扩大股票池使行业内至少有两只有效股票")
         raise ValueError("有效评分不足：" + counts + "；请检查窗口预热、缺失字段与负收益样本")
+    name = "真实行情：" + "、".join(descriptors[s.key]["label"] for s in config.specs)
     result: dict = {
         "metadata": {
             "id": "unpublished",
-            "name": "真实行情：" + "、".join(descriptors[s.key]["label"] for s in config.specs),
+            "name": factor_source_name(name, dynamic_context) if dynamic_context is not None else name,
             "as_of": as_of,
             "available_dates": available_dates,
             "universe": f"用户固定A股池（{universe}只）",

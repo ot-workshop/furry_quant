@@ -30,6 +30,7 @@ export interface FactorRun {
   data_version: string;
   dataset_id?: string | null;
   is_synthetic: boolean;
+  source_label?: string;
   factor_definitions?: Record<string, FactorDescriptor>;
   factor_config?: Array<{
     name: string;

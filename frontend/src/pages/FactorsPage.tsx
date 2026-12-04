@@ -116,12 +116,15 @@ function FactorWorkspace({
         title="因子评分"
         subtitle="同一批次内的横截面百分位评分；分数代表相对位置，不代表上涨概率"
         extra={
-          <Button
-            icon={<DownloadOutlined />}
-            href={api.factorTableUrl(run.id, "history")}
-          >
-            下载完整评分（Parquet）
-          </Button>
+          <Flex gap={8} wrap align="center">
+            {run.source_label ? <Tag>{run.source_label}</Tag> : null}
+            <Button
+              icon={<DownloadOutlined />}
+              href={api.factorTableUrl(run.id, "history")}
+            >
+              下载完整评分（Parquet）
+            </Button>
+          </Flex>
         }
       />
       <Card>

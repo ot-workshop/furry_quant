@@ -92,6 +92,8 @@ def test_paired_comparison_keeps_datasets_and_old_results_immutable(engine, tmp_
                     assert artifact["metadata"]["provenance"]["frozen_dataset_id"] == task["result"]["dataset_id"]
                     assert artifact["metadata"]["source_label"] == "合成行情"
                     assert artifact["metadata"]["is_synthetic"] is True
+                    if category == "factors":
+                        assert artifact["metadata"]["name"].startswith("合成行情：")
         report = client.get(f"/api/v1/experiments/{saved['metadata']['id']}/report")
         assert report.status_code == 200 and "共同样本" in report.text
         if mode == "market_projection":
@@ -123,6 +125,20 @@ def test_paired_comparison_keeps_datasets_and_old_results_immutable(engine, tmp_
         assert store.get("experiments", run_id)["metadata"]["source"] == old_metadata["source"]
         assert store.digest("experiments", run_id) == run_digest
         assert report_file.read_bytes() == original_report
+        factor_id = saved["rows"][0]["factor_run_id"]
+        factor = store.get("factors", factor_id, hydrate=False)["metadata"]
+        factor.pop("source_label")
+        factor.pop("dataset_id")
+        legacy_name = "真实行情：动量、波动率"
+        factor.update(name=legacy_name, source="official_tushare_market_warehouse", is_synthetic=False)
+        with engine.begin() as connection:
+            connection.execute(research_run.update().where(research_run.c.id == factor_id).values(metadata=factor))
+        listing = client.get("/api/v1/factor-runs").json()
+        score = client.get(f"/api/v1/factor-runs/{factor_id}/scores").json()
+        for metadata in (next(item for item in listing["items"] if item["id"] == factor_id), score["metadata"]):
+            assert metadata["name"] == expected + "：动量、波动率"
+            assert metadata["source_label"] == expected
+        assert store.get("factors", factor_id, hydrate=False)["metadata"]["name"] == legacy_name
     if mode == "market_warehouse":
         monkeypatch.setattr(limits, "MAX_STOCKS", 1)
         replay = client.post(
