@@ -23,7 +23,11 @@ import type {
   AlphaSearchResult,
   AlphaSelection,
 } from "../api/alphaSearch";
-import { forwardRegistrationsApi } from "../api/forwardRegistrations";
+import {
+  FORWARD_SOURCE_PAGE_SIZE,
+  forwardRegistrationsApi,
+  type ForwardSource,
+} from "../api/forwardRegistrations";
 import type { SavedFormula } from "../api/formulas";
 import { describeError, newIdempotencyKey } from "../api/http";
 import { navigate, paths } from "../app/routes";
@@ -817,11 +821,22 @@ function ForwardCandidate({
   selection: AlphaSelection;
 }) {
   const [date, setDate] = useState("");
-  const [dataset, setDataset] = useState<string>();
+  const [dataset, setDataset] = useState<ForwardSource>();
+  const [sourceOffset, setSourceOffset] = useState(0);
   const sources = useApiResource(
-    (signal) => forwardRegistrationsApi.sources(0, 50, signal),
-    [],
+    (signal) =>
+      forwardRegistrationsApi.sources(
+        sourceOffset,
+        FORWARD_SOURCE_PAGE_SIZE,
+        signal,
+      ),
+    [sourceOffset],
   );
+  const choices = sources.data?.items ?? [];
+  const visibleSources =
+    dataset && !choices.some((item) => item.id === dataset.id)
+      ? [dataset, ...choices]
+      : choices;
   const [receipt, setReceipt] = useState<string>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -839,17 +854,39 @@ function ForwardCandidate({
         <label htmlFor={`alpha-forward-${saved.id}`}>前瞻交易日历</label>
         <Select
           id={`alpha-forward-${saved.id}`}
-          value={dataset}
-          onChange={setDataset}
+          value={dataset?.id}
+          onChange={(id) =>
+            setDataset(visibleSources.find((item) => item.id === id))
+          }
           loading={sources.loading}
           showSearch={{ optionFilterProp: "label" }}
-          options={sources.data?.items.map((item) => ({
+          options={visibleSources.map((item) => ({
             value: item.id,
             label: `${item.name} · ${item.start ?? "—"} 至 ${item.end ?? "—"}`,
           }))}
         />
         {sources.error ? (
           <ErrorState message={sources.error} onRetry={sources.reload} />
+        ) : null}
+        {sourceOffset > 0 || sources.data?.has_more ? (
+          <Flex wrap gap={8} className="formula-actions">
+            <Button
+              disabled={!sourceOffset || sources.loading}
+              onClick={() =>
+                setSourceOffset(sourceOffset - FORWARD_SOURCE_PAGE_SIZE)
+              }
+            >
+              上一页日历
+            </Button>
+            <Button
+              disabled={!sources.data?.has_more || sources.loading}
+              onClick={() =>
+                setSourceOffset(sourceOffset + FORWARD_SOURCE_PAGE_SIZE)
+              }
+            >
+              下一页日历
+            </Button>
+          </Flex>
         ) : null}
         <label>
           冻结信号日{" "}
@@ -873,7 +910,7 @@ function ForwardCandidate({
                 revision: saved.revision,
                 name: saved.name,
                 signal_date: date,
-                dataset_id: dataset,
+                dataset_id: dataset.id,
               };
               setBusy(true);
               setError(undefined);
