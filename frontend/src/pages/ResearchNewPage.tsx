@@ -67,9 +67,11 @@ import MonthlyWeightResearch, {
 export default function ResearchNewPage({
   fromTask,
   marketVersion = null,
+  dynamicSnapshot = null,
 }: {
   fromTask: string | null;
   marketVersion?: string | null;
+  dynamicSnapshot?: string | null;
 }) {
   const options = useApiResource((signal) => researchApi.options(signal), []);
   if (options.data === null)
@@ -80,10 +82,11 @@ export default function ResearchNewPage({
     );
   return (
     <ResearchForm
-      key={fromTask ?? marketVersion ?? "draft"}
+      key={fromTask ?? marketVersion ?? dynamicSnapshot ?? "draft"}
       options={options.data}
       fromTask={fromTask}
       marketVersion={marketVersion}
+      dynamicSnapshot={dynamicSnapshot}
     />
   );
 }
@@ -92,10 +95,12 @@ function ResearchForm({
   options,
   fromTask,
   marketVersion,
+  dynamicSnapshot,
 }: {
   options: ResearchOptions;
   fromTask: string | null;
   marketVersion: string | null;
+  dynamicSnapshot: string | null;
 }) {
   const { message } = App.useApp();
   const formulaCatalog = useApiResource(formulaApi.list, []);
@@ -130,7 +135,7 @@ function ResearchForm({
   const [notice, setNotice] = useState<string[]>([]);
   const [weightMode, setWeightMode] = useState<
     "fixed" | "monthly" | "dynamic_weights"
-  >("fixed");
+  >(dynamicSnapshot ? "dynamic_weights" : "fixed");
   const [dynamicSeed, setDynamicSeed] = useState<DynamicWeightRequest>();
   const [dynamicOptions, setDynamicOptions] = useState<ResearchOptions>();
   const [financialVersionChanged, setFinancialVersionChanged] = useState(false);
@@ -286,6 +291,7 @@ function ResearchForm({
           <DynamicWeightResearch
             options={dynamicOptions ?? options}
             seed={dynamicSeed}
+            chosenSnapshot={dynamicSnapshot}
             financialVersionChanged={financialVersionChanged}
             refreshingFinancials={refreshingFinancials}
             refreshError={refreshError}

@@ -1,9 +1,11 @@
-import { Button, Flex, Table, Tag, Typography } from "antd";
+import { Alert, Button, Flex, Table, Tag, Typography } from "antd";
 import { ReloadOutlined } from "@ant-design/icons";
 import { api } from "../../api/client";
+import { researchApi } from "../../api/research";
 import { navigate, paths, setSearch } from "../../app/routes";
 import { CrossValidationTable } from "../../components/audit";
 import {
+  AppLink,
   EmptyState,
   Notes,
   Resource,
@@ -18,8 +20,21 @@ import type {
 } from "../../types";
 import { dateText } from "../../utils/format";
 import { CROSS_STATUS, VALIDATION } from "./shared";
-export default function Datasets() {
+export default function Datasets({
+  chooseForDynamic = false,
+}: {
+  chooseForDynamic?: boolean;
+}) {
   const status = useApiResource((signal) => api.dataStatus(signal), []);
+  const research = useApiResource(
+    chooseForDynamic ? researchApi.options : null,
+    [chooseForDynamic],
+  );
+  const eligible = new Set(
+    research.data?.snapshots
+      .filter((row) => row.is_synthetic && row.codes.length >= 2)
+      .map((row) => row.id),
+  );
   return (
     <Section
       title="研究数据集"
@@ -34,6 +49,30 @@ export default function Datasets() {
         </Button>
       }
     >
+      {chooseForDynamic ? (
+        <Flex vertical gap={8}>
+          <AppLink to={paths.newResearch() + "?dynamic_snapshot=resume"}>
+            返回动态权重表单
+          </AppLink>
+          <Typography.Text>
+            动态权重使用含交易日历、基准和已知可用时点的合成固定股票池。
+          </Typography.Text>
+          {research.error ? (
+            <Alert
+              type="error"
+              title={research.error}
+              action={<Button onClick={research.reload}>重试</Button>}
+            />
+          ) : null}
+          {research.data && !eligible.size ? (
+            <Alert
+              type="info"
+              title="当前没有可用于动态权重的快照"
+              description="请发布已核验的合成固定股池。官方行情须具备当时可用的原值及修订证据。"
+            />
+          ) : null}
+        </Flex>
+      ) : null}
       <Resource
         state={status}
         empty={(data) =>
@@ -64,7 +103,10 @@ export default function Datasets() {
               <HistoricalDatasets items={data.historical_indices} />
             ) : null}
             {data.snapshots.length ? (
-              <SnapshotDatasets items={data.snapshots} />
+              <SnapshotDatasets
+                items={data.snapshots}
+                eligible={chooseForDynamic ? eligible : undefined}
+              />
             ) : null}
           </Flex>
         )}
@@ -146,7 +188,13 @@ function HistoricalDatasets({
   );
 }
 
-function SnapshotDatasets({ items }: { items: ResearchDataset[] }) {
+function SnapshotDatasets({
+  items,
+  eligible,
+}: {
+  items: ResearchDataset[];
+  eligible?: Set<string>;
+}) {
   return (
     <Flex vertical gap={8}>
       <Typography.Text strong>固定股票池</Typography.Text>
@@ -209,15 +257,32 @@ function SnapshotDatasets({ items }: { items: ResearchDataset[] }) {
           {
             title: "",
             align: "right",
-            render: () => (
-              <Button
-                size="small"
-                type="link"
-                onClick={() => navigate(paths.newResearch())}
-              >
-                用于研究
-              </Button>
-            ),
+            render: (_, row) =>
+              eligible ? (
+                eligible.has(row.id) ? (
+                  <AppLink
+                    to={
+                      paths.newResearch() +
+                      "?dynamic_snapshot=" +
+                      encodeURIComponent(row.id)
+                    }
+                  >
+                    用于动态权重
+                  </AppLink>
+                ) : (
+                  <Typography.Text type="secondary">
+                    缺少可用时点证据
+                  </Typography.Text>
+                )
+              ) : (
+                <Button
+                  size="small"
+                  type="link"
+                  onClick={() => navigate(paths.newResearch())}
+                >
+                  用于研究
+                </Button>
+              ),
           },
         ]}
       />
