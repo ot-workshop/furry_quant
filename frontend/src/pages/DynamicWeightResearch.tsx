@@ -221,6 +221,8 @@ export default function DynamicWeightResearch({
   const [holdout, setHoldout] = useState(
     remembered?.holdout ?? seed?.holdout_start,
   );
+  const [invalidHoldoutInput, setInvalidHoldoutInput] = useState(false);
+  const [holdoutPickerVersion, setHoldoutPickerVersion] = useState(0);
   const catalog = useApiResource(formulaApi.list, []);
   useLayoutEffect(() => {
     try {
@@ -243,6 +245,17 @@ export default function DynamicWeightResearch({
       : financialVersionStatus.current;
     target?.focus();
   }, [financialVersionChanged]);
+  const dates = tradingDates(form, fixedOptions);
+  const selected = dates.filter((day) => day >= form.start && day <= form.end);
+  const eligibleHoldouts = selected.slice(1);
+  const suggestedHoldout =
+    selected[Math.max(1, Math.floor(selected.length * 0.75))];
+  const holdoutDate = holdout ?? suggestedHoldout;
+  const pickerDate = useMemo(
+    () => (holdoutDate ? dayjs(holdoutDate) : null),
+    [holdoutDate],
+  );
+
   if (!dynamic || !rules || !fixedOptions.snapshots.length)
     return (
       <Alert
@@ -254,10 +267,14 @@ export default function DynamicWeightResearch({
       />
     );
 
-  const dates = tradingDates(form, fixedOptions);
-  const selected = dates.filter((day) => day >= form.start && day <= form.end);
-  const suggestedHoldout =
-    selected[Math.max(1, Math.floor(selected.length * 0.75))];
+  const holdoutInputError =
+    "请输入回测区间内、晚于回测开始的交易日（YYYY-MM-DD）。";
+  const chooseHoldout = (date?: string) => {
+    if (invalidHoldoutInput && (date ?? suggestedHoldout) === holdoutDate)
+      setHoldoutPickerVersion((version) => version + 1);
+    setHoldout(date);
+    setInvalidHoldoutInput(false);
+  };
   const patch = (change: Partial<FormState>) => {
     if (
       !holdout &&
@@ -351,13 +368,14 @@ export default function DynamicWeightResearch({
     problems.push("最少共同有效训练日不能超过训练窗口。");
   if (!Number.isInteger(holding) || holding < 1 || holding > 252)
     problems.push("标签持有期须为 1 至 252 个交易日。");
-  if (holdout && (holdout <= form.start || !selected.includes(holdout)))
+  if (holdout && !eligibleHoldouts.includes(holdout))
     problems.push("留出起点须在回测区间内，且晚于回测开始。");
   const base = settings.request;
   const ready =
     base &&
     base.data.mode === "snapshot" &&
     selected.length >= 2 &&
+    !invalidHoldoutInput &&
     !problems.length &&
     !(usesFinancials && financialVersionChanged)
       ? {
@@ -386,7 +404,7 @@ export default function DynamicWeightResearch({
                 form,
                 rules,
                 holding,
-                holdout: holdout ?? suggestedHoldout,
+                holdout: holdoutDate,
               }),
             );
           } catch {
@@ -438,7 +456,7 @@ export default function DynamicWeightResearch({
               <Button
                 onClick={() => {
                   patch({ start: correctedStart!, end: correctedEnd! });
-                  setHoldout(correctedHoldout);
+                  chooseHoldout(correctedHoldout);
                 }}
               >
                 应用建议日期
@@ -463,22 +481,59 @@ export default function DynamicWeightResearch({
                 onChange={(value) => setHolding(value ?? 0)}
               />
             </label>
-            <label htmlFor={`${id}-holdout`}>
+            <label
+              htmlFor={`${id}-holdout`}
+              onChangeCapture={({ target }) => {
+                if (!(target instanceof HTMLInputElement)) return;
+                // The picker commits typed text on a separate keyboard action.
+                // Use the trading calendar before a direct click can submit.
+                const valid = eligibleHoldouts.includes(target.value);
+                setInvalidHoldoutInput(!valid);
+                if (valid) setHoldout(target.value);
+              }}
+            >
               留出起点
               <DatePicker
+                key={holdoutPickerVersion}
                 id={`${id}-holdout`}
                 aria-label="留出起点"
-                value={
-                  (holdout ?? suggestedHoldout)
-                    ? dayjs(holdout ?? suggestedHoldout)
-                    : null
+                aria-describedby={
+                  invalidHoldoutInput ? `${id}-holdout-error` : undefined
                 }
+                status={invalidHoldoutInput ? "error" : undefined}
+                preserveInvalidOnBlur
+                value={pickerDate}
                 disabledDate={(date, info) =>
                   info.type === "date" &&
-                  !selected.slice(1).includes(date.format("YYYY-MM-DD"))
+                  !eligibleHoldouts.includes(date.format("YYYY-MM-DD"))
                 }
-                onChange={(date) => setHoldout(date?.format("YYYY-MM-DD"))}
+                onChange={(date) => chooseHoldout(date?.format("YYYY-MM-DD"))}
+                cellRender={(date, info) => {
+                  // Selecting the current value does not emit onChange.
+                  if (
+                    invalidHoldoutInput &&
+                    info.type === "date" &&
+                    eligibleHoldouts.includes(holdoutDate ?? "") &&
+                    dayjs.isDayjs(date) &&
+                    date.format("YYYY-MM-DD") === holdoutDate
+                  )
+                    return (
+                      <div onClick={() => chooseHoldout(holdoutDate)}>
+                        {info.originNode}
+                      </div>
+                    );
+                  return info.originNode;
+                }}
               />
+              {invalidHoldoutInput && (
+                <Typography.Text
+                  id={`${id}-holdout-error`}
+                  type="danger"
+                  role="status"
+                >
+                  {holdoutInputError}
+                </Typography.Text>
+              )}
             </label>
           </div>
           <Typography.Text type="secondary">
@@ -572,7 +627,7 @@ export default function DynamicWeightResearch({
           )}
           <span>
             区间 {form.start || "—"} 至 {form.end || "—"}，留出自{" "}
-            {holdout ?? suggestedHoldout ?? "—"}
+            {invalidHoldoutInput ? "待修正" : (holdoutDate ?? "—")}
           </span>
           {problems.length > 0 && (
             <ul className="dynamic-weight-errors">
@@ -596,7 +651,7 @@ export default function DynamicWeightResearch({
                 weight_mode: "dynamic_weights",
                 rules,
                 holding_sessions: holding,
-                holdout_start: holdout ?? suggestedHoldout,
+                holdout_start: holdoutDate,
               })
             }
           >
