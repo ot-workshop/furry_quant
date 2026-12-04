@@ -7,6 +7,8 @@ from typing import Any, Protocol
 from finance_quant.checksums import sha256_text
 
 BACKTEST_PURGE_KIND = "backtest_purge"
+RESEARCH_ACTIVITY_KINDS = ("research", "experiment", BACKTEST_PURGE_KIND)
+FORMULA_PREVIEW_MODE = "formula_preview"
 FORMULA_SEARCH_MODE = "formula_search"
 FORMULA_SEARCH_SECONDS = 60
 MONTHLY_WEIGHT_MODE = "monthly"
@@ -40,7 +42,7 @@ class TaskStore(Protocol):
 
     def get(self, identifier: str, *, private: bool = False) -> dict[str, Any]: ...
 
-    def list(self) -> dict[str, Any]: ...
+    def list(self, *, research_activity: bool = False) -> dict[str, Any]: ...
 
     def create(self, request: dict, execution: dict, key: str) -> dict[str, Any]: ...
     def find_research_replay(self, request: dict, key: str) -> dict[str, Any] | None: ...
