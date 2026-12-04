@@ -680,7 +680,6 @@ function RoundDetail({
   const holdout = round.holdout_task;
   const sealed = round.task.result?.alpha_search;
   const result = holdout?.result?.alpha_search ?? sealed;
-  const resultTask = holdout?.result?.alpha_search ? holdout.id : round.task_id;
   return (
     <Card
       title={`第 ${round.ordinal} 轮${round.plan.automatic ? " · 自动" : ""}`}
@@ -774,9 +773,8 @@ function RoundDetail({
         ) : null}
         {result ? (
           <AlphaSearchResults
-            key={resultTask}
             result={result}
-            taskId={resultTask}
+            taskId={round.task_id}
             renderSaved={(saved, selection) => (
               <ForwardCandidate
                 sessionId={sessionId}
