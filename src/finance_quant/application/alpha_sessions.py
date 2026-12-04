@@ -8,6 +8,7 @@ from datetime import datetime
 from sqlalchemy import literal, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 
+from finance_quant.application.alpha_retrieval import autonomous_context
 from finance_quant.application.alpha_search import _version
 from finance_quant.checksums import canonical_json_sha256
 from finance_quant.persistence.alpha_sessions import pending_settlements, record_event, round_rows
@@ -249,6 +250,7 @@ def _enqueue(
     *,
     automatic,
     holdout_policy=None,
+    hypothesis=None,
 ):
     search = execution["plan"]
     if execution["mode"] != "alpha_search":
@@ -280,6 +282,8 @@ def _enqueue(
         "selection_only": selection_only,
         "historical_replay": _holdout_overlap(connection, rows, search),
     }
+    if hypothesis is not None:
+        plan["hypothesis"] = hypothesis
     identifier = "round-" + canonical_json_sha256({"plan": plan, "sequence": len(rows) + 1})
     task_key = "ar-" + canonical_json_sha256({"session": session["id"], "key": key})
     pinned = {**execution, "alpha_round_id": identifier, "selection_only": selection_only}
@@ -318,16 +322,17 @@ def _existing_round(connection, session_id, key, digest):
     return _check_replay(row, digest)
 
 
-def submit_round(connection, service, session_id, body, key, *, prepare, verify_retrieval=None):
+def submit_round(connection, service, session_id, body, key, *, prepare, review_context=None):
     digest = submission_fingerprint("alpha-round", body, key)
     parent_id, feedback, retrieval, policy = _round_input(body)
     with connection.begin():
-        _session_row(connection, session_id)
+        session = _session_row(connection, session_id)
         previous = _existing_round(connection, session_id, key, digest)
         if previous is not None:
             return _public_round(connection, service.store, previous)
-    if verify_retrieval is not None:
-        retrieval = verify_retrieval(retrieval) if retrieval else {"query": "", "items": []}
+    hypothesis = None
+    if review_context is not None:
+        retrieval, hypothesis = review_context(retrieval, session["configuration"], body["search"].get("fields"))
     request, execution = prepare(service, body["search"])
     with connection.begin():
         lock_submissions(connection)
@@ -362,6 +367,7 @@ def submit_round(connection, service, session_id, body, key, *, prepare, verify_
             retrieval,
             automatic=False,
             holdout_policy=policy,
+            hypothesis=hypothesis,
         )
 
 
@@ -539,6 +545,15 @@ def _settle_round(connection, store, session, row, task):
                 "excluded_candidates": excluded,
             }
             parent_request = {key: value for key, value in task["request"].items() if key != "alpha_round_id"}
+            retrieval = row["plan"]["retrieval"]
+            hypothesis = None
+            if row["plan"].get("hypothesis") is not None:
+                retrieval, hypothesis = autonomous_context(
+                    session["configuration"]["intent"],
+                    child_plan["field_names"],
+                    retrieval,
+                    parent_selection_sha256=report["selection_sha256"],
+                )
             _enqueue(
                 connection,
                 store,
@@ -550,8 +565,9 @@ def _settle_round(connection, store, session, row, task):
                 "auto-" + row["id"],
                 canonical_json_sha256(child_plan),
                 feedback,
-                row["plan"]["retrieval"],
+                retrieval,
                 automatic=True,
+                hypothesis=hypothesis,
             )
         else:
             outcome = "budget_exhausted"
