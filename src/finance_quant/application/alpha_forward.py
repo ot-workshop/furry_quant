@@ -32,7 +32,9 @@ def confirm_candidate(connection, service, session_id, payload, key):
         if task["status"] != "succeeded" or not report or report.get("holdout_state") != "evaluated":
             raise ValueError("请在留出评价完成后确认前瞻")
         horizon = next((row for row in report["horizons"] if row["horizon_id"] == payload["horizon_id"]), None)
-        fold = next((row for row in horizon["folds"] if row["fold"] == payload["fold"]), None) if horizon else None
+        if horizon is None:
+            raise ValueError("该轮次未运行所选周期")
+        fold = next((row for row in horizon["folds"] if row["fold"] == payload["fold"]), None)
         if not fold or fold["status"] != "completed":
             raise ValueError("该周期和留出折没有合格候选")
         result = next(row for row in fold["attempts"] if row["formula_id"] == fold["winner"])
