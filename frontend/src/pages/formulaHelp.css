@@ -1,0 +1,120 @@
+.formula-help {
+  display: grid;
+  grid-template-columns: 10rem minmax(0, 48rem);
+  align-items: start;
+  gap: 32px;
+}
+
+.formula-help-contents {
+  position: sticky;
+  top: 72px;
+  border-inline-start: 2px solid var(--ant-color-border-secondary);
+}
+
+.formula-help-contents ul {
+  list-style: none;
+  margin: 0;
+  padding-inline: 12px 0;
+}
+
+.formula-help-contents a,
+.formula-help-entry-points a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--ant-color-text);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.formula-help-article {
+  min-width: 0;
+  padding: clamp(16px, 3vw, 32px);
+  background: var(--ant-color-bg-container);
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 12px;
+  line-height: 1.65;
+}
+
+.formula-help-article section + section {
+  border-block-start: 1px solid var(--ant-color-border-secondary);
+  margin-block-start: 24px;
+  padding-block-start: 20px;
+}
+
+.formula-help-article h2 {
+  scroll-margin-top: 72px;
+  margin-block: 0 12px;
+  font-size: 20px;
+}
+
+.formula-help-article h3,
+.formula-help-article h4 {
+  margin-block: 16px 4px;
+}
+
+.formula-help-article :is(ol, ul) {
+  padding-inline-start: 22px;
+}
+
+.formula-help-fields > div,
+.formula-help-functions > li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding-block: 4px;
+}
+
+.formula-help-fields dd {
+  margin-inline-start: 0;
+}
+
+.formula-help-fields dd,
+.formula-help-functions span {
+  color: var(--ant-color-text-secondary);
+}
+
+.formula-help-expression pre {
+  overflow: auto;
+  padding: 10px 12px;
+  margin-block: 8px;
+  border-radius: 6px;
+  background: var(--ant-color-fill-quaternary);
+}
+
+.formula-help-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.formula-help-copy .ant-btn,
+.formula-help-go.ant-btn {
+  min-height: 44px;
+}
+
+@media (max-width: 767px) {
+  .formula-help {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .formula-help-contents {
+    position: static;
+  }
+
+  .formula-help-contents ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 14px;
+  }
+}
+
+@media (max-width: 430px) {
+  .formula-help-fields > div,
+  .formula-help-functions > li {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

@@ -4,6 +4,7 @@ export type Section =
   | "dashboard"
   | "research"
   | "formulas"
+  | "formula-help"
   | "formula-from-text"
   | "formula-generate"
   | "forward-registrations"
@@ -58,6 +59,9 @@ function snapshot() {
 export function parseRoute(path: string): Route {
   const url = new URL(path, "http://workspace.local");
   const [head = "", ...rest] = url.pathname.split("/").filter(Boolean);
+  if (head === "formulas" && rest.length === 1 && rest[0] === "help") {
+    return { section: "formula-help", params: [], search: url.searchParams };
+  }
   const params: string[] = [];
   for (const part of rest) {
     try {
@@ -157,6 +161,7 @@ export const paths = {
     `/research/new${fromTask ? `?from=${encode(fromTask)}` : ""}`,
   formulas: (id?: string, revision?: number) =>
     `/formulas${id ? `/${encode(id)}` : ""}${revision ? `?revision=${revision}` : ""}`,
+  formulaHelp: () => "/formulas/help",
   formulaFromText: () => "/factor-build/from-text",
   formulaGenerate: (task?: string, preview?: string) => {
     const query = new URLSearchParams();
