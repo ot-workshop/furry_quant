@@ -41,11 +41,11 @@ BUDGET_LIMITS = {
 PLAN_VERSION = "alpha-search-v1"
 
 
-def _version(expression, allowed_columns):
+def _version(expression, allowed_fields):
     if not isinstance(expression, (str, list)) or len(json.dumps(expression, allow_nan=False).encode()) > 4096:
         raise ValueError("候选表达式须在 4 KiB 内")
     version = ExpressionVersion.from_input({"operator": "expression", "expression": expression})
-    if not version.expression.required_fields.issubset(allowed_columns):
+    if not version.expression.logical_fields.issubset(allowed_fields):
         raise ValueError("候选表达式使用了冻结计划以外的字段")
     return version
 
@@ -133,11 +133,11 @@ def freeze_alpha_search(
         or len(set(names)) != len(names)
     ):
         raise ValueError("所选字段在冻结行情或财务版本中不可用")
-    allowed_columns = {column for name in names for column in FIELDS[name]}
+    allowed_fields = set(names)
     if not isinstance(seeds, (list, tuple)) or len(seeds) > budget["candidates_per_fold"]:
         raise ValueError("种子数不能超过每折候选预算")
     for seed in seeds:
-        _version(seed, allowed_columns)
+        _version(seed, allowed_fields)
     if manifest.get("universe_type", "fixed_user_selection") != "fixed_user_selection":
         raise ValueError("Alpha-GPT 搜索需要受管固定股票池")
     if certification == "synthetic" and manifest.get("is_synthetic") is not True:
@@ -274,7 +274,7 @@ def _search_fold(
     if plan["mode"] == "transformer" and proposer_factory is None:
         return {**base, "status": "failed", "reason": "model_unavailable"}
     seeds = _builtin_seeds(plan)
-    allowed_columns = {column for name in plan["field_names"] for column in FIELDS[name]}
+    allowed_fields = set(plan["field_names"])
     scores = {}
     accepted = set()
     stop = None
@@ -297,7 +297,7 @@ def _search_fold(
                     else:
                         proposal = _builtin_proposal(plan, seeds, slot, attempts)
                     expression = proposal["expression"]
-                    version = _version(expression, allowed_columns)
+                    version = _version(expression, allowed_fields)
                     attempt.update(
                         {
                             "expression": expression,
@@ -328,26 +328,26 @@ def _search_fold(
                             )
                             if monotonic() >= deadline:
                                 raise TimeoutError("验证超出预算")
-                            scores[version.id] = predicted
                             attempt.update(status="evaluated", reason=None)
                     if cancelled():
                         stop = "cancelled"
                     elif monotonic() >= deadline:
                         raise TimeoutError("候选超出预算")
+                    elif attempt["status"] == "evaluated":
+                        scores[version.id] = predicted
                 except (KeyError, TypeError, ValueError) as error:
-                    scores.pop(attempt["formula_id"], None)
                     attempt.update(status="rejected", reason="invalid_candidate", message=str(error)[:200])
                 except TimeoutError:
-                    scores.pop(attempt["formula_id"], None)
-                    attempt.update(status="rejected", reason="budget_exhausted")
-                    stop = "budget_exhausted"
+                    if attempt.get("reason") != "duplicate_formula":
+                        attempt.update(status="rejected", reason="budget_exhausted")
+                    stop = "cancelled" if cancelled() else "budget_exhausted"
                 attempts.append(attempt)
                 if stop:
                     break
                 if proposer:
                     proposer.observe(attempt["reward"] if attempt["status"] == "evaluated" else -1.0, deadline=deadline)
     except TimeoutError:
-        stop = "budget_exhausted"
+        stop = "cancelled" if cancelled() else "budget_exhausted"
     except (OSError, RuntimeError, ValueError):
         return {**base, "status": "failed", "reason": "proposal_source_failed", "model_calls": model_calls}
     base["model_calls"] = model_calls
@@ -450,7 +450,7 @@ def _compare_fixed(plan, seal, windows, market, sessions, instruments, evidence,
     ready = [item["horizon_id"] for item in seal if any(fold["winner"] for fold in item["folds"])]
     if not ready:
         return []
-    fields = {column for name in plan["field_names"] for column in FIELDS[name]}
+    fields = set(plan["field_names"])
     seeds = _builtin_seeds(plan)[:2]
     candidates = {}
     for expression in seeds:
@@ -503,16 +503,25 @@ def _compare_fixed(plan, seal, windows, market, sessions, instruments, evidence,
 
 def _horizon_result(horizon_id, folds):
     statuses = {fold["status"] for fold in folds}
-    status = next(
-        name
-        for name in ("completed", "selected", "cancelled", "failed", "no_qualified_candidate", "not_run")
-        if name in statuses
-    )
+    productive = {"completed", "selected"}
+    incomplete = statuses.difference(productive)
+    if statuses.intersection(productive) and incomplete:
+        status = "partially_completed"
+        reason = next(
+            (fold.get("reason") for fold in folds if fold["status"] in incomplete and fold.get("reason")), None
+        )
+    else:
+        status = next(
+            name
+            for name in ("completed", "selected", "cancelled", "failed", "no_qualified_candidate", "not_run")
+            if name in statuses
+        )
+        reason = next((fold.get("reason") for fold in folds if fold["status"] == status and fold.get("reason")), None)
     return {
         "horizon_id": horizon_id,
         "status": status,
         "folds": folds,
-        "reason": next((fold.get("reason") for fold in folds if fold["status"] == status), None),
+        "reason": reason,
         "coverage": [fold.get("coverage", {}) for fold in folds],
     }
 
