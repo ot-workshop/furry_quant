@@ -23,6 +23,7 @@ def evaluation_markdown(result: dict) -> str:
         "",
         f"批次：`{meta['id']}`",
         f"数据版本：`{meta['data_version']}`",
+        *([f"行情来源：{meta['source_label']}"] if meta.get("source_label") else []),
         f"评分批次：`{meta['factor_run_id']}`",
         f"生成时间：{meta['created_at']}",
         f"入场日期：{meta['start']} 至 {meta['end']}；{universe}。",

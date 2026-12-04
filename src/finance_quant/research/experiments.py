@@ -210,11 +210,13 @@ def experiment_markdown(result: dict) -> str:
     """A portable record; separate accounts and prior data exposure stay explicit."""
     names = {c["id"]: c["name"] for c in result["plan"]["candidates"]}
     periods = {"development": "开发", "validation": "验证", "test": "测试"}
+    source_label = result["metadata"].get("source_label") if result["shared_parameters"].get("universe") else None
     lines = [
         f"# {result['metadata']['name']}",
         "",
         f"实验：`{result['metadata']['id']}`",
         f"数据：`{result['metadata']['data_version']}`",
+        *([f"行情来源：{source_label}"] if source_label else []),
         "",
         "## 区间与选择规则",
         "",

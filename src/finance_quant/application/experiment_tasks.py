@@ -41,6 +41,7 @@ from finance_quant.configuration import BacktestConfig, DataConfig, EvaluationCo
 from finance_quant.data.execution_universe import validate_execution_universe
 from finance_quant.data.financials import FinancialBinding, financial_root
 from finance_quant.data.market import FrozenMarketSnapshot, load_frozen_snapshot
+from finance_quant.data.snapshot_sources import snapshot_source_metadata
 from finance_quant.data.symbols import TS_CODE, to_qlib
 from finance_quant.data.validation_config import CrosscheckConfig
 from finance_quant.research.experiments import SELECTION_METRIC, ExperimentPlan
@@ -446,7 +447,10 @@ def run_experiment_task(context, request: dict, execution: dict) -> dict:
             # the manifest bytes; snapshot projection can produce a different dataset below.
             source_meta = prepared_sample["meta"]
             comparison_source = (source_meta["id"], source_meta["manifest_sha256"])
-            comparison_sample = {key: value for key, value in prepared_sample.items() if key != "meta"}
+            comparison_sample = {
+                **{key: value for key, value in prepared_sample.items() if key != "meta"},
+                "source_details": snapshot_source_metadata(source_meta),
+            }
             del prepared_sample, source_meta
         del frozen_snapshot  # Do not retain the preflight frames during execution.
 

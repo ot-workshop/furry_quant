@@ -17,7 +17,7 @@ from finance_quant.application.experiment_inputs import preflight as _preflight
 from finance_quant.application.factor_workflow import fingerprint, load_configured_snapshot, source_provenance
 from finance_quant.application.historical_workflow import run_historical_research
 from finance_quant.application.real_workflow import run_configured
-from finance_quant.data.snapshot_sources import is_synthetic_snapshot, snapshot_source, snapshot_source_label
+from finance_quant.data.snapshot_sources import snapshot_source_metadata
 from finance_quant.research.experiments import ExperimentPlan, experiment_markdown, select_candidate
 from finance_quant.research.fundamentals import financial_provenance
 from finance_quant.storage import ResultStore
@@ -77,6 +77,7 @@ def run_experiment(
     # Pin the physical immutable directory once: another download may advance
     # the managed root's latest pointer while this multi-run experiment executes.
     frozen_config = replace(config, data=replace(config.data, root=Path(manifest["snapshot_dir"])))
+    source = snapshot_source_metadata(manifest)
     shared = {
         "backtest": {k: v for k, v in asdict(config.backtest).items() if k not in {"start", "end"}},
         "codes": sorted(config.data.codes),
@@ -226,12 +227,7 @@ def run_experiment(
                         "name": plan.name,
                         "created_at": datetime.now(timezone.utc).isoformat(),
                         "data_version": manifest["id"],
-                        "is_synthetic": dynamic_request is None and is_synthetic_snapshot(manifest),
-                        **(
-                            {"source": snapshot_source(manifest), "source_label": snapshot_source_label(manifest)}
-                            if dynamic_request is None
-                            else {}
-                        ),
+                        **source,
                         "selected_candidate": chosen.id,
                         "validation_kind": "retrospective_split",
                         **({"factor_selection": factor_selection} if factor_selection is not None else {}),
@@ -256,6 +252,11 @@ def run_experiment(
                         if factor_selection is not None and text.startswith("当前使用手工设定")
                         else text
                         for text in LIMITATIONS
+                        if not (
+                            dynamic_request is not None
+                            and text.startswith("BaoStock 回退仅覆盖")
+                            and source["source"] in {"synthetic_market_warehouse", "unknown"}
+                        )
                     ],
                 }
                 if dynamic_request is not None:

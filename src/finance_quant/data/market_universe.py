@@ -10,6 +10,7 @@ import pyarrow.parquet as pq
 from finance_quant.checksums import file_sha256, sha256_bytes
 from finance_quant.data.pool_inputs import security_coverage
 from finance_quant.data.security_history import ST_POLICY
+from finance_quant.data.snapshot_sources import warehouse_source_metadata
 from finance_quant.data.temporal_audit import restore_valuation_dates
 from finance_quant.research.universe import select_universe
 
@@ -50,6 +51,8 @@ def market_option(root, *, expected_sha=None):
     except (OSError, ValueError, KeyError):
         return None
     complete = manifest.get("scope") == "all_market" and not manifest.get("restricted")
+    source = warehouse_source_metadata(manifest)
+    label = "沪深A股全市场" if complete else f"已下载股票集合（{len(manifest['assets'])}只）"
     dates = calendar.loc[
         calendar.is_open & calendar.date.between(pd.Timestamp(manifest["data_start"]), pd.Timestamp(manifest["end"])),
         "date",
@@ -57,7 +60,8 @@ def market_option(root, *, expected_sha=None):
     return {
         "id": "market-" + digest[:20],
         "manifest_sha256": digest,
-        "label": "沪深A股全市场" if complete else f"已下载股票集合（{len(manifest['assets'])}只）",
+        "label": f"{label} · {source['source_label']}",
+        **source,
         "full_market": complete,
         "shared_version": manifest["shared_version"],
         "start": manifest["start"],
@@ -170,7 +174,7 @@ def load_market_input(root, start, end, lookback, *, filters, industry=None, exp
         sessions,
         {
             "id": "market-" + digest[:20],
-            "source": "official_tushare_market_warehouse",
+            **warehouse_source_metadata(manifest),
             "snapshot_dir": str(root),
             "manifest_sha256": digest,
             "start": left.strftime("%Y%m%d"),

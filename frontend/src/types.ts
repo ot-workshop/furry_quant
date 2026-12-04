@@ -211,6 +211,7 @@ export interface BacktestList {
 }
 
 export interface BacktestDetail {
+  source_label?: string;
   monthly_weights?: MonthlyWeightResult;
   dynamic_weights?: DynamicWeightComparison;
   formula_source?: import("./api/formulas").FormulaSource;
@@ -600,6 +601,7 @@ export interface EvaluationConfig {
 }
 
 export interface EvaluationMetadata {
+  source_label?: string;
   formula_source?: import("./api/formulas").FormulaSource;
   temporal_audit?: TemporalAuditData;
   id: string;

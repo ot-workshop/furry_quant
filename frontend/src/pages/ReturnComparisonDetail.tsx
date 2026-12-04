@@ -91,6 +91,15 @@ export default function ReturnComparisonDetail({
         <Descriptions
           column={{ xs: 1, md: 3 }}
           items={[
+            ...(result.metadata.source_label
+              ? [
+                  {
+                    key: "source",
+                    label: "行情来源",
+                    children: result.metadata.source_label,
+                  },
+                ]
+              : []),
             {
               key: "period",
               label: "研究区间",

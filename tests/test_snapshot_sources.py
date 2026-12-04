@@ -6,8 +6,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from finance_quant.application.research_requests import lookup_snapshot_meta
-from finance_quant.checksums import sha256_bytes
-from finance_quant.data.snapshot_sources import is_synthetic_snapshot, snapshot_benchmark_name, snapshot_source_label
+from finance_quant.checksums import sha256_bytes, sha256_text
+from finance_quant.data.providers.tushare import DEFAULT_HTTP_URL
+from finance_quant.data.snapshot_sources import (
+    is_synthetic_snapshot,
+    snapshot_benchmark_name,
+    snapshot_source_label,
+    warehouse_source_metadata,
+)
 from support.fakes import make_app, make_service
 
 
@@ -58,3 +64,18 @@ def test_benchmark_source_maps_same_code_without_mixing_origins():
     assert snapshot_benchmark_name({"is_synthetic": True}, "000300.SH") == "合成基准（000300.SH）"
     assert snapshot_benchmark_name({"source": "official_tushare_shared"}, "000300.SH") == "沪深300价格指数（000300.SH）"
     assert snapshot_benchmark_name({}, "000300.SH") == "基准（000300.SH，来源未标注）"
+
+
+@pytest.mark.parametrize(
+    ("provenance", "source", "label", "synthetic"),
+    [
+        ({"provider_id": sha256_text(DEFAULT_HTTP_URL)}, "official_tushare_market_warehouse", "Tushare 行情", False),
+        ({"is_synthetic": True}, "synthetic_market_warehouse", "合成行情", True),
+        ({"source": "official_tushare_market_warehouse"}, "unknown", "来源未标注", False),
+        ({"provider_id": "unverified"}, "unknown", "来源未标注", False),
+        ({}, "unknown", "来源未标注", False),
+    ],
+)
+def test_warehouse_requires_provenance_before_naming_the_provider(provenance, source, label, synthetic):
+    manifest = {"schema_version": "historical-market-warehouse-v1", **provenance}
+    assert warehouse_source_metadata(manifest) == {"source": source, "source_label": label, "is_synthetic": synthetic}

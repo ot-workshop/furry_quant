@@ -13,6 +13,7 @@ from finance_quant.api import create_app
 from finance_quant.application import warehouse_comparison_limits as limits
 from finance_quant.application.task_worker import run_task
 from finance_quant.application.tasks import TaskService
+from finance_quant.checksums import sha256_bytes
 from finance_quant.persistence.market import MarketRepository
 from finance_quant.persistence.results import PgResultStore
 from finance_quant.persistence.schema import dataset, research_run
@@ -28,6 +29,9 @@ def test_paired_comparison_keeps_datasets_and_old_results_immutable(engine, tmp_
     if mode == "market_projection":
         manifest_path = next(data.glob("shared-market/versions/*/market-view/manifest.json"))
         original = json.loads(manifest_path.read_bytes())
+        original["is_synthetic"] = True
+        manifest_path.write_text(json.dumps(original), encoding="utf-8")
+        document["data"]["warehouse_id"] = "market-" + sha256_bytes(manifest_path.read_bytes())[:20]
         codes = sorted(original["assets"])
         document["data"]["codes"] = codes[:-1]
         # A full-warehouse probe or freeze would touch this missing unselected leaf.
@@ -63,6 +67,8 @@ def test_paired_comparison_keeps_datasets_and_old_results_immutable(engine, tmp_
         assert saved["metadata"]["dataset_id"] == task["result"]["dataset_id"]
         assert saved["selection"] is None and len(saved["rows"]) == 4
         if mode == "market_projection":
+            assert saved["metadata"]["source_label"] == "合成行情"
+            assert saved["metadata"]["is_synthetic"] is True
             assert saved["metadata"]["data_version"] == document["data"]["warehouse_id"]
             assert saved["metadata"]["provenance"]["frozen_dataset_id"] == task["result"]["dataset_id"]
             with engine.connect() as connection:
@@ -84,8 +90,13 @@ def test_paired_comparison_keeps_datasets_and_old_results_immutable(engine, tmp_
                 assert artifact["metadata"]["dataset_id"] == saved["metadata"]["dataset_id"]
                 if mode == "market_projection":
                     assert artifact["metadata"]["provenance"]["frozen_dataset_id"] == task["result"]["dataset_id"]
+                    assert artifact["metadata"]["source_label"] == "合成行情"
+                    assert artifact["metadata"]["is_synthetic"] is True
         report = client.get(f"/api/v1/experiments/{saved['metadata']['id']}/report")
         assert report.status_code == 200 and "共同样本" in report.text
+        if mode == "market_projection":
+            assert "行情来源：合成行情" in report.text
+            assert client.get(f"/api/v1/experiments/{saved['metadata']['id']}/download").json() == saved
         if first is None:
             first = saved
         else:
