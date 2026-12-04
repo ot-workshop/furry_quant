@@ -33,11 +33,11 @@ def transformer_binding():
         "torch": TORCH_VERSION,
         "worker_sha256": file_sha256(SCRIPTS / "model_worker.py"),
         "protocol_sha256": file_sha256(SCRIPTS / "protocol.py"),
-        "grammar": "field-aware-three-token-v1",
+        "grammar": "field-aware-three-token-v2",
     }
 
 
-def _expression(plan, tokens):
+def _expression(plan, tokens, proposal_index):
     if (
         not isinstance(tokens, list)
         or len(tokens) != 3
@@ -50,19 +50,12 @@ def _expression(plan, tokens):
     family, window, direction = tokens
     window -= 2
     fields = plan["field_names"]
-    field = next(
-        (
-            name
-            for name in ("close", "adjusted_close", "open", "volume", *fields)
-            if name in fields and name not in FINANCIAL_INPUTS
-        ),
-        fields[0],
-    )
+    field = fields[proposal_index % len(fields)]
     finances = [name for name in fields if name in FINANCIAL_INPUTS]
     template = tuple(TEMPLATES.values())[family - 1]
     expression = template.format(window=window).replace("close", field)
-    if family in (2, 3) and finances:
-        financial = finances[(family - 2) % len(finances)]
+    if field not in FINANCIAL_INPUTS and family in (2, 3) and finances:
+        financial = finances[(proposal_index + family - 2) % len(finances)]
         input_term = (
             "ttm_net_profit / total_mv" if financial == "ttm_net_profit" and "total_mv" in fields else financial
         )
@@ -77,6 +70,7 @@ class _Proposer:
         self.process = process
         self.plan = plan
         self.cancelled = cancelled
+        self.proposal_index = 0
         self.responses: Queue[str | None] = Queue()
         self.reader = Thread(target=self._read, daemon=True)
         self.reader.start()
@@ -108,8 +102,9 @@ class _Proposer:
 
     def propose(self, slot, previous, *, deadline):
         proposed = self.call({"action": "propose"}, deadline)
-        tokens = proposed["tokens"]
-        return {"expression": _expression(self.plan, tokens), "operator": "transformer"}
+        expression = _expression(self.plan, proposed["tokens"], self.proposal_index)
+        self.proposal_index += 1
+        return {"expression": expression, "operator": "transformer"}
 
     def observe(self, reward, *, deadline):
         self.call({"action": "feedback", "reward": max(-1.0, min(1.0, reward))}, deadline)
