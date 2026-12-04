@@ -11,7 +11,7 @@ from queue import Empty, Queue
 from threading import Thread
 from time import monotonic
 
-from finance_quant.checksums import file_sha256
+from finance_quant.checksums import canonical_json_sha256, file_sha256
 from finance_quant.research.factor_expression import FINANCIAL_INPUTS
 from finance_quant.research.formula_templates import TEMPLATES
 
@@ -102,9 +102,14 @@ class _Proposer:
 
     def propose(self, slot, previous, *, deadline):
         proposed = self.call({"action": "propose"}, deadline)
-        expression = _expression(self.plan, proposed["tokens"], self.proposal_index)
+        tokens = proposed["tokens"]
+        expression = _expression(self.plan, tokens, self.proposal_index)
         self.proposal_index += 1
-        return {"expression": expression, "operator": "transformer"}
+        return {
+            "expression": expression,
+            "operator": "transformer",
+            "model_evidence": {"tokens": tokens, "response_sha256": canonical_json_sha256(proposed)},
+        }
 
     def observe(self, reward, *, deadline):
         self.call({"action": "feedback", "reward": max(-1.0, min(1.0, reward))}, deadline)
