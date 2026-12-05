@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from finance_quant.research.alpha_horizons import horizon_options
+
 
 def _value(value, *, percent=False):
     if value is None:
@@ -10,7 +12,17 @@ def _value(value, *, percent=False):
 
 
 def evaluation_markdown(result: dict) -> str:
-    meta, params = result["metadata"], result["metadata"]["evaluation"]
+    meta = result["metadata"]
+    if (
+        isinstance(meta.get("rolling_id"), str)
+        and meta["rolling_id"]
+        and isinstance(meta.get("formula_id"), str)
+        and meta["formula_id"]
+        and type(meta.get("fold")) is int
+        and meta["fold"] > 0
+    ):
+        return _rolling_evaluation_markdown(result)
+    params = meta["evaluation"]
     universe = (
         f"动态条件股票池，区间行情覆盖 {meta['sample_size']} 只（每日按历史条件筛选）"
         if "universe_filters" in meta
@@ -111,4 +123,66 @@ def evaluation_markdown(result: dict) -> str:
         else "完整逐日 IC、各组样本数、覆盖率及逐股票收益标签见同目录 result.json。",
         "",
     ]
+    return "\n".join(lines)
+
+
+def _rolling_evaluation_markdown(result: dict) -> str:
+    meta = result["metadata"]
+    diagnostic = result["rank_ic"]
+    summary = diagnostic["summary"]
+    horizon_id = meta.get("horizon_id")
+    horizon = "未记录"
+    if horizon_id is not None and horizon_id != "":
+        horizon = next(
+            (option["label"] for option in horizon_options() if option["id"] == horizon_id),
+            f"未识别（{horizon_id}）" if isinstance(horizon_id, str) else "格式异常",
+        )
+    lines = [
+        "# 滚动留出评估报告",
+        "",
+        f"评估记录：`{meta['id']}`",
+        f"滚动批次：`{meta['rolling_id']}`",
+        f"折次：第 {meta['fold']} 折",
+        f"公式版本：`{meta['formula_id']}`",
+        f"预测期：{horizon}",
+        f"标签观察截止：{meta.get('report_cutoff') or '未记录'}",
+    ]
+    if meta.get("factor_run_id"):
+        lines.append(f"冻结评分批次：`{meta['factor_run_id']}`")
+    if meta.get("is_synthetic") is True:
+        lines.append("样本来源：合成样本")
+    lines += [
+        "",
+        "以下指标取自已保存的留出评估。组合净值和成交见同折回测。",
+        "",
+        "## 留出诊断",
+        "",
+        "| 指标 | 均值 | IR | 有效日期 |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for name, label in (("ic", "IC"), ("rank_ic", "Rank IC")):
+        stats = summary[name]
+        lines.append(f"| {label} | {_value(stats['mean'])} | {_value(stats['ir'])} | {stats['valid_dates']} |")
+    lines += [
+        "",
+        f"有效股票日：{summary['label_observations']}",
+        f"高组减低组平均收益：{_value(summary['mean_high_minus_low'], percent=True)}",
+        "",
+        "## 留出分组收益",
+        "",
+    ]
+    groups = diagnostic["groups"]
+    if groups:
+        lines += [
+            "| 分组 | 平均收益 | 有效日期 | 标签观察数 |",
+            "| --- | ---: | ---: | ---: |",
+        ]
+        for group in sorted(groups, key=lambda item: item["group"]):
+            lines.append(
+                f"| 第 {group['group']} 组 | {_value(group['mean_return'], percent=True)} | "
+                f"{group['dates']} | {group['observations']} |"
+            )
+    else:
+        lines.append("报告未记录分组收益。")
+    lines += ["", "原始逐日诊断和标签观察见同一评估的 JSON 下载。", ""]
     return "\n".join(lines)

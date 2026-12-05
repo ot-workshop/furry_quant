@@ -622,8 +622,9 @@ export interface EvaluationMetadata {
 }
 
 export interface EvaluationList {
-  items: EvaluationMetadata[];
+  items: unknown[];
   total: number;
+  unavailable?: unknown[];
 }
 
 export interface ICStats {

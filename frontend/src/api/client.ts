@@ -8,7 +8,6 @@ import type {
   EvaluationAnalysis,
   EvaluationEvidence,
   EvaluationList,
-  EvaluationResult,
   ExecutionEventPage,
   FactorHistoryResponse,
   FactorRunList,
@@ -125,7 +124,7 @@ export const api = {
   evaluations: (signal?: AbortSignal) =>
     request<EvaluationList>("/evaluations", { signal }),
   evaluation: (runId: string, signal?: AbortSignal) =>
-    request<EvaluationResult>(`/evaluations/${id(runId)}`, { signal }),
+    request<unknown>(`/evaluations/${id(runId)}`, { signal }),
   evaluationAnalysis: (
     runId: string,
     params: {

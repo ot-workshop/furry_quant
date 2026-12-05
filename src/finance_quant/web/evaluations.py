@@ -45,7 +45,10 @@ def evaluation_router(store, *, data_root=None, runs_root=None) -> APIRouter:
     def evaluations():
         records, unavailable = store.list_metadata("evaluations")
         items = [result["metadata"] for result in records]
-        items.sort(key=lambda row: row["created_at"], reverse=True)
+        items.sort(
+            key=lambda row: row["created_at"] if isinstance(row.get("created_at"), str) else "",
+            reverse=True,
+        )
         return {
             "items": items,
             "total": len(items),
@@ -171,7 +174,11 @@ def evaluation_router(store, *, data_root=None, runs_root=None) -> APIRouter:
 
     @router.get("/evaluations/{run_id}/report")
     def download_evaluation_report(run_id: str):
-        report = evaluation_markdown(artifacts.with_warehouse_source(artifacts.get("evaluations", run_id)))
+        result = artifacts.with_warehouse_source(artifacts.get("evaluations", run_id))
+        try:
+            report = evaluation_markdown(result)
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(409, "评估报告格式异常，请重试或查看原始 JSON") from None
         return PlainTextResponse(
             report,
             media_type="text/markdown",
