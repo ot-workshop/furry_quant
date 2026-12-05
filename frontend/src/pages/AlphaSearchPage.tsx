@@ -86,7 +86,11 @@ export default function AlphaSearchPage({
         }
       />
       <AlphaModeLinks current={mode} />
-      {taskId ? <AlphaTask id={taskId} /> : <AlphaForm mode={mode} />}
+      {taskId ? (
+        <AlphaTask key={taskId} id={taskId} />
+      ) : (
+        <AlphaForm mode={mode} />
+      )}
     </>
   );
 }
@@ -573,7 +577,17 @@ function AlphaTask({ id }: { id: string }) {
           </details>
         </Flex>
       </Card>
-      {search ? <AlphaSearchResults result={search} taskId={task.id} /> : null}
+      {search ? (
+        <AlphaSearchResults
+          result={search}
+          selectionTaskId={task.request.selection_task_id ?? task.id}
+        />
+      ) : task.status === "succeeded" ? (
+        <ErrorState
+          message="搜索已完成，结果暂不可读。"
+          onRetry={result.reload}
+        />
+      ) : null}
     </>
   );
 }

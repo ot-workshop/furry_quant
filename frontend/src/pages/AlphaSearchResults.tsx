@@ -113,11 +113,11 @@ function Holdout({ values }: { values: AlphaHoldout }) {
 
 export function AlphaSearchResults({
   result,
-  taskId,
+  selectionTaskId,
   renderSaved,
 }: {
   result: AlphaSearchResult;
-  taskId: string;
+  selectionTaskId: string;
   renderSaved?: (saved: SavedFormula, selection: AlphaSelection) => ReactNode;
 }) {
   return (
@@ -136,85 +136,100 @@ export function AlphaSearchResults({
           {horizon.reason ? (
             <p>{REASONS[horizon.reason] ?? horizon.reason}</p>
           ) : null}
-          {horizon.folds.map((fold) => (
-            <details key={fold.fold} className="formula-search-evidence">
-              <summary>
-                第 {fold.fold} 折 · {STATES[fold.status]}
-              </summary>
-              <FoldEvidence fold={fold} />
-              {fold.attempts?.map((candidate) => {
-                const selection = candidate.formula_id
-                  ? {
-                      alpha_task_id: taskId,
-                      horizon_id: horizon.horizon_id,
-                      fold: fold.fold,
-                      formula_id: candidate.formula_id,
-                    }
-                  : null;
-                return (
-                  <div key={candidate.slot} className="alpha-evidence-block">
-                    <strong>
-                      候选 {candidate.slot} ·{" "}
-                      {STATES[candidate.selection_status ?? candidate.status]}
-                    </strong>
-                    {candidate.expression ? (
-                      <pre className="formula-search-expression">
-                        {expressionText(candidate.expression)}
-                      </pre>
-                    ) : null}
-                    {candidate.operator ? (
-                      <p>
-                        {OPERATORS[candidate.operator] ?? candidate.operator}
-                      </p>
-                    ) : null}
-                    {candidate.parent_id ? (
-                      <p>
-                        父式版本 <code>{candidate.parent_id}</code>
-                      </p>
-                    ) : null}
-                    {candidate.model_evidence ? (
-                      <details>
-                        <summary>模型提议证据</summary>
-                        <p>令牌 {candidate.model_evidence.tokens.join("、")}</p>
-                        <p>
-                          响应摘要{" "}
-                          <code>
-                            {candidate.model_evidence.response_sha256}
-                          </code>
-                        </p>
-                      </details>
-                    ) : null}
-                    {candidate.reason ? (
-                      <p>{REASONS[candidate.reason] ?? candidate.reason}</p>
-                    ) : null}
-                    {candidate.message ? <p>{candidate.message}</p> : null}
-                    {candidate.training ? (
-                      <p>
-                        训练 <Diagnostics values={candidate.training} />
-                      </p>
-                    ) : null}
-                    {candidate.formula_id &&
-                    fold.validation?.[candidate.formula_id] ? (
-                      <p>
-                        验证{" "}
-                        <Diagnostics
-                          values={fold.validation[candidate.formula_id]}
-                        />
-                      </p>
-                    ) : null}
-                    {selection && candidate.can_preview ? (
-                      <CandidateActions
-                        candidate={candidate}
-                        selection={selection}
-                        renderSaved={renderSaved}
-                      />
-                    ) : null}
-                  </div>
-                );
-              })}
-              {fold.holdout ? <Holdout values={fold.holdout} /> : null}
-            </details>
-          ))}
+          {horizon.folds.map((fold) => {
+            const sealed = result.holdout_state === "sealed";
+            const holdout = sealed ? null : fold.holdout;
+            return (
+              <div className="alpha-fold" key={fold.fold}>
+                <FoldSummary fold={fold} holdout={holdout} sealed={sealed} />
+                <details className="formula-search-evidence">
+                  <summary>第 {fold.fold} 折详情</summary>
+                  <FoldEvidence fold={fold} />
+                  {fold.attempts?.map((candidate) => {
+                    const selection = candidate.formula_id
+                      ? {
+                          alpha_task_id: selectionTaskId,
+                          horizon_id: horizon.horizon_id,
+                          fold: fold.fold,
+                          formula_id: candidate.formula_id,
+                        }
+                      : null;
+                    return (
+                      <div
+                        key={candidate.slot}
+                        className="alpha-evidence-block"
+                      >
+                        <strong>
+                          候选 {candidate.slot} ·{" "}
+                          {
+                            STATES[
+                              candidate.selection_status ?? candidate.status
+                            ]
+                          }
+                        </strong>
+                        {candidate.expression ? (
+                          <pre className="formula-search-expression">
+                            {expressionText(candidate.expression)}
+                          </pre>
+                        ) : null}
+                        {candidate.operator ? (
+                          <p>
+                            {OPERATORS[candidate.operator] ??
+                              candidate.operator}
+                          </p>
+                        ) : null}
+                        {candidate.parent_id ? (
+                          <p>
+                            父式版本 <code>{candidate.parent_id}</code>
+                          </p>
+                        ) : null}
+                        {candidate.model_evidence ? (
+                          <details>
+                            <summary>模型提议证据</summary>
+                            <p>
+                              令牌 {candidate.model_evidence.tokens.join("、")}
+                            </p>
+                            <p>
+                              响应摘要{" "}
+                              <code>
+                                {candidate.model_evidence.response_sha256}
+                              </code>
+                            </p>
+                          </details>
+                        ) : null}
+                        {candidate.reason ? (
+                          <p>{REASONS[candidate.reason] ?? candidate.reason}</p>
+                        ) : null}
+                        {candidate.message ? <p>{candidate.message}</p> : null}
+                        {candidate.training ? (
+                          <p>
+                            训练 <Diagnostics values={candidate.training} />
+                          </p>
+                        ) : null}
+                        {candidate.formula_id &&
+                        fold.validation?.[candidate.formula_id] ? (
+                          <p>
+                            验证{" "}
+                            <Diagnostics
+                              values={fold.validation[candidate.formula_id]}
+                            />
+                          </p>
+                        ) : null}
+                        {selection && candidate.can_preview ? (
+                          <CandidateActions
+                            candidate={candidate}
+                            selection={selection}
+                            renderSaved={renderSaved}
+                          />
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                  {holdout ? <Holdout values={holdout} /> : null}
+                </details>
+              </div>
+            );
+          })}
         </Card>
       ))}
       {result.horizons.length > 1 && result.cross_horizon.length ? (
@@ -246,10 +261,54 @@ export function AlphaSearchResults({
   );
 }
 
+function FoldSummary({
+  fold,
+  holdout,
+  sealed,
+}: {
+  fold: AlphaFoldResult;
+  holdout: AlphaHoldout | null | undefined;
+  sealed: boolean;
+}) {
+  const winner = fold.winner
+    ? fold.attempts?.find(
+        (candidate) =>
+          candidate.formula_id === fold.winner && candidate.expression,
+      )?.expression
+    : undefined;
+  return (
+    <Flex vertical gap={4}>
+      <strong>
+        第 {fold.fold} 折 · {STATES[fold.status] ?? fold.status}
+      </strong>
+      {fold.winner ? (
+        <div>
+          入选公式 {winner ? <code>{expressionText(winner)}</code> : "暂不可读"}
+        </div>
+      ) : null}
+      {fold.reason ? <div>{REASONS[fold.reason] ?? fold.reason}</div> : null}
+      {holdout ? (
+        <Flex gap="4px 12px" wrap>
+          <span>
+            留出净收益{" "}
+            {holdout.metrics.total_return == null
+              ? "未计算"
+              : formatPercent(holdout.metrics.total_return)}
+          </span>
+          <span>
+            有效股票日 {formatNumber(holdout.coverage.scored_stock_days, 0)}
+          </span>
+        </Flex>
+      ) : sealed && fold.winner ? (
+        <div>留出尚未评估</div>
+      ) : null}
+    </Flex>
+  );
+}
+
 function FoldEvidence({ fold }: { fold: AlphaFoldResult }) {
   return (
     <>
-      {fold.reason ? <p>{REASONS[fold.reason] ?? fold.reason}</p> : null}
       {Object.entries(fold.coverage ?? {}).map(([phase, coverage]) => (
         <p key={phase}>
           {PHASES[phase] ?? phase} · {coverage.valid_signal_days} 个有效日 ·{" "}

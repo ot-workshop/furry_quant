@@ -1,9 +1,5 @@
-import type {
-  AlphaSearchRequest,
-  AlphaSearchResult,
-  AlphaSelection,
-} from "./alphaSearch";
-import type { ResearchTask } from "./research";
+import type { AlphaSearchRequest, AlphaSelection } from "./alphaSearch";
+import type { AlphaSearchResearchTask } from "./research";
 import { query, request } from "./http";
 
 export interface SessionBudget {
@@ -51,10 +47,8 @@ export interface AlphaRound {
   parent_round_id: string | null;
   ordinal: number;
   task_id: string;
-  task: ResearchTask & { result?: { alpha_search?: AlphaSearchResult } };
-  holdout_task?:
-    | (ResearchTask & { result?: { alpha_search?: AlphaSearchResult } })
-    | null;
+  task: AlphaSearchResearchTask;
+  holdout_task?: AlphaSearchResearchTask | null;
   status: string;
   settled_at: string | null;
   plan: {

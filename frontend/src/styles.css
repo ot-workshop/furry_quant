@@ -66,6 +66,14 @@ body {
   cursor: pointer;
 }
 
+@media (max-width: 767px) {
+  .task-search-result-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
+
 .brand {
   display: flex;
   flex-shrink: 0;
