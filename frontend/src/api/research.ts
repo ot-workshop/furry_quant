@@ -312,6 +312,7 @@ export interface ResearchResult {
   alpha_search?: AlphaSearchResult;
   formula_preview?: import("./formulas").FormulaPreview;
   formula_search?: import("./formulas").FormulaSearchResult;
+  pe_screen?: import("./peScreen").ScreenReport;
   factor_as_of?: string;
   dataset_id?: string;
   data_version?: string;
@@ -367,6 +368,7 @@ export interface ResearchTask {
     | ExperimentRequest
     | ForwardTaskRequest
     | FormulaTaskRequest
+    | ScreenTaskRequest
     | AlphaSearchTaskRequest
     | { name: string; run_id: string };
   forward_stage?: "score" | "verify";
@@ -387,6 +389,13 @@ export interface AlphaSearchTaskRequest {
 export type AlphaSearchResearchTask = ResearchTask & {
   request: AlphaSearchTaskRequest;
 };
+
+export interface ScreenTaskRequest {
+  name: string;
+  formula_action: "pe_screen";
+  parameters: import("./peScreen").ScreenRequest;
+  retry_of?: string;
+}
 
 export interface FormulaTaskRequest {
   name: string;

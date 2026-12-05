@@ -1,5 +1,6 @@
 import type { AlphaSelection } from "./alphaSearch";
 import { request } from "./http";
+import type { ScreenConditions } from "./peScreen";
 import type { ResearchTask } from "./research";
 
 export type FormulaInput = string | unknown[];
@@ -26,10 +27,17 @@ export type DraftResult =
   | (ValidatedFormula & {
       kind: "draft";
       expression: string;
-      direction: "higher" | "lower";
+      direction: "raw" | "higher" | "lower";
+      fundamental_fields?: {
+        field: string;
+        label: string;
+        unit: string;
+        source: "valuation" | "financial";
+      }[];
       windows: { operator: string; sessions: number }[];
     })
-  | { kind: "clarification"; question: string };
+  | { kind: "clarification"; question: string }
+  | { kind: "screen"; conditions: ScreenConditions };
 
 export interface SavedFormula extends ValidatedFormula {
   id: string;
@@ -56,12 +64,22 @@ export interface FormulaPreview {
   formula_id: string;
   data_version: string;
   financial_version?: string;
+  value_unit?: "ratio" | "cny";
   source?: SearchSource;
   rows: {
     date: string;
     instrument: string;
     value: number | null;
     reason: string | null;
+    valuation_inputs?: Record<
+      string,
+      {
+        value: number | null;
+        asof: string | null;
+        available_at: string | null;
+        eligible: boolean;
+      }
+    >;
     financial_inputs?: {
       report_period: string | null;
       available_at: string | null;
@@ -214,7 +232,10 @@ export const formulaApi = {
   health: (signal: AbortSignal) =>
     request<{ read_only: boolean }>("/health", { signal }),
   draftStatus: (signal: AbortSignal) =>
-    request<{ available: boolean }>("/formulas/draft/status", { signal }),
+    request<{ available: boolean; thinking_requested?: boolean }>(
+      "/formulas/draft/status",
+      { signal },
+    ),
   searchOptions: (signal: AbortSignal) =>
     request<SearchOptions>("/formulas/search/options", { signal }),
   startSearch: (sampleId: string, key: string) =>

@@ -1,0 +1,87 @@
+.pe-screen-form,
+.pe-screen-page {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+
+.pe-screen-form {
+  border-inline-start: 3px solid var(--ant-color-primary);
+  background: var(--ant-color-fill-quaternary);
+  padding: 12px;
+}
+
+.pe-screen-form h3,
+.pe-screen-form p,
+.pe-screen-summary,
+.pe-screen-record p,
+.pe-screen-record dl,
+.pe-screen-summary dd,
+.pe-screen-record dd {
+  margin: 0;
+}
+
+.pe-screen-fields,
+.pe-screen-summary,
+.pe-screen-record dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 12px;
+}
+
+.pe-screen-fields > label,
+.pe-screen-fields > div {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 4px;
+}
+
+.pe-screen-fields input {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  height: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--ant-color-border);
+  border-radius: var(--ant-border-radius);
+  background: var(--ant-color-bg-container);
+  color: var(--ant-color-text);
+  font: inherit;
+}
+
+.pe-screen-fields .ant-select {
+  min-width: 0;
+  min-height: 44px;
+  width: 100%;
+}
+
+.pe-screen-actions .ant-btn {
+  min-height: 44px;
+  max-width: 100%;
+}
+
+.pe-screen-form code,
+.pe-screen-page code {
+  overflow-wrap: anywhere;
+}
+
+.pe-screen-records {
+  padding: 0;
+  list-style: none;
+}
+
+.pe-screen-record {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 12px;
+  padding-block: 12px;
+  border-block-end: 1px solid var(--ant-color-border-secondary);
+  overflow-wrap: anywhere;
+}
+
+.pe-screen-summary dt,
+.pe-screen-record dt,
+.pe-screen-note {
+  color: var(--ant-color-text-secondary);
+}

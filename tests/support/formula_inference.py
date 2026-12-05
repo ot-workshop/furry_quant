@@ -24,6 +24,7 @@ class ModelReply:
     gate: Event | None = None
     arrived: Event | None = None
     status: int = 200
+    reasoning: str | None = None
 
     @classmethod
     def draft(cls, raw_formula, direction="higher", **options):
@@ -51,7 +52,11 @@ def inference_server(replies, *, connect_timeout=5.0):
                 {
                     "choices": [
                         {
-                            "message": {"content": reply.content, "refusal": reply.refusal},
+                            "message": {
+                                "content": reply.content,
+                                "refusal": reply.refusal,
+                                **({"reasoning_content": reply.reasoning} if reply.reasoning is not None else {}),
+                            },
                             "finish_reason": reply.finish_reason,
                         }
                     ],

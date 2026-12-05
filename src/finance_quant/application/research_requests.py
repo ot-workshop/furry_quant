@@ -44,6 +44,7 @@ from finance_quant.data.market import (
     validate_score_snapshot_identity,
 )
 from finance_quant.data.market_universe import market_option, market_roots
+from finance_quant.data.pe_observations import pe_date_column
 from finance_quant.data.pool_inputs import security_coverage
 from finance_quant.data.shared_market import validation_counts
 from finance_quant.data.snapshot_sources import snapshot_source, snapshot_source_label
@@ -271,6 +272,18 @@ def snapshot_registry(data_root: Path) -> dict:
     return found
 
 
+def _available_valuation_fields(market):
+    fields = []
+    for field in VALUATION_INPUTS:
+        asof = pe_date_column(market) if field == "pe_ttm" else f"{field}_asof"
+        available = f"{field}_available_at"
+        if {field, asof, available}.issubset(market.columns) and (
+            market[field].gt(0) & market[asof].notna() & market[available].notna()
+        ).any():
+            fields.append(field)
+    return fields
+
+
 def research_options(
     data_root: Path,
     runs_root: Path,
@@ -309,9 +322,7 @@ def research_options(
                 "is_synthetic": manifest.get("is_synthetic") is True
                 and manifest.get("universe_type") == "fixed_user_selection",
                 "codes": codes,
-                "formula_valuation_fields": [
-                    field for field in VALUATION_INPUTS if field in market and market[field].gt(0).any()
-                ],
+                "formula_valuation_fields": _available_valuation_fields(market),
                 **security_coverage(manifest["snapshot_dir"], manifest, sorted(manifest["codes"])),
                 "validation_mode": manifest.get("cross_validation", {}).get("mode", "off"),
                 "source": snapshot_source(manifest),

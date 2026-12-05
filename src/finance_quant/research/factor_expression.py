@@ -13,8 +13,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from finance_quant.data.pe_observations import valuation_observation_reasons
+
 LEGACY_OPERATION_VERSION = "daily-expression-v2"
-OPERATION_VERSION = "daily-expression-v3"
+FINANCIAL_OPERATION_VERSION = "daily-expression-v3"
+OPERATION_VERSION = "daily-expression-v4"
 # Derived and unadjusted fields use the same daily bars as the built-in factors.
 PRICE_FIELDS: dict[str, tuple[str, ...]] = {
     field: (field,) for field in ("open", "high", "low", "close", "volume", "amount")
@@ -29,14 +32,22 @@ PRICE_DETAILS = {
     "amount": ("成交额", "人民币元"),
     "adjusted_close": ("按首个有效复权因子归一的收盘价", "人民币元／股"),
 }
-VALUATION_INPUTS = {"total_mv": ("总市值", "人民币元"), "pb": ("市净率", "比值")}
+VALUATION_INPUTS = {
+    "total_mv": ("总市值", "人民币元"),
+    "pb": ("市净率", "比值"),
+    "pe_ttm": ("滚动市盈率", "比值"),
+}
 FINANCIAL_INPUTS = {
     "ttm_net_profit": ("TTM 归母净利润", "人民币元"),
     "roe_ttm": ("TTM 净资产收益率", "小数"),
     "roa_ttm": ("TTM 总资产收益率", "小数"),
 }
 EXTENDED_FIELDS = VALUATION_INPUTS.keys() | FINANCIAL_INPUTS.keys()
-FIELDS = {**PRICE_FIELDS, **{field: (field,) for field in (*VALUATION_INPUTS, *FINANCIAL_INPUTS)}}
+LEGACY_FIELDS = {
+    **PRICE_FIELDS,
+    **{field: (field,) for field in (*VALUATION_INPUTS, *FINANCIAL_INPUTS) if field != "pe_ttm"},
+}
+FIELDS = {**LEGACY_FIELDS, "pe_ttm": ("pe_ttm",)}
 BINARY = {"add": add, "sub": sub, "mul": mul, "div": truediv}
 BINARY_SYNTAX = {ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul", ast.Div: "div"}
 UNARY_SYNTAX = {ast.UAdd: "pos", ast.USub: "neg"}
@@ -64,11 +75,12 @@ MAX_WINDOW = 252
 MAX_DEPTH = 24
 
 
-def expression_syntax():
-    """Expose the current grammar to the formula editor."""
+def expression_syntax(*, strict_valuation: bool = True):
+    """Expose the formula grammar or the existing automatic-search catalog."""
+    fields = FIELDS if strict_valuation else LEGACY_FIELDS
     return {
-        "operation_version": OPERATION_VERSION,
-        "fields": list(FIELDS),
+        "operation_version": OPERATION_VERSION if strict_valuation else FINANCIAL_OPERATION_VERSION,
+        "fields": list(fields),
         "field_details": {
             **{
                 field: {"label": label, "unit": unit, "source": "price"}
@@ -77,6 +89,7 @@ def expression_syntax():
             **{
                 field: {"label": label, "unit": unit, "source": "valuation"}
                 for field, (label, unit) in VALUATION_INPUTS.items()
+                if field in fields
             },
             **{
                 field: {"label": label, "unit": unit, "source": "financial"}
@@ -143,9 +156,11 @@ class Expression:
 
     @property
     def operation_version(self) -> str:
-        extended = self.operator in EXTENDED_OPERATORS or (self.operator == "field" and self.value in EXTENDED_FIELDS)
-        if extended or any(arg.operation_version == OPERATION_VERSION for arg in self.args):
+        if "pe_ttm" in self.logical_fields:
             return OPERATION_VERSION
+        extended = self.operator in EXTENDED_OPERATORS or (self.operator == "field" and self.value in EXTENDED_FIELDS)
+        if extended or any(arg.operation_version == FINANCIAL_OPERATION_VERSION for arg in self.args):
+            return FINANCIAL_OPERATION_VERSION
         return LEGACY_OPERATION_VERSION
 
     @property
@@ -253,10 +268,11 @@ def parse_expression(document: Any, *, operation_version: str = OPERATION_VERSIO
         except SyntaxError as error:
             raise ValueError(f"line {error.lineno}, column {error.offset}: {error.msg}") from None
         document = _syntax(parsed.body, locations, "expression", 1)
-    if operation_version not in (LEGACY_OPERATION_VERSION, OPERATION_VERSION):
+    versions = (LEGACY_OPERATION_VERSION, FINANCIAL_OPERATION_VERSION, OPERATION_VERSION)
+    if operation_version not in versions:
         raise ValueError("Unsupported expression operation version")
     expression = _validate(document, locations, "expression", 1)
-    if operation_version == LEGACY_OPERATION_VERSION and expression.operation_version != operation_version:
+    if versions.index(expression.operation_version) > versions.index(operation_version):
         raise ValueError("Expression uses syntax outside its recorded operation version")
     return expression
 
@@ -289,7 +305,9 @@ WINDOW_REDUCERS = {
 }
 
 
-def evaluate_expression(frame: pd.DataFrame, expression: Expression) -> tuple[pd.Series, pd.Series]:
+def evaluate_expression(
+    frame: pd.DataFrame, expression: Expression, *, strict_valuation: bool = False
+) -> tuple[pd.Series, pd.Series]:
     """Evaluate ordered, contiguous stock sessions and retain one reason per missing result."""
     instrument = frame["instrument"]
     offset = frame.groupby("instrument", sort=False).cumcount()
@@ -301,7 +319,9 @@ def evaluate_expression(frame: pd.DataFrame, expression: Expression) -> tuple[pd
         reason = blank.mask(values.isna(), "missing_input").mask(np.isinf(values), "non_finite_input")
         if name in FINANCIAL_INPUTS:
             reason = reason.mask(values.isna(), "missing_financial_input")
-        if name in VALUATION_INPUTS:
+        if name == "pe_ttm" or (strict_valuation and name in VALUATION_INPUTS):
+            reason = valuation_observation_reasons(frame, name, values)
+        elif name in VALUATION_INPUTS:
             reason = reason.mask(reason.isna() & values.le(0), "nonpositive_valuation")
         return values.where(reason.isna()), reason
 

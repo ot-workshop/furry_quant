@@ -7,7 +7,7 @@ import pandas as pd
 
 from finance_quant.data.snapshot_sources import factor_source_name
 from finance_quant.data.temporal_audit import factor_temporal_audit, validate_valuation_times
-from finance_quant.research.factor_expression import evaluate_expression
+from finance_quant.research.factor_expression import OPERATION_VERSION, VALUATION_INPUTS, evaluate_expression
 from finance_quant.research.factor_library import FACTOR_LIBRARY, describe_spec, requires_financials, uses_financials
 from finance_quant.research.factor_sections import exclusion_rows, rank_section, section_eligibility
 from finance_quant.research.fundamentals import attach_fundamentals, fundamental_events
@@ -100,7 +100,18 @@ def _prepare_frame(market, config, dynamic_context, exchange_calendar, financial
     }
     if missing := required - set(frame):
         raise ValueError("所选因子缺少数据字段：" + "、".join(sorted(missing)))
-    validate_valuation_times(frame, required)
+    # New valuation formulas record per-row exclusions. Preserve earlier audit
+    # behavior if another factor still uses the field under its legacy contract.
+    legacy = set()
+    for spec in config.specs:
+        version = spec.formula_version
+        if isinstance(version, ExpressionVersion):
+            if version.operation_version != OPERATION_VERSION:
+                legacy.update(version.expression.market_fields)
+        else:
+            legacy.update(FACTOR_LIBRARY[spec.name].required_fields)
+    strict_only = VALUATION_INPUTS.keys() - legacy
+    validate_valuation_times(frame, required - strict_only)
     first_factor = frame.groupby("instrument").adj_factor.transform("first")
     frame["adjusted_close"] = frame.close * frame.adj_factor / first_factor
     frame["daily_return"] = frame.groupby("instrument").adjusted_close.pct_change(fill_method=None)
@@ -117,7 +128,7 @@ def calculate_factor_values(
     for spec in config.specs:
         if isinstance(version := spec.formula_version, ExpressionVersion):
             frame["factor_" + spec.key], frame["expression_reason_" + spec.key] = evaluate_expression(
-                frame, version.expression
+                frame, version.expression, strict_valuation=version.operation_version == OPERATION_VERSION
             )
         else:
             frame["factor_" + spec.key] = FACTOR_LIBRARY[spec.name].calculator(frame, spec)
