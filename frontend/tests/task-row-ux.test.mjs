@@ -139,6 +139,56 @@ test("comparison prefill accepts ordinary research and rejects incompatible task
   assert.ok(comparisonPrefill({ ...source, kind: "experiment" }).reason);
 });
 
+test("both task lists link completed alpha searches to the reported mode and task ID", async () => {
+  const [source] = sampleTasks;
+  const tasks = ["template", "mutation", "transformer"].map((mode) => ({
+    ...source,
+    id: `task-${mode}`,
+    request: {
+      name: source.name,
+      formula_action: "alpha_search",
+      parameters: { mode },
+      ...(mode === "transformer" ? { selection_task_id: "sealed-task" } : {}),
+    },
+    result: mode === "mutation" ? null : { alpha_search: {} },
+  }));
+  tasks.push({
+    ...tasks[0],
+    id: "task-queued",
+    status: "queued",
+    result: null,
+  });
+
+  const root = createRoot(document.getElementById("root"));
+  try {
+    for (const compact of [false, true]) {
+      await act(async () =>
+        root.render(
+          React.createElement(
+            App,
+            null,
+            React.createElement(tasksUi.TaskTable, {
+              tasks,
+              onChanged: () => {},
+              compact,
+            }),
+          ),
+        ),
+      );
+      const links = [...document.querySelectorAll(".task-search-result-link")];
+      assert.deepEqual(
+        links.map((link) => [link.textContent, link.getAttribute("href")]),
+        ["template", "mutation", "transformer"].map((mode) => [
+          "查看搜索结果",
+          `/factor-build/generate?mode=${mode}&task=task-${mode}`,
+        ]),
+      );
+    }
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 test("TaskTable restores head arrow button, single-toggle row click, keyboard Enter/Space/Escape, and detail isolation", async () => {
   const root = createRoot(document.getElementById("root"));
   await act(async () =>

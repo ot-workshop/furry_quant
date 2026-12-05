@@ -1,6 +1,6 @@
 import type { FormulaInput } from "./formulas";
 import { request } from "./http";
-import type { ResearchTask } from "./research";
+import type { AlphaSearchResearchTask } from "./research";
 
 export type AlphaMode = "template" | "mutation" | "transformer";
 export type AlphaPeriod = [string, string];
@@ -158,7 +158,7 @@ export interface AlphaSearchResult {
 }
 
 export interface AlphaSearchTask {
-  task: ResearchTask;
+  task: AlphaSearchResearchTask;
   plan: AlphaSearchRequest;
   bindings: {
     snapshot: { data_version: string; manifest_sha256: string };
@@ -176,7 +176,7 @@ export const alphaSearchApi = {
   options: (signal: AbortSignal) =>
     request<AlphaSearchOptions>(base + "/options", { signal }),
   start: (body: AlphaSearchRequest, key: string) =>
-    request<ResearchTask>(base, {
+    request<AlphaSearchResearchTask>(base, {
       method: "POST",
       body,
       headers: { "Idempotency-Key": key },
@@ -184,6 +184,9 @@ export const alphaSearchApi = {
   task: (id: string, signal: AbortSignal) =>
     request<AlphaSearchTask>(taskPath(id), { signal }),
   stop: (id: string) =>
-    request<ResearchTask>(taskPath(id) + "/stop", { method: "POST", body: {} }),
+    request<AlphaSearchResearchTask>(taskPath(id) + "/stop", {
+      method: "POST",
+      body: {},
+    }),
   download: (id: string) => "/api/v1" + taskPath(id) + "/download",
 };

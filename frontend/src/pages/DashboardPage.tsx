@@ -2,7 +2,7 @@ import { Alert, Button, Card, Flex, Statistic, Table, Typography } from "antd";
 import { DatabaseOutlined, PlusCircleOutlined } from "@ant-design/icons";
 import { api } from "../api/client";
 import { researchApi } from "../api/research";
-import { navigate, paths } from "../app/routes";
+import { navigate, paths, useReturnFocus } from "../app/routes";
 import { useMediaQuery } from "../app/useMediaQuery";
 import { DatasetBreakdown } from "../components/DatasetBreakdown";
 import { TaskTable } from "../components/tasks";
@@ -63,6 +63,7 @@ export default function DashboardPage() {
   const backtests = useApiResource((signal) => api.backtests(signal), [], {
     retryOnErrorMs: 5000,
   });
+  useReturnFocus(Boolean(tasks.data), "/");
 
   const counts = summary.data?.counts;
   const datasetCount = counts

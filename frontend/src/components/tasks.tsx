@@ -85,7 +85,7 @@ export function TaskProgress({ task }: { task: ResearchTask }) {
   );
 }
 
-function ResultLinks({
+export function ResultLinks({
   task,
   actionButtons = false,
 }: {
@@ -93,6 +93,23 @@ function ResultLinks({
   actionButtons?: boolean;
 }) {
   const button = actionButtons ? ({ type: "link" } as const) : undefined;
+  if (
+    "formula_action" in task.request &&
+    task.request.formula_action === "alpha_search"
+  ) {
+    if (!task.result?.alpha_search && task.status !== "succeeded") return null;
+    return (
+      <AppLink
+        button={button}
+        className="task-search-result-link"
+        to={paths.alphaSearch(task.request.parameters.mode, task.id)}
+        returnFocusId={`alpha-result-${task.id}`}
+        focusHeading
+      >
+        查看搜索结果
+      </AppLink>
+    );
+  }
   if (
     "formula_action" in task.request &&
     task.request.formula_action === "formula_search"
@@ -191,8 +208,15 @@ function RequestSummary({ task }: { task: ResearchTask }) {
     );
   }
   if ("formula_action" in task.request) {
-    const { formula_entry, parameters } = task.request;
     if (task.request.formula_action === "formula_search") return null;
+    if (task.request.formula_action === "alpha_search") {
+      return (
+        <Typography.Text>
+          行情快照 {task.request.parameters.snapshot_id}
+        </Typography.Text>
+      );
+    }
+    const { formula_entry, parameters } = task.request;
     if (parameters.search_task_id) {
       return (
         <AppLink to={paths.formulaGenerate(parameters.search_task_id)}>
@@ -687,6 +711,7 @@ export function TaskTable({
                         <StatusTag status={task.status} />
                         {isExperimentTask(task) ? <Tag>方案比较</Tag> : null}
                         {"formula_action" in task.request &&
+                        task.request.formula_action !== "alpha_search" &&
                         (task.request.formula_action === "formula_search" ||
                           task.request.parameters.search_task_id) ? (
                           <Tag>合成样例</Tag>

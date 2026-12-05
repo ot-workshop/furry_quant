@@ -3,8 +3,8 @@ import { Alert, Button, Segmented } from "antd";
 import { PlusCircleOutlined, ReloadOutlined } from "@ant-design/icons";
 import { ApiError } from "../api/http";
 import { researchApi, type ResearchTask } from "../api/research";
-import { navigate, paths } from "../app/routes";
-import { TaskDetail, TaskTable } from "../components/tasks";
+import { navigate, paths, useReturnFocus } from "../app/routes";
+import { ResultLinks, TaskDetail, TaskTable } from "../components/tasks";
 import {
   EmptyState,
   Loading,
@@ -62,6 +62,10 @@ export default function TasksPage({ focus }: { focus: string | null }) {
     { pollMs: TASK_POLL_MS },
   );
   const focusedTask = focused.data?.task;
+  useReturnFocus(
+    Boolean(lookup ? focusedTask : tasks.data),
+    paths.tasks(focus ?? undefined),
+  );
   function refresh() {
     tasks.reload();
     if (lookup) focused.reload();
@@ -109,6 +113,10 @@ export default function TasksPage({ focus }: { focus: string | null }) {
           {focusedTask ? (
             <>
               <StatusTag status={focusedTask.status} />
+              {"formula_action" in focusedTask.request &&
+              focusedTask.request.formula_action === "alpha_search" ? (
+                <ResultLinks task={focusedTask} />
+              ) : null}
               <TaskDetail task={focusedTask} />
             </>
           ) : focused.data ? (

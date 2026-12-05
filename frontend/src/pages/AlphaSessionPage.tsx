@@ -30,7 +30,7 @@ import {
 } from "../api/forwardRegistrations";
 import type { SavedFormula } from "../api/formulas";
 import { describeError, newIdempotencyKey } from "../api/http";
-import { navigate, paths } from "../app/routes";
+import { navigate, paths, useReturnFocus } from "../app/routes";
 import {
   AppLink,
   ErrorState,
@@ -210,6 +210,7 @@ function SessionDetail({ id }: { id: string }) {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string>();
+  useReturnFocus(Boolean(session.data), paths.alphaSession(id));
   if (!session.data)
     return session.error ? (
       <ErrorState message={session.error} onRetry={session.reload} />
@@ -303,9 +304,7 @@ function RoundEditor({
   parent?: AlphaRound;
   onQueued: () => void;
 }) {
-  const previous = parent?.task.request as
-    | { parameters?: AlphaSearchRequest }
-    | undefined;
+  const previous = parent?.task.request;
   const [mode, setMode] = useState<AlphaMode>(
     previous?.parameters?.mode ?? "template",
   );
@@ -686,7 +685,11 @@ function RoundDetail({
   const key = useWriteKey("alpha-holdout");
   const holdout = round.holdout_task;
   const sealed = round.task.result?.alpha_search;
-  const result = holdout?.result?.alpha_search ?? sealed;
+  const evaluated = holdout?.result?.alpha_search;
+  const missing = holdout
+    ? holdout.status === "succeeded" && !evaluated
+    : round.task.status === "succeeded" && !sealed;
+  const result = missing ? undefined : (evaluated ?? sealed);
   return (
     <Card
       title={`第 ${round.ordinal} 轮${round.plan.automatic ? " · 自动" : ""}`}
@@ -698,7 +701,19 @@ function RoundDetail({
             label={STAGES[round.status]}
           />
           <AppLink to={paths.tasks(round.task_id)}>打开选优任务</AppLink>
-          {holdout ? (
+          {holdout && (evaluated || holdout.status === "succeeded") ? (
+            <AppLink
+              className="task-search-result-link"
+              to={paths.alphaSearch(
+                holdout.request.parameters.mode,
+                holdout.id,
+              )}
+              returnFocusId={`alpha-holdout-result-${holdout.id}`}
+              focusHeading
+            >
+              查看留出结果
+            </AppLink>
+          ) : holdout ? (
             <AppLink to={paths.tasks(holdout.id)}>打开留出任务</AppLink>
           ) : null}
         </Flex>
@@ -713,6 +728,32 @@ function RoundDetail({
             type="info"
             title="历史复盘"
             description="本轮沿用了已查看结果的留出范围。"
+          />
+        ) : null}
+        {missing ? (
+          <Alert
+            type="warning"
+            title={
+              holdout
+                ? "留出评价已完成，结果暂不可读。"
+                : "搜索已完成，结果暂不可读。"
+            }
+            action={<Button onClick={onQueued}>重试</Button>}
+          />
+        ) : null}
+        {result ? (
+          <AlphaSearchResults
+            result={result}
+            selectionTaskId={round.task_id}
+            renderSaved={(saved, selection) => (
+              <ForwardCandidate
+                sessionId={sessionId}
+                result={result}
+                round={round}
+                saved={saved}
+                selection={selection}
+              />
+            )}
           />
         ) : null}
         {round.plan.feedback.text ? (
@@ -786,21 +827,6 @@ function RoundDetail({
             </Flex>
             {error ? <Alert type="error" title={error} /> : null}
           </details>
-        ) : null}
-        {result ? (
-          <AlphaSearchResults
-            result={result}
-            taskId={round.task_id}
-            renderSaved={(saved, selection) => (
-              <ForwardCandidate
-                sessionId={sessionId}
-                result={result}
-                round={round}
-                saved={saved}
-                selection={selection}
-              />
-            )}
-          />
         ) : null}
       </Flex>
     </Card>

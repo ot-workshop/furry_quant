@@ -1,3 +1,4 @@
+import type { AlphaSearchRequest, AlphaSearchResult } from "./alphaSearch";
 import type { SelectionReference } from "./factorSelection";
 import type { FormulaSource } from "./formulas";
 import { request } from "./http";
@@ -308,6 +309,7 @@ export interface ExperimentRequest {
 }
 
 export interface ResearchResult {
+  alpha_search?: AlphaSearchResult;
   formula_preview?: import("./formulas").FormulaPreview;
   formula_search?: import("./formulas").FormulaSearchResult;
   factor_as_of?: string;
@@ -365,6 +367,7 @@ export interface ResearchTask {
     | ExperimentRequest
     | ForwardTaskRequest
     | FormulaTaskRequest
+    | AlphaSearchTaskRequest
     | { name: string; run_id: string };
   forward_stage?: "score" | "verify";
   forward_attempt_id?: string | null;
@@ -373,6 +376,17 @@ export interface ResearchTask {
   error: string | null;
   error_details?: TaskErrorDetails | null;
 }
+
+export interface AlphaSearchTaskRequest {
+  name: string;
+  formula_action: "alpha_search";
+  parameters: AlphaSearchRequest;
+  selection_task_id?: string;
+}
+
+export type AlphaSearchResearchTask = ResearchTask & {
+  request: AlphaSearchTaskRequest;
+};
 
 export interface FormulaTaskRequest {
   name: string;
