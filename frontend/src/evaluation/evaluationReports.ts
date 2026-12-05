@@ -119,6 +119,18 @@ export function isRollingEvaluation(
   );
 }
 
+function isStandardDiagnostic(value: unknown): boolean {
+  if (!record(value)) return false;
+  const { summary, groups } = value;
+  return (
+    record(summary) &&
+    record(summary.ic) &&
+    record(summary.rank_ic) &&
+    Array.isArray(groups) &&
+    groups.every((group) => record(group) && typeof group.group === "number")
+  );
+}
+
 export function isStandardEvaluation(
   value: unknown,
 ): value is EvaluationResult {
@@ -129,7 +141,10 @@ export function isStandardEvaluation(
     Array.isArray(value.methodology.limitations) &&
     record(value.factors) &&
     Object.values(value.factors).every(
-      (factor) => record(factor) && record(factor.horizons),
+      (factor) =>
+        record(factor) &&
+        record(factor.horizons) &&
+        Object.values(factor.horizons).every(isStandardDiagnostic),
     ) &&
     record(value.labels) &&
     record(value.correlations) &&

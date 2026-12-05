@@ -49,6 +49,54 @@ test("recognizes both evaluation shapes and preserves an unrecorded horizon", ()
   );
 });
 
+test("rejects incomplete ordinary diagnostics before rendering the detail", () => {
+  const diagnostic = {
+    groups: [],
+    daily: [],
+    summary: {
+      ic: { mean: null, ir: null, positive_fraction: null },
+      rank_ic: { mean: null, ir: null, positive_fraction: null },
+      signal_dates: 0,
+      mean_high_minus_low: null,
+    },
+  };
+  const standard = {
+    metadata: {
+      id: "market-eval-example",
+      name: "常规评估",
+      created_at: stored.created_at,
+      start: "2025-01-02",
+      end: "2025-01-31",
+      sample_size: 20,
+      factor_config: [{ name: "momentum" }],
+      evaluation: { horizons: [1, 5] },
+    },
+    factors: {
+      momentum: { horizons: { 1: diagnostic, 5: structuredClone(diagnostic) } },
+    },
+    labels: {},
+    correlations: {},
+    signal_coverage: [],
+    methodology: { limitations: [] },
+  };
+  assert.equal(reports.isStandardEvaluation(standard), true);
+
+  for (const remove of [
+    (horizon) => delete horizon.groups,
+    (horizon) => {
+      horizon.groups = [null];
+    },
+    (horizon) => delete horizon.summary,
+    (horizon) => delete horizon.summary.ic,
+    (horizon) => delete horizon.summary.rank_ic,
+  ]) {
+    const malformed = structuredClone(standard);
+    const horizon = malformed.factors.momentum.horizons[5];
+    remove(horizon);
+    assert.equal(reports.isStandardEvaluation(malformed), false);
+  }
+});
+
 test("only reads the expression from the bound scoring run and formula SHA", () => {
   const expression = ["field", "close"];
   const response = {

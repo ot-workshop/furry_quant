@@ -33,7 +33,7 @@ interface EvaluationRow {
   range?: { start: string; end: string };
   badge: string;
   stockCount: string;
-  horizon: string;
+  period: string;
   factors: { key: string; label: string }[];
 }
 
@@ -46,7 +46,7 @@ function evaluationRow(value: unknown, index: number): EvaluationRow {
       createdAt: value.created_at,
       badge: `留出第 ${value.fold} 折`,
       stockCount: "未记录",
-      horizon: rollingHorizon(value.horizon_id),
+      period: `预测期 ${rollingHorizon(value.horizon_id)}`,
       factors: [{ key: value.formula_id, label: value.formula_id }],
     };
   }
@@ -60,7 +60,7 @@ function evaluationRow(value: unknown, index: number): EvaluationRow {
       range: { start: value.start, end: value.end },
       badge: stockCount,
       stockCount,
-      horizon: value.evaluation.horizons.map((h) => `${h}日`).join("、"),
+      period: `持有期 ${value.evaluation.horizons.map((h) => `${h}日`).join("、")}`,
       factors: value.factor_config.map((factor, i) => ({
         key: factor.id ?? `${factor.name}-${i}`,
         label: factorConfigLabel(factor),
@@ -78,7 +78,7 @@ function evaluationRow(value: unknown, index: number): EvaluationRow {
       record(value) && typeof value.name === "string" ? value.name : "评估记录",
     badge: "格式异常",
     stockCount: "未记录",
-    horizon: "未记录",
+    period: "未记录",
     factors: [],
   };
 }
@@ -120,7 +120,7 @@ export default function EvaluationListPage() {
                   badges: <Tag className="numeric-token">{row.badge}</Tag>,
                   meta: [
                     row.range && <ResultDateRange key="range" {...row.range} />,
-                    <span key="horizons">持有期 {row.horizon}</span>,
+                    <span key="period">{row.period}</span>,
                     <span key="created" className="numeric-token">
                       {formatDateTime(row.createdAt)}
                     </span>,
@@ -199,11 +199,11 @@ export default function EvaluationListPage() {
                       className: "result-list-number",
                     },
                     {
-                      title: "持有期",
+                      title: "周期",
                       width: narrowDesktop ? 96 : 110,
                       render: (_, row) => (
                         <span className="result-list-horizons result-list-number">
-                          {row.horizon}
+                          {row.period}
                         </span>
                       ),
                     },
