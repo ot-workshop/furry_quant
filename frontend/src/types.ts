@@ -679,7 +679,7 @@ export interface LabelCoverageRow {
   date: string;
   scored: number;
   valid_labels: number;
-  exclusions: Record<string, number>;
+  exclusions?: Record<string, number> | null;
 }
 
 export interface LabelObservation {

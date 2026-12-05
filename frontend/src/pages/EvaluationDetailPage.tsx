@@ -460,13 +460,15 @@ function Coverage({
                 {
                   title: "排除原因",
                   render: (_, row) =>
-                    Object.entries(row.exclusions)
-                      .filter(([, count]) => count > 0)
-                      .map(
-                        ([reason, count]) =>
-                          `${EXCLUSIONS[reason] ?? reason} ${count}`,
-                      )
-                      .join("；") || "—",
+                    row.exclusions == null
+                      ? "未记录"
+                      : Object.entries(row.exclusions)
+                          .filter(([, count]) => count > 0)
+                          .map(
+                            ([reason, count]) =>
+                              `${EXCLUSIONS[reason] ?? reason} ${count}`,
+                          )
+                          .join("；") || "—",
                 },
               ]}
             />
