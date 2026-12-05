@@ -16,16 +16,88 @@ import {
   ResultDateRange,
   ResultTitle,
 } from "../components/resultList";
+import {
+  isRollingMetadata,
+  isStandardMetadata,
+  record,
+  rollingHorizon,
+} from "../evaluation/evaluationReports";
 import { useApiResource } from "../hooks/useApiResource";
-import type { EvaluationMetadata } from "../types";
 import { factorConfigLabel, formatDateTime } from "../utils/format";
+
+interface EvaluationRow {
+  key: string;
+  id?: string;
+  name: string;
+  createdAt?: string;
+  range?: { start: string; end: string };
+  badge: string;
+  stockCount: string;
+  period: string;
+  factors: { key: string; label: string }[];
+}
+
+function evaluationRow(value: unknown, index: number): EvaluationRow {
+  if (isRollingMetadata(value)) {
+    return {
+      key: value.id,
+      id: value.id,
+      name: value.name,
+      createdAt: value.created_at,
+      badge: `留出第 ${value.fold} 折`,
+      stockCount: "未记录",
+      period: `预测期 ${rollingHorizon(value.horizon_id)}`,
+      factors: [{ key: value.formula_id, label: value.formula_id }],
+    };
+  }
+  if (isStandardMetadata(value)) {
+    const stockCount = `${value.sample_size} 只`;
+    return {
+      key: value.id,
+      id: value.id,
+      name: value.name,
+      createdAt: value.created_at,
+      range: { start: value.start, end: value.end },
+      badge: stockCount,
+      stockCount,
+      period: `持有期 ${value.evaluation.horizons.map((h) => `${h}日`).join("、")}`,
+      factors: value.factor_config.map((factor, i) => ({
+        key: factor.id ?? `${factor.name}-${i}`,
+        label: factorConfigLabel(factor),
+      })),
+    };
+  }
+  const id =
+    record(value) && typeof value.id === "string" && value.id
+      ? value.id
+      : undefined;
+  return {
+    key: id ?? `unknown-${index}`,
+    id,
+    name:
+      record(value) && typeof value.name === "string" ? value.name : "评估记录",
+    badge: "格式异常",
+    stockCount: "未记录",
+    period: "未记录",
+    factors: [],
+  };
+}
 
 export default function EvaluationListPage() {
   const isMobile = useMediaQuery("(max-width: 767px)");
   const narrowDesktop = useMediaQuery(
     "(min-width: 1024px) and (max-width: 1199px)",
   );
-  const list = useApiResource((signal) => api.evaluations(signal), []);
+  const list = useApiResource(async (signal) => {
+    const data = await api.evaluations(signal);
+    if (!Array.isArray(data?.items))
+      throw new Error("评估列表格式异常，请重试。");
+    const unavailable = Array.isArray(data.unavailable) ? data.unavailable : [];
+    return {
+      ...data,
+      items: data.items.concat(unavailable).map(evaluationRow),
+    };
+  }, []);
   return (
     <>
       <PageHeader
@@ -43,101 +115,95 @@ export default function EvaluationListPage() {
             isMobile ? (
               <MobileCardList
                 items={data.items.map((row) => ({
-                  key: row.id,
+                  key: row.key,
                   title: row.name,
-                  badges: (
-                    <Tag className="numeric-token">{row.sample_size} 只</Tag>
-                  ),
+                  badges: <Tag className="numeric-token">{row.badge}</Tag>,
                   meta: [
-                    <span key="range" className="numeric-token">
-                      {row.start} ~ {row.end}
-                    </span>,
-                    <span key="horizons">
-                      持有期{" "}
-                      {row.evaluation.horizons.map((h) => `${h}日`).join("、")}
-                    </span>,
+                    row.range && <ResultDateRange key="range" {...row.range} />,
+                    <span key="period">{row.period}</span>,
                     <span key="created" className="numeric-token">
-                      {formatDateTime(row.created_at)}
+                      {formatDateTime(row.createdAt)}
                     </span>,
                   ],
-                  tags: (
-                    <CollapsibleTagList
-                      tags={row.factor_config.map((f, idx) => ({
-                        key: f.id ?? `${f.name}-${idx}`,
-                        label: factorConfigLabel(f),
-                      }))}
-                    />
-                  ),
-                  onClick: () => navigate(paths.evaluation(row.id)),
+                  tags: <CollapsibleTagList tags={row.factors} />,
+                  onClick: row.id
+                    ? () => navigate(paths.evaluation(row.id!))
+                    : undefined,
                 }))}
               />
             ) : (
               <TableScroll label="因子评估列表">
-                <Table<EvaluationMetadata>
-                  rowKey="id"
+                <Table<EvaluationRow>
+                  rowKey="key"
                   className="result-list-table"
                   tableLayout="fixed"
                   dataSource={data.items}
                   pagination={{ pageSize: 20, hideOnSinglePage: true }}
-                  rowClassName={() => "clickable-row"}
+                  rowClassName={(row) => (row.id ? "clickable-row" : "")}
                   onRow={(row) => ({
                     onClick: (event) => {
-                      if (isResultRowBackground(event))
+                      if (row.id && isResultRowBackground(event))
                         navigate(paths.evaluation(row.id));
                     },
                   })}
                   columns={[
                     {
                       title: "评估",
-                      render: (_, row) => (
-                        <ResultTitle
-                          to={paths.evaluation(row.id)}
-                          name={row.name}
-                          meta={
-                            <span className="result-list-id" title={row.id}>
-                              {row.id}
-                            </span>
-                          }
-                        />
-                      ),
+                      render: (_, row) =>
+                        row.id ? (
+                          <ResultTitle
+                            to={paths.evaluation(row.id)}
+                            name={row.name}
+                            meta={
+                              <>
+                                <span className="result-list-id" title={row.id}>
+                                  {row.id}
+                                </span>
+                                {!row.range && <Tag>{row.badge}</Tag>}
+                              </>
+                            }
+                          />
+                        ) : (
+                          <span>
+                            {row.name} · {row.badge}
+                          </span>
+                        ),
                     },
                     {
                       title: "因子",
                       width: narrowDesktop ? 172 : 224,
-                      render: (_, row) => (
-                        <CollapsibleTagList
-                          desktop
-                          tags={row.factor_config.map((f, idx) => ({
-                            key: f.id ?? `${f.name}-${idx}`,
-                            label: factorConfigLabel(f),
-                          }))}
-                        />
-                      ),
+                      render: (_, row) =>
+                        row.factors.length ? (
+                          <CollapsibleTagList desktop tags={row.factors} />
+                        ) : (
+                          "未记录"
+                        ),
                     },
                     {
                       title: "区间",
                       width: 176,
                       align: "right",
                       hidden: narrowDesktop,
-                      render: (_, row) => (
-                        <ResultDateRange start={row.start} end={row.end} />
-                      ),
+                      render: (_, row) =>
+                        row.range ? (
+                          <ResultDateRange {...row.range} />
+                        ) : (
+                          "未记录"
+                        ),
                     },
                     {
                       title: "股票数",
                       width: 74,
                       align: "right",
-                      dataIndex: "sample_size",
+                      dataIndex: "stockCount",
                       className: "result-list-number",
                     },
                     {
-                      title: "持有期",
+                      title: "周期",
                       width: narrowDesktop ? 96 : 110,
                       render: (_, row) => (
                         <span className="result-list-horizons result-list-number">
-                          {row.evaluation.horizons
-                            .map((h) => `${h}日`)
-                            .join("、")}
+                          {row.period}
                         </span>
                       ),
                     },
@@ -147,11 +213,11 @@ export default function EvaluationListPage() {
                       align: "right",
                       render: (_, row) => (
                         <div className="result-list-dates">
-                          {narrowDesktop ? (
-                            <ResultDateRange start={row.start} end={row.end} />
+                          {narrowDesktop && row.range ? (
+                            <ResultDateRange {...row.range} />
                           ) : null}
                           <span className="result-list-secondary result-list-number">
-                            {formatDateTime(row.created_at)}
+                            {formatDateTime(row.createdAt)}
                           </span>
                         </div>
                       ),

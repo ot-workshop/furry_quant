@@ -622,8 +622,9 @@ export interface EvaluationMetadata {
 }
 
 export interface EvaluationList {
-  items: EvaluationMetadata[];
+  items: unknown[];
   total: number;
+  unavailable?: unknown[];
 }
 
 export interface ICStats {
@@ -678,7 +679,7 @@ export interface LabelCoverageRow {
   date: string;
   scored: number;
   valid_labels: number;
-  exclusions: Record<string, number>;
+  exclusions?: Record<string, number> | null;
 }
 
 export interface LabelObservation {

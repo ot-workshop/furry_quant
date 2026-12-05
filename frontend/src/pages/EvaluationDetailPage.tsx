@@ -1,4 +1,9 @@
 import { RollingAnalysis } from "../evaluation/RollingAnalysis";
+import { RollingEvaluationView } from "../evaluation/RollingEvaluationView";
+import {
+  isRollingEvaluation,
+  isStandardEvaluation,
+} from "../evaluation/evaluationReports";
 import { CorrelationAnalysis } from "../evaluation/CorrelationAnalysis";
 import { FactorEvidencePanel } from "../evaluation/FactorEvidencePanel";
 import { useState } from "react";
@@ -48,18 +53,44 @@ import {
 export default function EvaluationDetailPage({ id }: { id: string }) {
   const detail = useApiResource((signal) => api.evaluation(id, signal), [id]);
   if (detail.data === null)
-    return detail.error ? (
+    return detail.loading ? (
+      <Loading rows={10} />
+    ) : (
       <>
         <PageHeader
           title="因子评估"
           back={{ to: paths.evaluations(), label: "全部评估" }}
         />
-        <ErrorState message={detail.error} onRetry={detail.reload} />
+        <ErrorState
+          message={detail.error ?? "评估报告内容为空，请重试。"}
+          onRetry={detail.reload}
+        />
       </>
-    ) : (
-      <Loading rows={10} />
     );
-  return <EvaluationView result={detail.data} />;
+  if (isRollingEvaluation(detail.data))
+    return <RollingEvaluationView result={detail.data} />;
+  if (isStandardEvaluation(detail.data))
+    return <EvaluationView result={detail.data} />;
+  return (
+    <>
+      <PageHeader
+        title="因子评估"
+        back={{ to: paths.evaluations(), label: "全部评估" }}
+        extra={
+          <Button
+            icon={<DownloadOutlined />}
+            href={api.evaluationDownloadUrl(id)}
+          >
+            JSON
+          </Button>
+        }
+      />
+      <ErrorState
+        message="评估报告格式异常或缺少必要数据，请重试。"
+        onRetry={detail.reload}
+      />
+    </>
+  );
 }
 
 export function groupEmptyReason(
@@ -429,13 +460,15 @@ function Coverage({
                 {
                   title: "排除原因",
                   render: (_, row) =>
-                    Object.entries(row.exclusions)
-                      .filter(([, count]) => count > 0)
-                      .map(
-                        ([reason, count]) =>
-                          `${EXCLUSIONS[reason] ?? reason} ${count}`,
-                      )
-                      .join("；") || "—",
+                    row.exclusions == null
+                      ? "未记录"
+                      : Object.entries(row.exclusions)
+                          .filter(([, count]) => count > 0)
+                          .map(
+                            ([reason, count]) =>
+                              `${EXCLUSIONS[reason] ?? reason} ${count}`,
+                          )
+                          .join("；") || "—",
                 },
               ]}
             />
