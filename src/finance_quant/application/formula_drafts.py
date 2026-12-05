@@ -26,7 +26,7 @@ from finance_quant.research.factor_expression import (
 MAX_DESCRIPTION = 1000
 MAX_MODEL_RESPONSE = 16384
 MAX_THINKING_RESPONSE = 1024 * 1024
-DEEPSEEK_THINKING_MODELS = {"deepseek-v4-flash", "deepseek-v4-pro"}
+DEEPSEEK_THINKING_MODELS = {"deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"}
 
 _WINDOW_RULES = ", ".join(f"{name}(expr, n) with {low} <= n <= {MAX_WINDOW}" for name, low in WINDOW_MINIMUM.items())
 _INSTRUCTIONS = f"""Convert the user's research idea into one causal daily factor score or the supported stock screen.
@@ -161,7 +161,7 @@ def _window_usage(node: list) -> set[tuple[str, int]]:
 
 
 _PE_RISE = re.compile(
-    r"(?:pe|滚动市盈率|市盈率)\s*(?:低于|小于|<|＜)\s*(\d+(?:\.\d+)?)\s*(?:并且|且)\s*量价齐升[。！!]?",
+    r"(?:pe(?:\s*ttm)?|滚动市盈率|市盈率)\s*(?:低于|小于|<|＜)\s*(\d+(?:\.\d+)?)\s*[,，]?\s*(?:并且|且)\s*量价齐升[。！!]?",
     re.IGNORECASE,
 )
 

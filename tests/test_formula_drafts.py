@@ -162,6 +162,18 @@ def test_roe_raw_supported_and_thinking_budget_excludes_reasoning_from_the_draft
     assert service.store.list()["total"] == 0
 
 
+def test_thinking_is_explicit_by_default_for_the_official_trial_model():
+    official = {
+        "FORMULA_DRAFT_URL": "https://api.deepseek.com/chat/completions",
+        "FORMULA_DRAFT_MODEL": "deepseek-flash",
+    }
+    relay = official | {"FORMULA_DRAFT_URL": "http://127.0.0.1:3000/draft"}
+    assert FormulaDraftInference.from_environment(official).thinking
+    assert not FormulaDraftInference.from_environment(official | {"FORMULA_DRAFT_THINKING": "disabled"}).thinking
+    assert not FormulaDraftInference.from_environment(relay).thinking
+    assert FormulaDraftInference.from_environment(relay | {"FORMULA_DRAFT_THINKING": "enabled"}).thinking
+
+
 def test_thinking_keeps_a_separate_limit_for_final_content(tmp_path):
     with inference_server({"测试": ModelReply("x" * 16385, reasoning="valid reasoning")}) as (model, _):
         client, _ = client_for(tmp_path, replace(model, thinking=True))
