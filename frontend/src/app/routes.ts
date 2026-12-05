@@ -165,6 +165,8 @@ export const paths = {
   alphaSession: (id?: string) =>
     `/factor-build/generate?session=${id ? encode(id) : "new"}`,
   formulaFromText: () => "/factor-build/from-text",
+  peScreen: (task: string, edit = false) =>
+    `/factor-build/from-text?${edit ? "screenEdit" : "screen"}=${encode(task)}`,
   formulaGenerate: (task?: string, preview?: string) => {
     const query = new URLSearchParams();
     if (task) query.set("task", task);

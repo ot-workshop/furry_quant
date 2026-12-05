@@ -16,7 +16,7 @@ from finance_quant.application.rolling_validation import _decision_limits, _test
 from finance_quant.checksums import canonical_json_sha256
 from finance_quant.provenance import source_provenance
 from finance_quant.research.alpha_horizons import HORIZON_RULES_VERSION, horizon_overlap, validate_horizons
-from finance_quant.research.factor_expression import FIELDS, FINANCIAL_INPUTS, PRICE_FIELDS
+from finance_quant.research.factor_expression import FINANCIAL_INPUTS, LEGACY_FIELDS, PRICE_FIELDS
 from finance_quant.research.formula_templates import TEMPLATES, WINDOWS
 from finance_quant.research.fundamentals import load_fundamentals
 from finance_quant.research.manual_formula import ExpressionVersion, read_formula_version
@@ -123,7 +123,7 @@ def freeze_alpha_search(
 
     allowed = [
         field
-        for field, columns in FIELDS.items()
+        for field, columns in LEGACY_FIELDS.items()
         if (field in FINANCIAL_INPUTS and config.financials is not None)
         or (field not in FINANCIAL_INPUTS and set(columns).issubset(market.columns))
     ]

@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from threading import Event
 
 import pandas as pd
@@ -141,6 +142,31 @@ def test_waits_for_model_after_connect_deadline_and_keeps_request_admission(tmp_
         response = pending.result(timeout=5)
         assert response.status_code == 200 and response.json()["expression"] == "close"
         assert service.store.list()["total"] == 0
+
+
+def test_roe_raw_supported_and_thinking_budget_excludes_reasoning_from_the_draft(tmp_path):
+    idea = "使用 ROE 作为因子"
+    reasoning = "private model text" * 1500
+    with inference_server({idea: ModelReply.draft("roe_ttm", "raw", reasoning=reasoning)}) as (model, calls):
+        client, service = client_for(tmp_path, replace(model, thinking=True))
+        assert client.get(DRAFT_URL + "/status").json() == {"available": True, "thinking_requested": True}
+        response = client.post(DRAFT_URL, json={"description": idea})
+    assert response.status_code == 200 and "private model text" not in response.text
+    assert response.json()["expression"] == "roe_ttm"
+    assert response.json()["direction"] == "raw"
+    assert response.json()["fundamental_fields"] == [
+        {"field": "roe_ttm", "label": "TTM 净资产收益率", "unit": "小数", "source": "financial"},
+    ]
+    assert calls[0]["body"]["thinking"] == {"type": "enabled"}
+    assert calls[0]["body"]["reasoning_effort"] == "high"
+    assert service.store.list()["total"] == 0
+
+
+def test_thinking_keeps_a_separate_limit_for_final_content(tmp_path):
+    with inference_server({"测试": ModelReply("x" * 16385, reasoning="valid reasoning")}) as (model, _):
+        client, _ = client_for(tmp_path, replace(model, thinking=True))
+        response = client.post(DRAFT_URL, json={"description": "测试"})
+    assert response.status_code == 502 and "valid reasoning" not in response.text
 
 
 def test_disabled_drafts_keep_manual_validation(tmp_path):

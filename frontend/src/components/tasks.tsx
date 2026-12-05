@@ -112,6 +112,21 @@ export function ResultLinks({
   }
   if (
     "formula_action" in task.request &&
+    task.request.formula_action === "pe_screen"
+  ) {
+    return (
+      <AppLink
+        button={button}
+        to={paths.peScreen(task.id)}
+        returnFocusId={`pe-screen-${task.id}`}
+        focusHeading
+      >
+        查看筛选结果
+      </AppLink>
+    );
+  }
+  if (
+    "formula_action" in task.request &&
     task.request.formula_action === "formula_search"
   ) {
     return (
@@ -213,6 +228,15 @@ function RequestSummary({ task }: { task: ResearchTask }) {
       return (
         <Typography.Text>
           行情快照 {task.request.parameters.snapshot_id}
+        </Typography.Text>
+      );
+    }
+    if (task.request.formula_action === "pe_screen") {
+      const { parameters } = task.request;
+      return (
+        <Typography.Text>
+          {parameters.signal_day} · PE 低于 {parameters.conditions.pe_limit} ·{" "}
+          {parameters.codes.length} 只股票
         </Typography.Text>
       );
     }
@@ -712,6 +736,7 @@ export function TaskTable({
                         {isExperimentTask(task) ? <Tag>方案比较</Tag> : null}
                         {"formula_action" in task.request &&
                         task.request.formula_action !== "alpha_search" &&
+                        task.request.formula_action !== "pe_screen" &&
                         (task.request.formula_action === "formula_search" ||
                           task.request.parameters.search_task_id) ? (
                           <Tag>合成样例</Tag>

@@ -5,6 +5,7 @@ import { describeError } from "../api/http";
 import { AppLink } from "../components/ui";
 import { paths } from "../app/routes";
 import { useApiResource } from "../hooks/useApiResource";
+import { PeScreenForm } from "./PeScreenForm";
 
 const WINDOW_LABELS: Record<string, string> = {
   lag: "滞后",
@@ -15,12 +16,14 @@ const WINDOW_LABELS: Record<string, string> = {
 export default function FormulaDraftPanel({
   editorText,
   editorBusy,
+  readOnly,
   description,
   setDescription,
   apply,
 }: {
   editorText: string;
   editorBusy: boolean;
+  readOnly: boolean;
   description: string;
   setDescription: (description: string) => void;
   apply: (expression: string) => void;
@@ -112,7 +115,7 @@ export default function FormulaDraftPanel({
         }}
       />
       <p id="formula-idea-help" className="formula-muted">
-        生成时会将这段想法发送给已配置的模型。请核对表达式和方向，再加入编辑器。
+        生成时会将这段想法发送给已配置的模型。生成后请核对公式或筛选条件。
       </p>
       {capability.loading ? <p role="status">正在检查推理配置…</p> : null}
       {capability.error ? (
@@ -164,7 +167,9 @@ export default function FormulaDraftPanel({
       ) : null}
       {pending ? (
         <p className="formula-muted" role="status">
-          正在生成草稿…
+          {capability.data?.thinking_requested
+            ? "已请求思考模式，正在生成草稿…"
+            : "正在生成草稿…"}
         </p>
       ) : null}
       {error ? <Alert type="error" title={error} /> : null}
@@ -203,15 +208,30 @@ export default function FormulaDraftPanel({
           description={result.question}
         />
       ) : null}
+      {result?.kind === "screen" ? (
+        <PeScreenForm initial={result.conditions} readOnly={readOnly} />
+      ) : null}
       {result?.kind === "draft" ? (
         <div className="formula-draft-review">
           <p role="status">草稿已生成</p>
           <code>{result.expression}</code>
           <dl>
             <div>
-              <dt>行情依赖</dt>
+              <dt>字段依赖</dt>
               <dd>{result.fields.join("、") || "无"}</dd>
             </div>
+            {result.fundamental_fields?.length ? (
+              <div>
+                <dt>基本面口径</dt>
+                <dd>
+                  {result.fundamental_fields.map(({ field, label, unit }) => (
+                    <div key={field}>
+                      {label}（{unit}）
+                    </div>
+                  ))}
+                </dd>
+              </div>
+            ) : null}
             <div>
               <dt>窗口</dt>
               <dd>
@@ -228,7 +248,9 @@ export default function FormulaDraftPanel({
               <dd>
                 {result.direction === "lower"
                   ? "越低越优先，公式已取负"
-                  : "越高越优先"}
+                  : result.direction === "higher"
+                    ? "越高越优先"
+                    : "保留原始数值"}
               </dd>
             </div>
             <div>

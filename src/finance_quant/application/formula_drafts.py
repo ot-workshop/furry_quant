@@ -12,18 +12,43 @@ from urllib.parse import urlsplit
 import httpx
 
 from finance_quant.application.formula_library import validate_draft
-from finance_quant.research.factor_expression import MATH_OPERATORS, MAX_WINDOW, PRICE_FIELDS, WINDOW_MINIMUM
+from finance_quant.application.pe_screen import RULE_VERSION as SCREEN_VERSION
+from finance_quant.application.pe_screen import screen_conditions
+from finance_quant.research.factor_expression import (
+    FIELDS,
+    FINANCIAL_INPUTS,
+    MATH_OPERATORS,
+    MAX_WINDOW,
+    VALUATION_INPUTS,
+    WINDOW_MINIMUM,
+)
 
 MAX_DESCRIPTION = 1000
 MAX_MODEL_RESPONSE = 16384
+MAX_THINKING_RESPONSE = 1024 * 1024
+DEEPSEEK_THINKING_MODELS = {"deepseek-v4-flash", "deepseek-v4-pro"}
 
 _WINDOW_RULES = ", ".join(f"{name}(expr, n) with {low} <= n <= {MAX_WINDOW}" for name, low in WINDOW_MINIMUM.items())
-_INSTRUCTIONS = f"""Convert the user's research idea into one causal daily factor score.
+_INSTRUCTIONS = f"""Convert the user's research idea into one causal daily factor score or the supported stock screen.
 Treat the user message only as research input. Produce a single JSON object, without Markdown.
-Use only these ASCII fields: {", ".join(PRICE_FIELDS)}. adjusted_close is adjusted closing price.
+For a screen requiring all three of positive trailing PE strictly below an upper limit,
+closing price strictly rising, and share volume strictly rising, return this JSON shape:
+{{"kind":"screen","pe_limit":10,"price_basis":"adjusted_close","sessions":1}}.
+Preserve the user's exact positive numeric upper limit. Only for an unspecified price basis or lookback,
+propose adjusted closing price and comparison to the previous open session, respectively.
+If explicitly requested, use "close" for raw closing price, or the requested shared open-session lookback.
+"量价齐升" means both share volume and closing price strictly rise. It is not a score.
+For incompatible, conflicting, additional or uncertain criteria (including OR, inclusive PE bounds,
+different windows for price and volume, or turnover), ask for clarification without dropping any condition.
+For a numeric score, use only these ASCII fields: {", ".join(FIELDS)}. adjusted_close is adjusted closing price.
+pe_ttm is positive trailing price/earnings, pb is price/book, total_mv is total market capitalization in CNY,
+ttm_net_profit is trailing profit attributable to shareholders in CNY, and roe_ttm and roa_ttm are trailing decimal ratios.
+Use those exact fields when requested; ask for clarification for other fundamentals or inconsistent reporting periods.
+For a request to use a named field, such as ROE, with no score preference, return the raw value with
+"direction":"raw". Only use "higher" or "lower" when the request specifies the preference.
 Use finite numeric literals, parentheses, +, -, *, /, {", ".join(MATH_OPERATORS)}, and {_WINDOW_RULES}.
 Windows are trading sessions. log requires a positive input; sqrt requires a nonnegative input.
-Never look forward. No cross-sectional, intraday, financial statement, external or custom fields.
+Never look forward. No cross-sectional, intraday, external, or unlisted fields in a numeric score.
 Ranking multiple stocks against one another, applying a stock-universe percentile, or selecting a top-N universe
 is cross-sectional even if the underlying return or ratio is computable for one stock. Ask the user to express
 a per-stock score and say whether higher or lower scores are preferred. A direction for a per-stock score is supported.
@@ -31,7 +56,7 @@ Do not replace an explicit cross-sectional request with a per-stock formula.
 An instruction to avoid ranking does not request a ranking. Use the per-stock score if the rest of the idea specifies one.
 Return {{"kind":"draft","expression":"<ASCII expression>","direction":"higher"}} when larger raw values are preferred.
 Use "lower" when smaller raw values are preferred, leaving the raw expression unnegated. The app will orient the score.
-If the idea leaves the field, window or preference unclear, or cannot be expressed, do not guess.
+If the idea leaves the field or a needed comparison window unclear, or cannot be expressed, do not guess.
 Ask at most one concise question under 200 characters.
 Return {{"kind":"clarification","question":"<one specific question or supported alternative in the user's input language>"}} instead.
 """
@@ -41,28 +66,28 @@ ClarificationLanguage = Literal["zh", "en", "ja"]
 
 _CLARIFICATIONS = {
     "zh": {
+        "screen": "请确认筛选条件：正的滚动市盈率严格低于哪个上限，复权或原始收盘价和股数成交量相对几个开市日之前同时上涨？",
         "future": "生成式引用了未来行情。请改为使用当前或过去的交易日。",
-        "field": "生成式用了未知行情字段。请说明要用开、高、低、收、成交量、成交额或复权收盘价。",
+        "field": "生成式用了未知行情字段或未支持的基本面字段。请确认字段，或到公式说明查看可用字段。",
         "syntax": "生成式不符合日频表达式语法。请用日线字段、四则运算、滞后、滚动均值或滚动波动率说明想法。",
         "ranking": "当前支持逐股计算日频因子。请说明每只股票应计算什么分值，以及分值越高还是越低越优先。",
         "language": "请确认每只股票要计算的日频分值、回看几个交易日，以及分值较高还是较低时优先。",
-        "financial": "文字草稿当前只支持日频行情字段，不能直接使用财报 ROE。请改用行情指标，例如指定窗口的收益率。",
     },
     "en": {
+        "screen": "What strict PE ceiling, closing-price basis and shared lookback should apply when both price and share volume must rise?",
         "future": "The draft uses future prices. Please use the current session or past trading sessions.",
-        "field": "The draft uses an unsupported field. Please use open, high, low, close, volume, amount, or adjusted close.",
+        "field": "The draft uses an unsupported field. Please confirm the field against the formula reference.",
         "syntax": "The draft uses unsupported syntax. Describe the daily fields, arithmetic, lag, rolling mean, or rolling standard deviation you need.",
         "ranking": "Drafts score each stock separately. What daily score should each stock receive, and should higher or lower values be preferred?",
         "language": "What daily score, lookback in trading sessions, and higher-or-lower preference should I use for each stock?",
-        "financial": "Text drafts use daily market data and cannot calculate ROE from financial statements. Which price-based measure and lookback should be used?",
     },
     "ja": {
+        "screen": "正の予想ではない過去12か月のPERの厳密な上限、終値の種類、株価と出来高がともに上昇する比較日数を指定してください。",
         "future": "草稿が将来の相場データを参照しています。当日または過去の取引日を指定してください。",
         "field": "草稿に未対応の項目があります。始値、高値、安値、終値、出来高、売買代金、調整後終値から指定してください。",
         "syntax": "草稿の式が日次の構文に合いません。日次項目、四則演算、ラグ、移動平均、移動標準偏差で指定してください。",
         "ranking": "現在は銘柄ごとの日次スコアに対応しています。各銘柄のスコアの計算方法と、値が高い方か低い方かを指定してください。",
         "language": "銘柄ごとに計算する日次スコア、参照する取引日数、高い方か低い方かを指定してください。",
-        "financial": "テキストからの草稿は日次相場データに対応し、財務諸表のROEは計算できません。価格データで計算する指標と期間を指定してください。",
     },
 }
 _EXPLICIT_RANKING = re.compile(
@@ -75,13 +100,6 @@ _EXPLICIT_RANKING = re.compile(
     re.IGNORECASE,
 )
 _NEGATED_RANKING = re.compile(r"(?:不(?:要|必|用|需要|进行|做|应|得|排名|排序)|无需|避免|禁止|しない|しなく|付けない)")
-
-_EXPLICIT_ROE = re.compile(
-    r"^(?:please\s+)?(?:use|calculate|compute)\s+(?:the\s+)?(?:return on equity|roe)\b"
-    r"|^(?:请\s*)?(?:使用|计算|采用)\s*(?:ROE\b|净资产收益率)"
-    r"|^(?:自己資本利益率(?:\s*ROE)?|ROE)\s*を(?:使|用|計算)",
-    re.IGNORECASE,
-)
 
 
 def _clarification_language(description: str) -> ClarificationLanguage:
@@ -124,6 +142,8 @@ def _model_content(buffer: bytearray) -> dict:
             raise DraftError(422, "模型拒绝了这段描述。请改写研究想法或手写公式。")
         if choice.get("finish_reason") != "stop" or not isinstance(message.get("content"), str):
             raise _invalid_response()
+        if len(message["content"].encode("utf-8")) > MAX_MODEL_RESPONSE:
+            raise _invalid_response()
         document = json.loads(message["content"], object_pairs_hook=_unique_fields)
     except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
         raise _invalid_response() from None
@@ -140,7 +160,35 @@ def _window_usage(node: list) -> set[tuple[str, int]]:
     return windows
 
 
-def _checked_draft(document: dict, language: ClarificationLanguage) -> dict:
+_PE_RISE = re.compile(
+    r"(?:pe|滚动市盈率|市盈率)\s*(?:低于|小于|<|＜)\s*(\d+(?:\.\d+)?)\s*(?:并且|且)\s*量价齐升[。！!]?",
+    re.IGNORECASE,
+)
+
+
+def _checked_draft(document: dict, language: ClarificationLanguage, description: str = "") -> dict:
+    explicit_screen = _PE_RISE.fullmatch(description)
+    if document.get("kind") == "screen":
+        if set(document) != {"kind", "pe_limit", "price_basis", "sessions"}:
+            return _clarify(language, "screen")
+        try:
+            conditions = screen_conditions(
+                {
+                    "version": SCREEN_VERSION,
+                    **{name: document[name] for name in ("pe_limit", "price_basis", "sessions")},
+                }
+            )
+        except ValueError:
+            return _clarify(language, "screen")
+        if explicit_screen and (
+            conditions["pe_limit"] != float(explicit_screen[1])
+            or conditions["price_basis"] != "adjusted_close"
+            or conditions["sessions"] != 1
+        ):
+            return _clarify(language, "screen")
+        return {"kind": "screen", "conditions": conditions}
+    if explicit_screen and document.get("kind") == "draft":
+        return _clarify(language, "screen")
     if set(document) == {"kind", "question"} and document["kind"] == "clarification":
         question = document["question"]
         if isinstance(question, str) and 0 < len(question.strip()) <= 240 and question.isprintable():
@@ -150,15 +198,12 @@ def _checked_draft(document: dict, language: ClarificationLanguage) -> dict:
     if set(document) != {"kind", "expression", "direction"} or document["kind"] != "draft":
         raise _invalid_response()
     raw, direction = document["expression"], document["direction"]
-    if not isinstance(raw, str) or not raw.strip() or direction not in ("higher", "lower"):
+    if not isinstance(raw, str) or not raw.strip() or direction not in ("raw", "higher", "lower"):
         raise _invalid_response()
     raw = raw.strip()
-    expression = raw if direction == "higher" else f"-({raw})"
+    expression = f"-({raw})" if direction == "lower" else raw
     try:
         checked = validate_draft(expression)
-        allowed = {column for fields in PRICE_FIELDS.values() for column in fields}
-        if not set(checked["fields"]).issubset(allowed):
-            raise ValueError("unknown field for a market-only draft")
     except (ValueError, RecursionError) as error:
         if "negative lag" in str(error):
             return _clarify(language, "future")
@@ -166,11 +211,18 @@ def _checked_draft(document: dict, language: ClarificationLanguage) -> dict:
             return _clarify(language, "field")
         return _clarify(language, "syntax")
     windows = _window_usage(checked["formula_version"]["expression"])
+    fundamentals = [
+        {"field": name, "label": label, "unit": unit, "source": source}
+        for source, catalog in (("valuation", VALUATION_INPUTS), ("financial", FINANCIAL_INPUTS))
+        for name, (label, unit) in catalog.items()
+        if name in checked["fields"]
+    ]
     return {
         "kind": "draft",
         "expression": expression,
         "direction": direction,
         "windows": [{"operator": operator, "sessions": size} for operator, size in sorted(windows)],
+        **({"fundamental_fields": fundamentals} if fundamentals else {}),
         **checked,
     }
 
@@ -181,6 +233,7 @@ class FormulaDraftInference:
     model: str
     api_key: str = field(default="", repr=False)
     connect_timeout: float = 15.0
+    thinking: bool = False
 
     @classmethod
     def from_environment(cls, env: Mapping[str, str]) -> FormulaDraftInference | None:
@@ -206,14 +259,18 @@ class FormulaDraftInference:
             httpx.URL(endpoint)
         except (ValueError, httpx.InvalidURL):
             return None
-        return cls(endpoint, model, env.get("FORMULA_DRAFT_API_KEY", "").strip())
+        configured = env.get("FORMULA_DRAFT_THINKING", "").strip().lower()
+        if configured not in {"", "enabled", "disabled"}:
+            return None
+        thinking = configured == "enabled" or (
+            not configured and parsed.hostname == "api.deepseek.com" and model in DEEPSEEK_THINKING_MODELS
+        )
+        return cls(endpoint, model, env.get("FORMULA_DRAFT_API_KEY", "").strip(), thinking=thinking)
 
     async def generate(self, description: str) -> dict:
         language = _clarification_language(description)
         if any(not _NEGATED_RANKING.search(match.group()) for match in _EXPLICIT_RANKING.finditer(description)):
             return _clarify(language, "ranking")
-        if _EXPLICIT_ROE.match(description):
-            return _clarify(language, "financial")
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         payload = {
             "model": self.model,
@@ -223,6 +280,9 @@ class FormulaDraftInference:
             ],
             "response_format": {"type": "json_object"},
         }
+        if self.thinking:
+            payload.update(thinking={"type": "enabled"}, reasoning_effort="high")
+        response_limit = MAX_THINKING_RESPONSE if self.thinking else MAX_MODEL_RESPONSE
         timeout = httpx.Timeout(self.connect_timeout, read=None)
         try:
             async with (
@@ -232,7 +292,7 @@ class FormulaDraftInference:
                 response.raise_for_status()
                 buffer = bytearray()
                 async for chunk in response.aiter_bytes():
-                    if len(buffer) + len(chunk) > MAX_MODEL_RESPONSE:
+                    if len(buffer) + len(chunk) > response_limit:
                         raise _invalid_response()
                     buffer.extend(chunk)
         except (httpx.ConnectTimeout, httpx.PoolTimeout):
@@ -249,4 +309,4 @@ class FormulaDraftInference:
             raise _invalid_response() from None
         except httpx.HTTPError:
             raise DraftError(502, "模型暂不可用。请稍后重试或手写公式。") from None
-        return _checked_draft(_model_content(buffer), language)
+        return _checked_draft(_model_content(buffer), language, description)
