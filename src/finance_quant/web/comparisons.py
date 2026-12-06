@@ -761,6 +761,9 @@ def comparison_router(store) -> APIRouter:
             _validate_document(document)
         except (ValueError, KeyError, TypeError, AttributeError):
             raise HTTPException(409, "回测结果格式异常（嵌套字段类型不符），无法比较") from None
+        stored_id = document["summary"].get("id")
+        if stored_id is not None and stored_id != run_id:
+            raise HTTPException(409, "保存的回测编号与所选记录不一致，请重新运行该配置")
         return document
 
     @router.get("/backtest-comparisons")

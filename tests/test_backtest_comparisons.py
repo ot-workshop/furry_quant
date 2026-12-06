@@ -72,11 +72,11 @@ def backtest(
     return document
 
 
-def derived_from(source_id="market-qlib-src", *, total=TOTAL, **metadata):
+def derived_from(source_id="market-qlib-src", *, run_id="benchmark-report", total=TOTAL, **metadata):
     """A report produced from the source run's exact execution, new benchmark only."""
 
     return backtest(
-        "benchmark-report",
+        run_id,
         total=total,
         benchmark=TOTAL_RETURN_BENCHMARK,
         provenance={"execution_run_id": source_id},
@@ -159,6 +159,21 @@ def test_swapping_the_sides_flips_the_direction_but_keeps_the_evidence(tmp_path)
     assert forward["relation"]["benchmark_delta_pp"] == pytest.approx(4.942033994448147, abs=1e-9)
     assert forward["relation"]["excess_delta_pp"] == pytest.approx(-4.942033994448147, abs=1e-9)
     assert "+4.9420" in forward["relation"]["explanation"]
+
+    reverse = client.get(
+        "/api/v1/backtest-comparisons",
+        params={"baseline_run_id": "benchmark-report", "candidate_run_id": "market-qlib-src"},
+    ).json()
+    assert reverse["baseline"] == forward["candidate"]
+    assert reverse["candidate"] == forward["baseline"]
+    assert reverse["relation"]["status"] == "same_execution"
+    assert reverse["relation"]["source_run_id"] == forward["relation"]["source_run_id"]
+    assert reverse["relation"]["derived_run_id"] == forward["relation"]["derived_run_id"]
+    for metric in reverse["metrics"]:
+        original = metrics[metric["key"]]
+        assert metric["baseline"] == original["candidate"]
+        assert metric["candidate"] == original["baseline"]
+        assert metric["delta"] == pytest.approx(-original["delta"])
 
 
 def test_a_changed_code_hash_withdraws_the_single_cause(tmp_path):
@@ -312,7 +327,7 @@ def test_missing_interval_or_metric_version_also_withholds_the_delta(tmp_path):
 
 def test_comparison_reads_one_narrow_projection_and_never_writes(tmp_path):
     document = publish(tmp_path, "a", backtest("a"))
-    publish(tmp_path, "b", derived_from())
+    publish(tmp_path, "b", derived_from("a", run_id="b"))
     stored = (tmp_path / "backtests" / "a" / "result.json").read_bytes()
 
     class NoDetailReads(ResultStore):
@@ -345,6 +360,25 @@ def test_a_damaged_document_is_reported_as_unreadable_rather_than_missing(tmp_pa
         "/api/v1/backtest-comparisons", params={"baseline_run_id": "good", "candidate_run_id": "broken"}
     )
     assert response.status_code == 409
+
+
+def test_comparison_rejects_a_run_file_copied_from_the_other_side(tmp_path):
+    publish(tmp_path, "a", backtest("a"))
+    publish(tmp_path, "b", backtest("b", total=0.09))
+    store = ResultStore(tmp_path)
+    store.path("backtests", "b").write_bytes(store.path("backtests", "a").read_bytes())
+
+    client = client_for(tmp_path)
+    response = client.get("/api/v1/backtest-comparisons", params={"baseline_run_id": "a", "candidate_run_id": "b"})
+
+    assert response.status_code == 409
+    assert "回测编号与所选记录不一致" in response.json()["detail"]
+    assert "metrics" not in response.json()
+    for suffix in ("", "/equity"):
+        response = client.get(f"/api/v1/backtests/b{suffix}")
+        assert response.status_code == 409
+        assert "回测编号与所选记录不一致" in response.json()["detail"]
+        assert "items" not in response.json() and "metrics" not in response.json()
 
 
 def report_of(run_id, source_id, benchmark):
@@ -394,8 +428,11 @@ def test_total_return_must_match_exactly(tmp_path):
     )
     assert near["relation"]["status"] == "conflict"
     assert near["relation"]["explanation"] is None
+    evidence = next(item for item in near["relation"]["evidence"] if item["label"] == "策略总收益是否完全一致")
+    assert evidence["precision"] == [TOTAL + 1e-13, TOTAL]
+    assert evidence["value"] == "不一致或缺失"
 
-    publish(tmp_path, "drifted", derived_from(total=TOTAL + 1e-6))
+    publish(tmp_path, "drifted", derived_from(run_id="drifted", total=TOTAL + 1e-6))
     far = (
         client_for(tmp_path)
         .get(
@@ -406,6 +443,8 @@ def test_total_return_must_match_exactly(tmp_path):
     )
     assert far["relation"]["status"] == "conflict"
     assert far["relation"]["explanation"] is None
+    evidence = next(item for item in far["relation"]["evidence"] if item["label"] == "策略总收益是否完全一致")
+    assert evidence["precision"] == [TOTAL + 1e-6, TOTAL]
 
 
 def test_postgres_projection_reads_one_row_and_no_detail_table(tmp_path):

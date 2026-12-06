@@ -228,7 +228,7 @@ export default function BacktestComparisonPage() {
   const items = (list.data?.items ?? []).filter(
     (item) => item.status === "succeeded",
   );
-  const data = comparison.data;
+  const data = comparison.error ? null : comparison.data;
   const dimensions = data
     ? [...data.dimensions].sort((left, right) => {
         const order: Record<EvidenceStatus, number> = {
@@ -275,9 +275,17 @@ export default function BacktestComparisonPage() {
                 // for; any change to the pickers drops it (and any old error).
                 setRequest(null);
               }}
-              onCompare={() =>
-                baseline && candidate && setRequest({ baseline, candidate })
-              }
+              onCompare={() => {
+                if (!baseline || !candidate) return;
+                if (
+                  request?.baseline === baseline &&
+                  request.candidate === candidate
+                ) {
+                  comparison.reload();
+                } else {
+                  setRequest({ baseline, candidate });
+                }
+              }}
               onSwap={() => {
                 setBaseline(candidate);
                 setCandidate(baseline);
@@ -296,7 +304,7 @@ export default function BacktestComparisonPage() {
       </Section>
 
       {request ? (
-        <Resource state={comparison}>
+        <Resource state={{ ...comparison, data }}>
           {() =>
             data ? (
               <Flex vertical gap={16}>
