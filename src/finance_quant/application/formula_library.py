@@ -50,10 +50,15 @@ FORMULA_MODES = {PREVIEW, RUN, REPLAY}
 ALPHA_SELECTION = ("alpha_task_id", "horizon_id", "fold", "formula_id")
 
 
-def validate_draft(expression) -> dict:
+def validate_draft(expression, *, sealed: ExpressionVersion | None = None) -> dict:
     if len(json.dumps(expression, ensure_ascii=False, allow_nan=False).encode("utf-8")) > 4096:
         raise ValueError("表达式不能超过 4 KiB")
-    version = ExpressionVersion.from_input({"operator": "expression", "expression": expression}, strict_valuation=True)
+    submitted = ExpressionVersion.from_input(
+        {"operator": "expression", "expression": expression}, strict_valuation=sealed is None
+    )
+    if sealed is not None and submitted.expression != sealed.expression:
+        raise ValueError("候选表达式与封存的公式版本不一致")
+    version = sealed or submitted
     return {
         "formula_id": version.id,
         "formula_version": version.as_dict(),
@@ -73,7 +78,7 @@ def _formula_name(name) -> str:
     return name.strip()
 
 
-def revision_document(document) -> dict:
+def revision_document(document, *, sealed: ExpressionVersion | None = None) -> dict:
     _fields(document, ("name", "expression"), ("revision", "source"), "公式")
     name = _formula_name(document["name"])
     source = document.get("source", "manual")
@@ -84,7 +89,7 @@ def revision_document(document) -> dict:
         "expression": document["expression"],
         "source": source,
         "removed": False,
-        **validate_draft(document["expression"]),
+        **validate_draft(document["expression"], sealed=sealed),
     }
 
 
@@ -108,7 +113,7 @@ def save_search_candidate(connection, service, document, key):
             raise TaskConflict("请先成功试算同一次搜索中的这个候选")
         verified_sample(service.data_root, source["sample"], check_quotes=True)
         return {
-            **revision_document({"name": name, "expression": expression}),
+            **revision_document({"name": name, "expression": expression}, sealed=version),
             "source": "template",
             "template_source": {**source, "preview_task_id": preview["id"]},
         }
@@ -125,15 +130,24 @@ def save_alpha_candidate(connection, service, document, key):
     def prepare():
         candidate, plan, source = sealed_alpha_candidate(connection, service, selection)
         preview = service.store.get(document["preview_task_id"], connection=connection)
-        output = (preview["result"] or {}).get("formula_preview", {})
-        if preview["status"] != "succeeded" or output.get("alpha_source") != source:
+        output = (preview["result"] or {}).get("formula_preview")
+        version = read_formula_version(candidate["formula_version"])
+        if not isinstance(version, ExpressionVersion) or version.id != selection["formula_id"]:
+            raise ValueError("候选表达式版本与封存公式编号不一致")
+        if (
+            preview["status"] != "succeeded"
+            or not output
+            or output.get("alpha_source") != source
+            or output.get("formula_id") != version.id
+        ):
             raise TaskConflict("请先成功试算这次搜索的候选")
         revision = revision_document(
             {
                 "name": name,
                 "expression": candidate["expression"],
                 "source": "model" if plan["mode"] == "transformer" else "manual",
-            }
+            },
+            sealed=version,
         )
         return {**revision, "alpha_source": {**source, "preview_task_id": preview["id"]}}
 

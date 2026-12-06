@@ -1,17 +1,45 @@
+from contextlib import nullcontext
 from datetime import datetime
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 
+from finance_quant.application import formula_library
 from finance_quant.application.formula_drafts import _checked_draft
 from finance_quant.application.pe_screen import RULE_VERSION, _screen_rows, screen_conditions
 from finance_quant.research.factor_expression import evaluate_expression, parse_expression
 from finance_quant.research.manual_formula import ExpressionVersion, read_formula_version
+from finance_quant.task_contracts import TaskConflict
 
 CONDITIONS = {"version": RULE_VERSION, "pe_limit": 10, "price_basis": "adjusted_close", "sessions": 1}
 SIGNAL = "2025-12-08"
 PREVIOUS = "2025-12-05"
 ORIGINAL = "pe低于10并且量价齐升"
+
+
+@pytest.mark.parametrize("expression", ["pb", "ttm_net_profit / total_mv"])
+def test_save_alpha_candidate_preserves_sealed_valuation_version(monkeypatch, expression):
+    old = ExpressionVersion.from_input({"operator": "expression", "expression": expression})
+    selection = {"alpha_task_id": "search", "horizon_id": "d1", "fold": 1, "formula_id": old.id}
+    source = {**selection, "selection_sha256": "a" * 64}
+    candidate = {"expression": expression, "formula_version": old.as_dict()}
+    output = {"alpha_source": source, "formula_id": old.id}
+    preview = {"id": "preview", "status": "succeeded", "result": {"formula_preview": output}}
+    service = SimpleNamespace(store=SimpleNamespace(get=lambda *_args, **_kw: preview))
+    monkeypatch.setattr(
+        formula_library, "sealed_alpha_candidate", lambda *_args: (candidate, {"mode": "mutation"}, source)
+    )
+    monkeypatch.setattr(formula_library, "publish_revision", lambda *_args, **kw: kw["prepare"]())
+    connection = SimpleNamespace(begin=nullcontext)
+    document = {"name": "Legacy valuation candidate", "preview_task_id": "preview", **selection}
+    saved = formula_library.save_alpha_candidate(connection, service, document, "test-save")
+    assert saved["formula_id"] == old.id and saved["formula_version"] == old.as_dict()
+    assert saved["alpha_source"]["formula_id"] == old.id
+    assert formula_library.validate_draft(expression)["formula_id"] != old.id
+    output["formula_id"] = "unrelated"
+    with pytest.raises(TaskConflict, match="请先成功试算"):
+        formula_library.save_alpha_candidate(connection, service, document, "wrong-preview")
 
 
 def test_valuations_are_versioned_and_late_observations_stay_excluded():
