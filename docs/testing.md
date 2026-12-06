@@ -231,6 +231,8 @@ README 的默认 Vite 将 `/api` 代理到 `127.0.0.1:8000`，可能连接现有
 
 ## Playwright 页面显示检查
 
+Linux 的 `test` 作业核对永久删除集成用例完整收集 26 项，并要求 PostgreSQL 集成零跳过。永久删除的文件操作和相关备份恢复证据分别见 `postgres-integration-report` 和 `backtest-purge-backup-proof`。`test` 作业按锁文件安装 CPU Transformer。浏览器作业另外运行方案比较提交和恢复，并执行全部 PostgreSQL 浏览器用例，拒绝跳过。
+
 基线是 [5e599f1c7d1ebe38be0a2becbad1e34d8f08dea9](https://github.com/ot-workshop/furry_quant/commit/5e599f1c7d1ebe38be0a2becbad1e34d8f08dea9)，即首个 Raft Agent 合并 [1062d831](https://github.com/ot-workshop/furry_quant/pull/1) 的第一父提交。构建使用各自提交的锁文件。用同一套夹具测得历史通用页面标题为 24px、字重 600、行高 32px。「新建研究」为 14px、字重 400、高 32px、圆角 8px。浅色和深色各用历史主题实际渲染出的颜色。新增页面沿用这些规格。前瞻主动作与全局入口对照，手机主动作保持 44px 触控高度。
 
 检查包括 1440、1366、1024、390、320 五个宽度和浅深两色。覆盖工作台、新建研究、任务中心、回测列表与详情、差异对照、因子评分和评估、分段与收益来源比较、数据管理七个页签，以及公式库、中文转换、候选搜索和前瞻登记。受控数据覆盖长标题、常态结果、扫尾异常、无结果、禁用和缺配置。独立作业也运行回测筛选、前瞻与公式按钮和回测彻底删除的真库浏览器用例，覆盖手动刷新与自动轮询时的焦点。现有整版流程按照上文的隔离验收说明运行。

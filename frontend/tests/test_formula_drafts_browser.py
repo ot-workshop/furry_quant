@@ -286,7 +286,7 @@ def test_recheck_recovery_respects_current_focus(engine, tmp_path, browser, widt
                 recheck = button(page, "重新检查配置")
                 expect(recheck).to_be_enabled()
                 waiting = []
-                page.route(f"**{status_path}", lambda route: waiting.append(route), times=1)
+                page.route(f"**{status_path}", waiting.append, times=1)
                 with page.expect_request(lambda request: request.url.endswith(status_path)):
                     recheck.press("Enter")
                 generate = button(page, "生成草稿")

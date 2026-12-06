@@ -104,6 +104,7 @@ def screen(page, name, *, full_page=True):
 
 
 def assert_fits(page):
+    page.wait_for_function("document.querySelector('.forward-page .ant-wave') === null")
     assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
     assert page.evaluate("""[...document.querySelectorAll('.forward-page .ant-card')].every(card =>
         card.scrollWidth <= card.clientWidth + 1)""")

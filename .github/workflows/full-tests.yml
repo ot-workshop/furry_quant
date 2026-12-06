@@ -165,6 +165,12 @@ jobs:
       - name: Install Python dependencies
         run: uv sync --locked --extra dev
 
+      - name: Install pinned CPU Transformer runtime
+        run: |
+          uv sync --directory scripts/transformer_cpu --python 3.12.11 --frozen --no-dev
+          scripts/transformer_cpu/.venv/bin/python -c "import torch; assert torch.__version__ == '2.7.1+cpu'"
+          uv run python -c "from finance_quant.application.alpha_search_model import transformer_binding; assert transformer_binding()"
+
       - name: Check Python style and types
         run: |
           uv run ruff check src alembic tests scripts
@@ -213,6 +219,12 @@ jobs:
               status = "skipped" if case.find("skipped") is not None else "failed" if (case.find("failure") is not None or case.find("error") is not None) else "passed"
               print(f"  [{status}] {case.attrib.get('classname')}::{case.attrib.get('name')}")
           print(f"PostgreSQL integration summary: tests={tests}, skipped={skipped}, failures={failures}, errors={errors}")
+          purge_cases = [
+              case for case in suite.findall("testcase")
+              if case.attrib.get("classname", "").endswith(".test_backtest_purge_postgres")
+          ]
+          print(f"Linux permanent-delete integration cases: {len(purge_cases)}")
+          assert len(purge_cases) == 26, f"Expected 26 permanent-delete integration cases, got {len(purge_cases)}"
           assert tests >= 16, f"Expected at least 16 integration cases, got {tests}"
           assert skipped == 0, f"Required PostgreSQL integration tests were skipped ({skipped})"
           assert failures == 0 and errors == 0
@@ -305,7 +317,13 @@ jobs:
           .venv/bin/python frontend/tests/ui-baseline.browser.py
           --dist frontend/dist --out "$RUNNER_TEMP/ui-browser/layout"
 
-      - name: Check preview UI against isolated PostgreSQL
+      - name: Check comparison submission and recovery
+        if: ${{ !cancelled() && steps.browser_install.outcome == 'success' }}
+        run: >-
+          .venv/bin/python frontend/tests/comparison-submission.browser.py
+          --dist frontend/dist --out "$RUNNER_TEMP/ui-browser/comparison-submission"
+
+      - name: Check research workflows against isolated PostgreSQL
         if: ${{ !cancelled() && steps.browser_install.outcome == 'success' }}
         env:
           POSTGRES_HOST: 127.0.0.1
@@ -315,14 +333,19 @@ jobs:
           POSTGRES_PASSWORD: test-only-password
           FINANCE_QUANT_TEST_POSTGRES: "1"
           FINANCE_QUANT_BROWSER_EVIDENCE: ${{ runner.temp }}/ui-browser/workflows
-        run: >-
-          .venv/bin/python -m pytest -q -ra
-          frontend/tests/test_preview_actions_browser.py
-          frontend/tests/test_backtest_purge_browser.py::test_confirm_purge_follow_progress_retry_and_inspect_tombstone
-          frontend/tests/test_backtest_purge_browser.py::test_keyboard_refresh_moves_focus_to_failed_retry
-          frontend/tests/test_backtest_purge_browser.py::test_update_preserves_focus_on_surviving_control
-          --basetemp "$RUNNER_TEMP/ui-browser-tests"
-          --junitxml "$RUNNER_TEMP/ui-browser/browser-workflows.xml"
+        run: |
+          RESULT="$RUNNER_TEMP/ui-browser/browser-workflows.xml"
+          .venv/bin/python -m pytest -q -ra frontend/tests \
+            --basetemp "$RUNNER_TEMP/ui-browser-tests" --junitxml "$RESULT"
+          .venv/bin/python - "$RESULT" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = list(ET.parse(sys.argv[1]).iter("testcase"))
+          assert cases, "No research browser tests were collected"
+          skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
+          assert not skipped, f"Research browser tests were skipped: {skipped}"
+          PY
 
       - name: Upload screenshots and UI measurements
         if: failure()

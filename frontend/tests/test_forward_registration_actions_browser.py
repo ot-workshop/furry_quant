@@ -12,7 +12,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from playwright.sync_api import expect
-from sqlalchemy import event
+from sqlalchemy import event, text
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "tests" / "integration")]
@@ -28,11 +28,20 @@ from finance_quant.application.forward_label_capture import publish_forward_labe
 from finance_quant.application.forward_score_capture import publish_forward_score_snapshot  # noqa: E402
 from finance_quant.application.research_requests import lookup_snapshot_meta  # noqa: E402
 from finance_quant.persistence.forward import registration_evidence_digest  # noqa: E402
-from finance_quant.persistence.maintenance import write_gate  # noqa: E402
+from finance_quant.persistence.maintenance import MAINTENANCE_LOCK  # noqa: E402
 from finance_quant.persistence.schema import forward_registration  # noqa: E402
 from finance_quant.persistence.tasks import PgTaskStore  # noqa: E402
 
 pytestmark = pytest.mark.skipif(os.environ.get("FINANCE_QUANT_TEST_POSTGRES") != "1", reason="requires isolated PG")
+
+
+@contextmanager
+def maintenance(engine):
+    # Wait for the first write to release its shared advisory lock before blocking the retry.
+    with engine.begin() as connection:
+        connection.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
+        connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": MAINTENANCE_LOCK})
+        yield
 
 
 @contextmanager
@@ -393,7 +402,7 @@ def test_manual_actions_unconfirmed_replay_during_maintenance(
             else:
                 refresh(page)
             expect(retry).to_be_enabled()
-            with write_gate(engine, exclusive=True):
+            with maintenance(engine):
                 with page.expect_response(
                     lambda response: response.url.endswith(endpoint) and response.request.method == "POST"
                 ) as blocked:
@@ -457,7 +466,7 @@ def test_score_rejection_refresh_failure_and_bound_retry(engine, tmp_path, brows
         refresh_options.click()
         selection.select_option(version)
 
-        with write_gate(engine, exclusive=True):
+        with maintenance(engine):
             with page.expect_response(
                 lambda r: r.url.endswith(api_path + "/score") and r.request.method == "POST"
             ) as blocked:
