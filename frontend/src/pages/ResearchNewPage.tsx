@@ -62,6 +62,7 @@ import DynamicWeightResearch, {
 } from "./DynamicWeightResearch";
 import MonthlyWeightResearch, {
   MONTHLY_WEIGHT_LABEL,
+  type MonthlyWeightDraft,
 } from "./MonthlyWeightResearch";
 
 export default function ResearchNewPage({
@@ -141,9 +142,7 @@ function ResearchForm({
   const [financialVersionChanged, setFinancialVersionChanged] = useState(false);
   const [refreshingFinancials, setRefreshingFinancials] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
-  const [monthly, setMonthly] = useState<
-    Pick<MonthlyWeightRequest, "name" | "backtest">
-  >({
+  const [monthly, setMonthly] = useState<MonthlyWeightDraft>({
     name: MONTHLY_WEIGHT_LABEL,
   });
   const [submitting, setSubmitting] = useState(false);
