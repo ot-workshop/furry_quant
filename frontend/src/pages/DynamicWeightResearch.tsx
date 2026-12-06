@@ -1,4 +1,13 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  useContext,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentPropsWithRef,
+} from "react";
 import {
   Alert,
   Button,
@@ -40,6 +49,14 @@ import {
 import "./monthlyWeightResearch.css";
 
 export const DYNAMIC_WEIGHT_LABEL = "动态权重对照";
+
+const HoldoutText = createContext("");
+
+function HoldoutInput(props: ComponentPropsWithRef<"input">) {
+  // The calendar can restore its committed value when Tab closes the popup.
+  // Keep the same text for display and validation until a valid date is chosen.
+  return <input {...props} value={useContext(HoldoutText)} />;
+}
 
 const RULE_FIELDS = [
   {
@@ -221,8 +238,7 @@ export default function DynamicWeightResearch({
   const [holdout, setHoldout] = useState(
     remembered?.holdout ?? seed?.holdout_start,
   );
-  const [invalidHoldoutInput, setInvalidHoldoutInput] = useState(false);
-  const [holdoutPickerVersion, setHoldoutPickerVersion] = useState(0);
+  const [holdoutDraft, setHoldoutDraft] = useState<string>();
   const catalog = useApiResource(formulaApi.list, []);
   useLayoutEffect(() => {
     try {
@@ -250,10 +266,16 @@ export default function DynamicWeightResearch({
   const eligibleHoldouts = selected.slice(1);
   const suggestedHoldout =
     selected[Math.max(1, Math.floor(selected.length * 0.75))];
-  const holdoutDate = holdout ?? suggestedHoldout;
+  const requestedHoldout = holdoutDraft ?? holdout;
+  const holdoutDate = requestedHoldout ?? suggestedHoldout;
+  const invalidHoldoutInput =
+    holdoutDate !== undefined && !eligibleHoldouts.includes(holdoutDate);
+  const calendarHoldout = invalidHoldoutInput
+    ? (holdout ?? suggestedHoldout)
+    : holdoutDate;
   const pickerDate = useMemo(
-    () => (holdoutDate ? dayjs(holdoutDate) : null),
-    [holdoutDate],
+    () => (calendarHoldout ? dayjs(calendarHoldout) : null),
+    [calendarHoldout],
   );
 
   if (!dynamic || !rules || !fixedOptions.snapshots.length)
@@ -268,12 +290,10 @@ export default function DynamicWeightResearch({
     );
 
   const holdoutInputError =
-    "请输入回测区间内、晚于回测开始的交易日（YYYY-MM-DD）。";
+    "请输入回测区间内、晚于回测开始的交易日（YYYY-MM-DD），或从日历选择。";
   const chooseHoldout = (date?: string) => {
-    if (invalidHoldoutInput && (date ?? suggestedHoldout) === holdoutDate)
-      setHoldoutPickerVersion((version) => version + 1);
     setHoldout(date);
-    setInvalidHoldoutInput(false);
+    setHoldoutDraft(undefined);
   };
   const patch = (change: Partial<FormState>) => {
     if (
@@ -333,8 +353,8 @@ export default function DynamicWeightResearch({
       day <= correctedEnd,
   );
   const correctedHoldout =
-    holdout && correctedRange.slice(1).includes(holdout)
-      ? holdout
+    requestedHoldout && correctedRange.slice(1).includes(requestedHoldout)
+      ? requestedHoldout
       : correctedRange[Math.max(1, Math.floor(correctedRange.length * 0.75))];
   const moveDates = Boolean(
     correctedStart &&
@@ -342,7 +362,8 @@ export default function DynamicWeightResearch({
       correctedHoldout &&
       (correctedStart !== form.start ||
         correctedEnd !== form.end ||
-        (holdout && correctedHoldout !== holdout)),
+        (requestedHoldout !== undefined &&
+          correctedHoldout !== requestedHoldout)),
   );
   const startIndex = dates.indexOf(form.start);
   const trainingStart = Math.max(
@@ -368,8 +389,6 @@ export default function DynamicWeightResearch({
     problems.push("最少共同有效训练日不能超过训练窗口。");
   if (!Number.isInteger(holding) || holding < 1 || holding > 252)
     problems.push("标签持有期须为 1 至 252 个交易日。");
-  if (holdout && !eligibleHoldouts.includes(holdout))
-    problems.push("留出起点须在回测区间内，且晚于回测开始。");
   const base = settings.request;
   const ready =
     base &&
@@ -404,7 +423,7 @@ export default function DynamicWeightResearch({
                 form,
                 rules,
                 holding,
-                holdout: holdoutDate,
+                holdout: calendarHoldout,
               }),
             );
           } catch {
@@ -487,44 +506,49 @@ export default function DynamicWeightResearch({
                 if (!(target instanceof HTMLInputElement)) return;
                 // The picker commits typed text on a separate keyboard action.
                 // Use the trading calendar before a direct click can submit.
-                const valid = eligibleHoldouts.includes(target.value);
-                setInvalidHoldoutInput(!valid);
-                if (valid) setHoldout(target.value);
+                if (eligibleHoldouts.includes(target.value)) {
+                  chooseHoldout(target.value);
+                } else {
+                  setHoldoutDraft(target.value);
+                }
               }}
             >
               留出起点
-              <DatePicker
-                key={holdoutPickerVersion}
-                id={`${id}-holdout`}
-                aria-label="留出起点"
-                aria-describedby={
-                  invalidHoldoutInput ? `${id}-holdout-error` : undefined
-                }
-                status={invalidHoldoutInput ? "error" : undefined}
-                preserveInvalidOnBlur
-                value={pickerDate}
-                disabledDate={(date, info) =>
-                  info.type === "date" &&
-                  !eligibleHoldouts.includes(date.format("YYYY-MM-DD"))
-                }
-                onChange={(date) => chooseHoldout(date?.format("YYYY-MM-DD"))}
-                cellRender={(date, info) => {
-                  // Selecting the current value does not emit onChange.
-                  if (
-                    invalidHoldoutInput &&
+              <HoldoutText.Provider value={holdoutDate ?? ""}>
+                <DatePicker
+                  components={{ input: HoldoutInput }}
+                  id={`${id}-holdout`}
+                  aria-label="留出起点"
+                  aria-describedby={
+                    invalidHoldoutInput ? `${id}-holdout-error` : undefined
+                  }
+                  aria-invalid={invalidHoldoutInput}
+                  status={invalidHoldoutInput ? "error" : undefined}
+                  preserveInvalidOnBlur
+                  value={pickerDate}
+                  disabledDate={(date, info) =>
                     info.type === "date" &&
-                    eligibleHoldouts.includes(holdoutDate ?? "") &&
-                    dayjs.isDayjs(date) &&
-                    date.format("YYYY-MM-DD") === holdoutDate
-                  )
-                    return (
-                      <div onClick={() => chooseHoldout(holdoutDate)}>
-                        {info.originNode}
-                      </div>
-                    );
-                  return info.originNode;
-                }}
-              />
+                    !eligibleHoldouts.includes(date.format("YYYY-MM-DD"))
+                  }
+                  onChange={(date) => chooseHoldout(date?.format("YYYY-MM-DD"))}
+                  cellRender={(date, info) => {
+                    // Selecting the current value does not emit onChange.
+                    if (
+                      invalidHoldoutInput &&
+                      info.type === "date" &&
+                      eligibleHoldouts.includes(calendarHoldout ?? "") &&
+                      dayjs.isDayjs(date) &&
+                      date.format("YYYY-MM-DD") === calendarHoldout
+                    )
+                      return (
+                        <div onClick={() => chooseHoldout(calendarHoldout)}>
+                          {info.originNode}
+                        </div>
+                      );
+                    return info.originNode;
+                  }}
+                />
+              </HoldoutText.Provider>
               {invalidHoldoutInput && (
                 <Typography.Text
                   id={`${id}-holdout-error`}
@@ -643,6 +667,9 @@ export default function DynamicWeightResearch({
             type="primary"
             ref={submitButton}
             disabled={!ready}
+            aria-describedby={
+              invalidHoldoutInput ? `${id}-holdout-error` : undefined
+            }
             loading={submitting}
             onClick={() =>
               ready &&

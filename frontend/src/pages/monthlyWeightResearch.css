@@ -4,10 +4,15 @@
   gap: 12px;
 }
 
-.monthly-weight-controls label {
+.monthly-weight-controls label,
+.monthly-weight-field {
   display: grid;
   gap: 4px;
   min-width: 0;
+}
+
+.monthly-weight-field {
+  align-content: start;
 }
 
 .monthly-weight-controls .ant-input-number {

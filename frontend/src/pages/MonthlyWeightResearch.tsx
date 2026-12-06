@@ -1,4 +1,5 @@
-import { Alert, Button, Card, Flex, Input, InputNumber, Select } from "antd";
+import { useId } from "react";
+import { Alert, Button, Card, Flex, Input, Select, Typography } from "antd";
 import type {
   MonthlyWeightOption,
   MonthlyWeightRequest,
@@ -6,6 +7,15 @@ import type {
 import "./monthlyWeightResearch.css";
 
 export const MONTHLY_WEIGHT_LABEL = "月度动态权重（合成试验）";
+
+type NumericField = "initial_cash" | "topk" | "n_drop";
+type BacktestOverrides = NonNullable<MonthlyWeightRequest["backtest"]>;
+
+export type MonthlyWeightDraft = {
+  name: string;
+  backtest?: Omit<BacktestOverrides, NumericField> &
+    Partial<Record<NumericField, number | null>>;
+};
 
 export default function MonthlyWeightResearch({
   option,
@@ -16,12 +26,13 @@ export default function MonthlyWeightResearch({
   error,
 }: {
   option: MonthlyWeightOption | undefined;
-  request: Pick<MonthlyWeightRequest, "name" | "backtest">;
-  onChange: (request: Pick<MonthlyWeightRequest, "name" | "backtest">) => void;
+  request: MonthlyWeightDraft;
+  onChange: (request: MonthlyWeightDraft) => void;
   onSubmit: (request: MonthlyWeightRequest) => void;
   submitting: boolean;
   error: string | null;
 }) {
+  const id = useId();
   const sample = option?.sample;
   if (!sample)
     return (
@@ -35,16 +46,57 @@ export default function MonthlyWeightResearch({
     );
 
   const backtest = { ...sample.backtest, ...request.backtest };
-  const valid =
-    request.name.trim().length > 0 &&
-    backtest.initial_cash > 0 &&
-    Number.isInteger(backtest.topk) &&
-    backtest.topk >= 2 &&
-    backtest.topk <= sample.stock_count &&
-    Number.isInteger(backtest.n_drop) &&
-    backtest.n_drop >= 0 &&
-    backtest.n_drop <= backtest.topk;
-  const update = (next: MonthlyWeightRequest["backtest"]) =>
+  const { initial_cash, topk, n_drop } = backtest;
+  const validTopk =
+    topk !== null &&
+    Number.isInteger(topk) &&
+    topk >= 2 &&
+    topk <= sample.stock_count;
+  const nameError = request.name.trim() ? null : "请输入研究名称。";
+  const numericFields = [
+    {
+      key: "initial_cash",
+      label: "初始资金（元）",
+      min: 0,
+      max: undefined,
+      step: "any",
+      error:
+        initial_cash === null || !(initial_cash > 0)
+          ? "请输入大于 0 元的初始资金。"
+          : null,
+    },
+    {
+      key: "topk",
+      label: "持股数",
+      min: 2,
+      max: sample.stock_count,
+      step: 1,
+      error: validTopk
+        ? null
+        : `请输入 2 至 ${sample.stock_count} 之间的整数。`,
+    },
+    {
+      key: "n_drop",
+      label: "每次换出上限",
+      min: 0,
+      max: validTopk ? topk : undefined,
+      step: 1,
+      error:
+        n_drop === null ||
+        !Number.isInteger(n_drop) ||
+        n_drop < 0 ||
+        (validTopk && n_drop > topk)
+          ? "请输入 0 至持股数之间的整数。"
+          : null,
+    },
+  ] as const;
+  const errors = [
+    ...(nameError ? [`${id}-name-error`] : []),
+    ...numericFields
+      .filter(({ error }) => error)
+      .map(({ key }) => `${id}-${key}-error`),
+  ];
+  const update = (next: MonthlyWeightDraft["backtest"]) =>
     onChange({ ...request, backtest: { ...request.backtest, ...next } });
 
   return (
@@ -66,44 +118,60 @@ export default function MonthlyWeightResearch({
           {sample.history_end}
         </div>
         <div className="monthly-weight-controls">
-          <label>
-            研究名称
+          <div className="monthly-weight-field">
+            <label htmlFor={`${id}-name`}>研究名称</label>
             <Input
+              id={`${id}-name`}
               maxLength={80}
               value={request.name}
+              aria-invalid={Boolean(nameError)}
+              aria-describedby={nameError ? `${id}-name-error` : undefined}
+              status={nameError ? "error" : undefined}
               onChange={(event) =>
                 onChange({ ...request, name: event.target.value })
               }
             />
-          </label>
-          <label>
-            初始资金（元）
-            <InputNumber
-              min={1}
-              value={backtest.initial_cash}
-              onChange={(value) => update({ initial_cash: value ?? 0 })}
-            />
-          </label>
-          <label>
-            持股数
-            <InputNumber
-              min={2}
-              max={sample.stock_count}
-              precision={0}
-              value={backtest.topk}
-              onChange={(value) => update({ topk: value ?? 0 })}
-            />
-          </label>
-          <label>
-            每次换出上限
-            <InputNumber
-              min={0}
-              max={backtest.topk}
-              precision={0}
-              value={backtest.n_drop}
-              onChange={(value) => update({ n_drop: value ?? 0 })}
-            />
-          </label>
+            {nameError && (
+              <Typography.Text
+                id={`${id}-name-error`}
+                type="danger"
+                role="status"
+              >
+                {nameError}
+              </Typography.Text>
+            )}
+          </div>
+          {numericFields.map(
+            ({ key, label, min, max, step, error: reason }) => (
+              <div key={key} className="monthly-weight-field">
+                <label htmlFor={`${id}-${key}`}>{label}</label>
+                <Input
+                  id={`${id}-${key}`}
+                  type="number"
+                  min={min}
+                  max={max}
+                  step={step}
+                  value={backtest[key] ?? ""}
+                  aria-invalid={Boolean(reason)}
+                  aria-describedby={reason ? `${id}-${key}-error` : undefined}
+                  status={reason ? "error" : undefined}
+                  onChange={(event) => {
+                    const value = event.target.valueAsNumber;
+                    update({ [key]: Number.isFinite(value) ? value : null });
+                  }}
+                />
+                {reason && (
+                  <Typography.Text
+                    id={`${id}-${key}-error`}
+                    type="danger"
+                    role="status"
+                  >
+                    {reason}
+                  </Typography.Text>
+                )}
+              </div>
+            ),
+          )}
           <label htmlFor="monthly-rebalance">
             调仓频率
             <Select
@@ -137,15 +205,25 @@ export default function MonthlyWeightResearch({
         <Flex>
           <Button
             type="primary"
-            disabled={!valid}
+            disabled={errors.length > 0}
+            aria-describedby={errors.length ? errors.join(" ") : undefined}
             loading={submitting}
-            onClick={() =>
+            onClick={() => {
+              if (errors.length > 0) return;
+              const { initial_cash, topk, n_drop, ...overrides } =
+                request.backtest ?? {};
               onSubmit({
-                ...request,
+                name: request.name,
                 weight_mode: "monthly",
                 sample_id: sample.id,
-              })
-            }
+                backtest: {
+                  ...overrides,
+                  ...(initial_cash != null && { initial_cash }),
+                  ...(topk != null && { topk }),
+                  ...(n_drop != null && { n_drop }),
+                },
+              });
+            }}
           >
             提交研究
           </Button>
