@@ -21,6 +21,7 @@ from finance_quant.application.formula_library import (
     validate_draft,
 )
 from finance_quant.application.formula_search import search_options, submit_search
+from finance_quant.application.pe_screen import SCREEN, retry_screen, screen_options, submit_screen
 from finance_quant.application.research_requests import _fields
 from finance_quant.persistence.formula_library import active_formulas, formula_history, publish_revision
 from finance_quant.research.factor_expression import expression_syntax
@@ -35,7 +36,10 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
 
     @router.get("/draft/status")
     def draft_status():
-        return {"available": inference is not None}
+        return {
+            "available": inference is not None,
+            **({"thinking_requested": True} if inference is not None and inference.thinking else {}),
+        }
 
     @router.post("/draft")
     async def generate_draft(request: Request):
@@ -90,6 +94,26 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
         if detail["result"] is None:
             raise HTTPException(409, "搜索结果尚未生成")
         return JSONResponse(detail, headers={"Content-Disposition": f'attachment; filename="{identifier}.json"'})
+
+    @router.get("/pe-screen/options")
+    def pe_screen_options():
+        return screen_options(service.data_root)
+
+    @router.get("/pe-screen/{identifier}/download")
+    def pe_screen_download(identifier: str):
+        try:
+            task = service.store.get(identifier)
+        except FileNotFoundError:
+            raise HTTPException(404, "筛选任务不存在") from None
+        if task["request"].get("formula_action") != SCREEN:
+            raise HTTPException(404, "筛选任务不存在")
+        result = (task["result"] or {}).get(SCREEN)
+        if task["status"] != "succeeded" or result is None:
+            raise HTTPException(409, "筛选结果尚未生成")
+        return JSONResponse(
+            {"task_id": task["id"], **result},
+            headers={"Content-Disposition": f'attachment; filename="{task["id"]}.json"'},
+        )
 
     @router.get("/syntax")
     def syntax():
@@ -195,6 +219,16 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
     @router.post("/search", status_code=202)
     async def search(request: Request):
         return await write(request, lambda connection, body, key: submit_search(connection, service, body, key))
+
+    @router.post("/pe-screen", status_code=202)
+    async def pe_screen(request: Request):
+        return await write(request, lambda connection, body, key: submit_screen(connection, service, body, key))
+
+    @router.post("/pe-screen/{identifier}/retry", status_code=202)
+    async def pe_screen_retry(identifier: str, request: Request):
+        return await write(
+            request, lambda connection, body, key: retry_screen(connection, service, identifier, body, key)
+        )
 
     @router.post("/preview", status_code=202)
     async def preview(request: Request):

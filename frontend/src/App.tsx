@@ -7,6 +7,7 @@ const DashboardPage = lazy(() => import("./pages/DashboardPage"));
 const ResearchNewPage = lazy(() => import("./pages/ResearchNewPage"));
 const FormulaLibraryPage = lazy(() => import("./pages/FormulaLibraryPage"));
 const FormulaHelpPage = lazy(() => import("./pages/FormulaHelpPage"));
+const PeScreenPage = lazy(() => import("./pages/PeScreenPage"));
 const FormulaSearchPage = lazy(() => import("./pages/FormulaSearchPage"));
 const ForwardRegistrationNewPage = lazy(
   () => import("./pages/ForwardRegistrationNewPage"),
@@ -52,7 +53,13 @@ function Page({
     case "formula-help":
       return <FormulaHelpPage />;
     case "formulas":
-    case "formula-from-text":
+    case "formula-from-text": {
+      if (route.section === "formula-from-text") {
+        const edit = route.search.get("screenEdit");
+        const screen = edit ?? route.search.get("screen");
+        if (screen)
+          return <PeScreenPage key={screen} id={screen} edit={Boolean(edit)} />;
+      }
       return (
         <FormulaLibraryPage
           id={route.section === "formulas" ? first : undefined}
@@ -64,6 +71,7 @@ function Page({
           }
         />
       );
+    }
     case "forward-registrations":
       if (first === "new") return <ForwardRegistrationNewPage />;
       return (

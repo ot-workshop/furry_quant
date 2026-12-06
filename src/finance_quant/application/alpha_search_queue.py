@@ -19,7 +19,7 @@ from finance_quant.data.financials import FinancialBinding, financial_root
 from finance_quant.data.market import freeze_market_snapshot, load_frozen_snapshot
 from finance_quant.data.validation_config import CrosscheckConfig
 from finance_quant.research.alpha_horizons import horizon_options
-from finance_quant.research.factor_expression import FIELDS, FINANCIAL_INPUTS
+from finance_quant.research.factor_expression import FINANCIAL_INPUTS, LEGACY_FIELDS
 from finance_quant.research.rolling_maturity import MIN_STOCKS, aware, signal_day
 from finance_quant.task_contracts import ALPHA_SEARCH_MODE, TaskConflict
 
@@ -70,7 +70,7 @@ def _default_folds(days):
 def _available_fields(market, financial):
     return [
         name
-        for name, columns in FIELDS.items()
+        for name, columns in LEGACY_FIELDS.items()
         if (bool(financial) if name in FINANCIAL_INPUTS else set(columns).issubset(market.columns))
     ]
 
@@ -171,7 +171,7 @@ def prepare_alpha_search(service, search):
     if (
         not isinstance(names, list)
         or not names
-        or any(not isinstance(name, str) or name not in FIELDS for name in names)
+        or any(not isinstance(name, str) or name not in LEGACY_FIELDS for name in names)
     ):
         raise ValueError("请选择可计算字段")
     if search["mode"] not in MODES:

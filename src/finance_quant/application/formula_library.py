@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from math import isfinite
 
+import pandas as pd
+
 from finance_quant.application.alpha_search_queue import sealed_alpha_candidate
 from finance_quant.application.formula_search import sealed_candidate, search_snapshot, verified_sample
 from finance_quant.application.manual_formula import (
@@ -30,9 +32,11 @@ from finance_quant.application.task_context import (
 )
 from finance_quant.configuration import BacktestConfig, DataConfig, ResearchConfig
 from finance_quant.data.market import load_frozen_snapshot
+from finance_quant.data.pe_observations import aware_timestamp, pe_date_column, pe_observation_reason, timestamp
 from finance_quant.data.validation_config import CrosscheckConfig
 from finance_quant.persistence.formula_library import active_revision, publish_revision
 from finance_quant.persistence.tasks import lock_submissions
+from finance_quant.research.factor_expression import OPERATION_VERSION, VALUATION_INPUTS
 from finance_quant.research.fundamentals import expression_financial_inputs, financial_provenance, fundamentals_for
 from finance_quant.research.manual_formula import MANUAL_FORMULA, ExpressionVersion, read_formula_version
 from finance_quant.research.market_factors import calculate_factor_values
@@ -46,10 +50,15 @@ FORMULA_MODES = {PREVIEW, RUN, REPLAY}
 ALPHA_SELECTION = ("alpha_task_id", "horizon_id", "fold", "formula_id")
 
 
-def validate_draft(expression) -> dict:
+def validate_draft(expression, *, sealed: ExpressionVersion | None = None) -> dict:
     if len(json.dumps(expression, ensure_ascii=False, allow_nan=False).encode("utf-8")) > 4096:
         raise ValueError("表达式不能超过 4 KiB")
-    version = ExpressionVersion.from_input({"operator": "expression", "expression": expression})
+    submitted = ExpressionVersion.from_input(
+        {"operator": "expression", "expression": expression}, strict_valuation=sealed is None
+    )
+    if sealed is not None and submitted.expression != sealed.expression:
+        raise ValueError("候选表达式与封存的公式版本不一致")
+    version = sealed or submitted
     return {
         "formula_id": version.id,
         "formula_version": version.as_dict(),
@@ -69,7 +78,7 @@ def _formula_name(name) -> str:
     return name.strip()
 
 
-def revision_document(document) -> dict:
+def revision_document(document, *, sealed: ExpressionVersion | None = None) -> dict:
     _fields(document, ("name", "expression"), ("revision", "source"), "公式")
     name = _formula_name(document["name"])
     source = document.get("source", "manual")
@@ -80,7 +89,7 @@ def revision_document(document) -> dict:
         "expression": document["expression"],
         "source": source,
         "removed": False,
-        **validate_draft(document["expression"]),
+        **validate_draft(document["expression"], sealed=sealed),
     }
 
 
@@ -104,7 +113,7 @@ def save_search_candidate(connection, service, document, key):
             raise TaskConflict("请先成功试算同一次搜索中的这个候选")
         verified_sample(service.data_root, source["sample"], check_quotes=True)
         return {
-            **revision_document({"name": name, "expression": expression}),
+            **revision_document({"name": name, "expression": expression}, sealed=version),
             "source": "template",
             "template_source": {**source, "preview_task_id": preview["id"]},
         }
@@ -121,15 +130,24 @@ def save_alpha_candidate(connection, service, document, key):
     def prepare():
         candidate, plan, source = sealed_alpha_candidate(connection, service, selection)
         preview = service.store.get(document["preview_task_id"], connection=connection)
-        output = (preview["result"] or {}).get("formula_preview", {})
-        if preview["status"] != "succeeded" or output.get("alpha_source") != source:
+        output = (preview["result"] or {}).get("formula_preview")
+        version = read_formula_version(candidate["formula_version"])
+        if not isinstance(version, ExpressionVersion) or version.id != selection["formula_id"]:
+            raise ValueError("候选表达式版本与封存公式编号不一致")
+        if (
+            preview["status"] != "succeeded"
+            or not output
+            or output.get("alpha_source") != source
+            or output.get("formula_id") != version.id
+        ):
             raise TaskConflict("请先成功试算这次搜索的候选")
         revision = revision_document(
             {
                 "name": name,
                 "expression": candidate["expression"],
                 "source": "model" if plan["mode"] == "transformer" else "manual",
-            }
+            },
+            sealed=version,
         )
         return {**revision, "alpha_source": {**source, "preview_task_id": preview["id"]}}
 
@@ -277,6 +295,22 @@ def _expression_factors(execution: dict) -> tuple[ExpressionVersion, FactorConfi
     return version, FactorConfig((FactorSpec(MANUAL_FORMULA, 1, formula_version=version),))
 
 
+def _valuation_preview_inputs(row, fields):
+    inputs = {}
+    cutoff = row.date.tz_localize("Asia/Shanghai") + pd.Timedelta(hours=18)
+    for field in sorted(fields):
+        value = float(row[field]) if pd.notna(row[field]) and isfinite(row[field]) else None
+        asof = timestamp(row.get(pe_date_column(row) if field == "pe_ttm" else f"{field}_asof"))
+        available = aware_timestamp(row.get(f"{field}_available_at"))
+        inputs[field] = {
+            "value": value,
+            "asof": asof.isoformat() if asof is not None else None,
+            "available_at": available.isoformat() if available is not None else None,
+            "eligible": pe_observation_reason(value, asof, available, row.date.date(), cutoff) is None,
+        }
+    return inputs
+
+
 def execute_formula_task(context: TaskContext, execution: dict) -> dict:
     mode = execution["mode"]
     if mode == REPLAY:
@@ -307,6 +341,18 @@ def execute_formula_task(context: TaskContext, execution: dict) -> dict:
         )
         dates = sorted(frame.date.unique())[-5:]
         fields = version.expression.financial_fields
+        valuation = (
+            version.expression.market_fields.intersection(VALUATION_INPUTS)
+            if version.operation_version == OPERATION_VERSION
+            else frozenset()
+        )
+        value_field = version.expression.args[0] if version.expression.operator == "neg" else version.expression
+        value_unit = None
+        if value_field.operator == "field":
+            if value_field.value in {"roe_ttm", "roa_ttm"}:
+                value_unit = "ratio"
+            elif value_field.value in {"ttm_net_profit", "total_mv"}:
+                value_unit = "cny"
         rows = [
             {
                 "date": row.date.strftime("%Y-%m-%d"),
@@ -316,6 +362,7 @@ def execute_formula_task(context: TaskContext, execution: dict) -> dict:
                 if isinstance(row.expression_reason_manual_formula, str)
                 else None,
                 **({"financial_inputs": expression_financial_inputs(row, fields)} if fields else {}),
+                **({"valuation_inputs": _valuation_preview_inputs(row, valuation)} if valuation else {}),
             }
             for _, row in frame.loc[frame.date.isin(dates)].sort_values(["date", "instrument"]).iterrows()
         ]
@@ -323,6 +370,7 @@ def execute_formula_task(context: TaskContext, execution: dict) -> dict:
             "formula_id": version.id,
             "data_version": manifest["id"],
             "rows": rows,
+            **({"value_unit": value_unit} if value_unit else {}),
             **financial_provenance(binding, factors),
         }
         if source:

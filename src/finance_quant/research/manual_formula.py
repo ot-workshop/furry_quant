@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from finance_quant.checksums import canonical_json_sha256
-from finance_quant.research.factor_expression import Expression, parse_expression
+from finance_quant.research.factor_expression import OPERATION_VERSION, VALUATION_INPUTS, Expression, parse_expression
 
 MANUAL_FORMULA = "manual_formula"
 PRICE_RETURN_VERSION = "price-return-v1"
@@ -58,18 +58,32 @@ class FormulaVersion:
 @dataclass(frozen=True)
 class ExpressionVersion:
     expression: Expression
+    strict_valuation: bool = False
+
+    @property
+    def operation_version(self) -> str:
+        return OPERATION_VERSION if self.strict_valuation else self.expression.operation_version
 
     @classmethod
-    def from_input(cls, document: dict[str, Any]) -> ExpressionVersion:
+    def _with_valuation_version(cls, expression: Expression) -> ExpressionVersion:
+        return cls(
+            expression,
+            expression.operation_version != OPERATION_VERSION
+            and bool(expression.logical_fields.intersection(VALUATION_INPUTS)),
+        )
+
+    @classmethod
+    def from_input(cls, document: dict[str, Any], *, strict_valuation: bool = False) -> ExpressionVersion:
         if set(document) != {"operator", "expression"} or document["operator"] != "expression":
             raise ValueError("An expression formula requires exactly operator and expression")
-        return cls(parse_expression(document["expression"]))
+        expression = parse_expression(document["expression"])
+        return cls._with_valuation_version(expression) if strict_valuation else cls(expression)
 
     def _content(self) -> dict[str, Any]:
         return {
             "family": MANUAL_FORMULA,
             "schema_version": 2,
-            "operation_version": self.expression.operation_version,
+            "operation_version": self.operation_version,
             "operator": "expression",
             "expression": self.expression.as_list(),
         }
@@ -95,8 +109,12 @@ def parse_formula(document: Any) -> ManualVersion:
 def read_formula_version(document: Any) -> ManualVersion:
     if not isinstance(document, dict) or document.get("operator") != "expression":
         return FormulaVersion.from_record(document)
-    version = ExpressionVersion(
-        parse_expression(document.get("expression"), operation_version=document.get("operation_version"))
+    recorded = document.get("operation_version")
+    expression = parse_expression(document.get("expression"), operation_version=recorded)
+    version = (
+        ExpressionVersion._with_valuation_version(expression)
+        if recorded == OPERATION_VERSION
+        else ExpressionVersion(expression)
     )
     if canonical_json_sha256(document) != canonical_json_sha256(version.as_dict()):
         raise ValueError("Expression version or checksum mismatch")

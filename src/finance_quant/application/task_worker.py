@@ -32,6 +32,7 @@ from finance_quant.application.forward_score import run_forward_score
 from finance_quant.application.forward_verification import run_forward_verification
 from finance_quant.application.mixed_research import BOUND_FACTORS, read_bound_factors
 from finance_quant.application.monthly_weight_tasks import run_monthly_weight_task
+from finance_quant.application.pe_screen import SCREEN, execute_screen
 from finance_quant.application.real_workflow import run_configured
 from finance_quant.application.research_requests import request_config, validate_research_data
 from finance_quant.application.task_context import (
@@ -204,6 +205,8 @@ def run_task(
                 result = run_monthly_weight_task(context, task["request"], task["execution"])
             elif task["execution"]["mode"] == DYNAMIC_WEIGHT_MODE:
                 result = run_dynamic_weight_task(context, task["request"], task["execution"])
+            elif task["execution"]["mode"] == SCREEN:
+                result = execute_screen(context, task["execution"])
             elif task["execution"]["mode"] in FORMULA_MODES:
                 result = execute_formula_task(context, task["execution"])
             elif task["execution"]["mode"] in {"index_warehouse", "market_warehouse"}:

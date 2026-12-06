@@ -481,6 +481,7 @@ function FormulaEditor({
               {...draft}
               editorText={text}
               editorBusy={Boolean(busy)}
+              readOnly={readOnly}
               apply={(draft) => {
                 setText(draft);
                 setOrigin("model");

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from finance_quant.application.research_requests import _fields
 from finance_quant.checksums import canonical_json_sha256, sha256_text
-from finance_quant.research.factor_expression import FIELDS, expression_syntax
+from finance_quant.research.factor_expression import LEGACY_FIELDS, expression_syntax
 from finance_quant.research.manual_formula import ExpressionVersion
 from finance_quant.task_contracts import TaskConflict
 
@@ -60,7 +60,7 @@ def reference_catalog():
             for index, text in enumerate(paragraphs, 1)
             if len(text) <= 2200
         )
-    syntax = expression_syntax()
+    syntax = expression_syntax(strict_valuation=False)
     version = canonical_json_sha256(syntax)
     source = PUBLIC_SOURCE + "src/finance_quant/research/factor_expression.py"
     citations.extend(
@@ -157,8 +157,8 @@ def propose_seeds(document):
         or type(autonomous) is not bool
         or not isinstance(fields, list)
         or not fields
-        or len(fields) > len(FIELDS)
-        or any(not isinstance(field, str) or field not in FIELDS for field in fields)
+        or len(fields) > len(LEGACY_FIELDS)
+        or any(not isinstance(field, str) or field not in LEGACY_FIELDS for field in fields)
     ):
         raise ValueError("请说明研究意图并选择实际可计算字段")
     terms = re.findall(r"[a-z_0-9]+|[\u3040-\u30ff\u3400-\u9fff]+", intent.casefold())
