@@ -14,12 +14,81 @@ from test_formula_library_browser import engine as engine
 from test_formula_library_browser import formula_sample_id as formula_sample_id
 from test_formula_library_browser import library as library
 
+from finance_quant.application import alpha_search_queue
 from finance_quant.persistence.schema import formula_revision, research_run, research_task
 from support.formula_inference import MEAN_FORMULA, MEAN_IDEA, RETURN_FORMULA, RETURN_IDEA, ModelReply, inference_server
+from support.monthly_weights_fixture import create_fixture
 
 pytestmark = pytest.mark.skipif(os.environ.get("FINANCE_QUANT_TEST_POSTGRES") != "1", reason="isolated PostgreSQL")
 FORMULAS = "/api/v1/formulas"
 FROM_TEXT = "/factor-build/from-text"
+
+
+def test_transformer_submission_keeps_device_budget_and_both_seed_sources(
+    engine, library, tmp_path, browser, monkeypatch
+):
+    client, *_ = library
+    data, _ = create_fixture(tmp_path / "alpha-market")
+    # Make the form portable without replacing option discovery, validation, or task persistence.
+    monkeypatch.setattr(
+        alpha_search_queue, "transformer_binding", lambda device: {"device": device, "engine": "browser-test-model"}
+    )
+    saved = client.post(
+        FORMULAS,
+        json={"name": "库中滞后因子", "expression": ["lag", ["field", "close"], 2]},
+        headers={"Idempotency-Key": "browser-transformer-seed"},
+    )
+    assert saved.status_code == 201, saved.text
+    with (
+        inference_server({MEAN_IDEA: ModelReply.draft("rolling_mean(close, 3)", "lower")}) as (inference, received),
+        serve(engine, tmp_path, data_root=data, formula_inference=inference) as origin,
+        browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True) as context,
+    ):
+        page = context.new_page()
+        endpoint = FORMULAS + "/alpha-search"
+        page.goto(origin + "/factor-build/generate?mode=transformer")
+        batch = page.get_by_role("spinbutton", name="每批抽样公式数")
+        updates = page.get_by_role("spinbutton", name="每档每折更新次数")
+        expect(batch).to_have_value("1024")
+        expect(updates).to_have_value("400")
+        expect(page.get_by_role("radio", name="CPU")).to_be_checked()
+        page.get_by_text("GPU", exact=True).click()
+        expect(page.get_by_role("radio", name="GPU")).to_be_checked()
+        batch.fill("32")
+        updates.fill("2")
+
+        page.get_by_role("combobox", name="从公式库挑选种子").click()
+        page.get_by_text("库中滞后因子 · v1", exact=True).click()
+        button(page, "加入所选公式").click()
+        page.get_by_text("大模型生成种子", exact=True).click()
+        page.get_by_role("textbox", name="研究想法", exact=True).fill(MEAN_IDEA)
+        button(page, "生成草稿").click()
+        button(page, "将草稿加入种子").click()
+        assert len(received) == 1
+        expect(page.get_by_text("种子 2 条", exact=False)).to_be_visible()
+
+        with page.expect_response(
+            lambda reply: reply.url.endswith(endpoint) and reply.request.method == "POST"
+        ) as sent:
+            button(page, "开始搜索").click()
+        assert sent.value.status == 202, sent.value.text()
+        body = sent.value.request.post_data_json
+        assert sent.value.request.header_value("idempotency-key")
+        assert body["mode"] == "transformer" and body["device"] == "cuda"
+        assert body["training"] == {"batch_size": 32, "updates_per_fold": 2}
+        assert body["seeds"] == [saved.json()["expression"], MEAN_FORMULA]
+        assert "close" in body["fields"] and body["snapshot_id"] == "monthly-weights-fixture-baseline"
+        task_id = sent.value.json()["id"]
+        persisted = client.get(f"{endpoint}/{task_id}")
+        assert persisted.status_code == 200, persisted.text
+        state = persisted.json()
+        assert state["task"]["status"] == "queued"
+        assert state["plan"] == body
+        assert state["bindings"]["seeds"] == body["seeds"]
+        assert state["bindings"]["model"]["device"] == "cuda"
+        assert state["bindings"]["training"] == body["training"]
+        page.get_by_text("冻结计划", exact=True).click()
+        expect(page.get_by_text("GPU · 每折 32 条／批 × 2 次")).to_be_visible()
 
 
 def storage_counts(engine):

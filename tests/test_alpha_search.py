@@ -154,6 +154,38 @@ def test_batch_reward_matches_reference_ranking(formula, seed):
         assert actual == pytest.approx(expected, abs=1e-12)
 
 
+def test_batch_reward_follows_independent_ranks_and_label_direction():
+    sessions = pd.bdate_range("2025-06-03", periods=3)
+    codes = [f"SH60080{i}" for i in range(5)]
+    label_ranks = [2, 5, 1, 3, 4]
+    market = pd.DataFrame(
+        [
+            {"instrument": code, "date": day, "close": float(10 + rank), "is_suspended": False, "adj_factor": 1.0}
+            for day in sessions
+            for rank, code in enumerate(codes, start=1)
+        ]
+    )
+    labels = [
+        {"instrument": code, "date": day.strftime("%Y-%m-%d"), "forward_return": rank / 100, "label_exclusion": None}
+        for day in sessions
+        for code, rank in zip(codes, label_ranks, strict=True)
+    ]
+    squared_differences = sum((i - rank) ** 2 for i, rank in enumerate(label_ranks, start=1))
+    expected = 1 - 6 * squared_differences / (len(codes) * (len(codes) ** 2 - 1))
+    assert expected != 0
+    batch = BatchRewards(market, sessions, codes, sessions[-1], ["close"], labels, None, min_days=2)
+    reversed_labels = [{**row, "forward_return": -row["forward_return"]} for row in labels]
+    reversed_batch = BatchRewards(market, sessions, codes, sessions[-1], ["close"], reversed_labels, None, min_days=2)
+    price = search._version("close", {"close"}).expression
+    inverse = search._version("-close", {"close"}).expression
+    constant = search._version("close - close", {"close"}).expression
+
+    assert batch.reward(price) == pytest.approx(expected)
+    assert batch.reward(inverse) == pytest.approx(-expected)
+    assert reversed_batch.reward(price) == pytest.approx(-expected)
+    assert batch.reward(constant) is None
+
+
 def test_seed_admission_distinguishes_logical_and_physical_fields(monkeypatch):
     sessions = pd.bdate_range("2024-01-02", periods=21)
     market = pd.DataFrame(columns=["close", "adj_factor"])
