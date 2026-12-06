@@ -3,6 +3,11 @@ import { request } from "./http";
 import type { AlphaSearchResearchTask } from "./research";
 
 export type AlphaMode = "template" | "mutation" | "transformer";
+export type AlphaDevice = "cpu" | "cuda";
+export interface AlphaTraining {
+  batch_size: number;
+  updates_per_fold: number;
+}
 export type AlphaPeriod = [string, string];
 
 export interface AlphaFold {
@@ -18,12 +23,14 @@ export interface AlphaSearchRequest {
   financial_version?: string | null;
   codes: string[];
   fields: string[];
-  seeds: string[];
+  seeds: FormulaInput[];
   folds: AlphaFold[];
   horizon_ids: string[];
   candidate_count: number;
   fold_seconds: number;
   total_seconds: number;
+  device?: AlphaDevice;
+  training?: AlphaTraining;
 }
 
 interface AlphaModeOption {
@@ -50,6 +57,11 @@ interface AlphaSearchOptions {
   modes: AlphaModeOption[];
   snapshots: AlphaSnapshot[];
   horizons: { id: string; label: string; unit: string; count: number }[];
+  transformer?: {
+    devices: Record<AlphaDevice, boolean>;
+    defaults: AlphaTraining;
+    limits: Record<keyof AlphaTraining, [number, number]>;
+  };
   limits: {
     min_codes: number;
     max_codes: number;
@@ -87,9 +99,27 @@ export interface AlphaCandidate {
   reason?: string | null;
   message?: string;
   training?: AlphaDiagnostics;
+  validation_individual?: AlphaDiagnostics;
   operator?: string | null;
   parent_id?: string | null;
-  model_evidence?: { tokens: number[]; response_sha256: string };
+  model_evidence?: {
+    tokens: number[];
+    response_sha256: string;
+    updates_before?: number;
+    initial_weights_sha256?: string;
+    weights_sha256?: string;
+    batch?: number;
+    training_reward?: number;
+    seed_formula_ids?: string[];
+    feedback?: {
+      reward: number | null;
+      baseline: number;
+      advantage: number;
+      loss: number;
+      updates: number;
+      weights_sha256: string;
+    } | null;
+  };
   can_preview?: boolean;
 }
 
@@ -133,6 +163,23 @@ export interface AlphaFoldResult {
   validation?: Record<string, AlphaDiagnostics>;
   winner?: string | null;
   holdout?: AlphaHoldout | null;
+  training?: AlphaTraining & {
+    optimizer_steps: number;
+    samples: number;
+    elapsed_seconds: number;
+    reward_seconds: number;
+    model_seconds: number;
+    device_name?: string;
+    parameter_device?: string;
+    gradient_device?: string;
+    peak_cuda_bytes?: number;
+    seeds?: {
+      formula_id: string;
+      training_reward: number | null;
+      logit_prior: number;
+      used_in_samples: number;
+    }[];
+  };
 }
 
 export interface AlphaHorizonResult {

@@ -4,8 +4,15 @@ from __future__ import annotations
 
 from functools import partial
 
-from finance_quant.application.alpha_search import BUDGET_LIMITS, MODES, freeze_alpha_search, run_alpha_search
-from finance_quant.application.alpha_search_model import transformer_binding, transformer_proposer
+from finance_quant.application.alpha_search import (
+    BUDGET_LIMITS,
+    DEFAULT_TRAINING,
+    MODES,
+    TRAINING_LIMITS,
+    freeze_alpha_search,
+    run_alpha_search,
+)
+from finance_quant.application.alpha_search_model import DEVICES, transformer_binding, transformer_proposer
 from finance_quant.application.research_requests import (
     _fields,
     financial_summary,
@@ -77,7 +84,7 @@ def _available_fields(market, financial):
 
 def alpha_search_options(service):
     financial = financial_summary(service.data_root)
-    model = transformer_binding()
+    devices = {device: transformer_binding(device) is not None for device in DEVICES}
     snapshots = []
     for identifier, (market, _, calendar, manifest) in snapshot_registry(service.data_root).items():
         if (
@@ -110,15 +117,20 @@ def alpha_search_options(service):
         "modes": [
             {
                 "id": mode,
-                "available": mode != "transformer" or model is not None,
-                "reason": "此实例尚未配置 CPU Transformer 运行环境"
-                if mode == "transformer" and model is None
+                "available": mode != "transformer" or any(devices.values()),
+                "reason": "此实例尚未配置 CPU 或 CUDA Transformer 运行环境"
+                if mode == "transformer" and not any(devices.values())
                 else None,
             }
             for mode in MODES
         ],
         "snapshots": snapshots,
         "horizons": horizon_options(),
+        "transformer": {
+            "devices": devices,
+            "defaults": DEFAULT_TRAINING,
+            "limits": {key: list(value) for key, value in TRAINING_LIMITS.items()},
+        },
         "limits": {
             "min_codes": MIN_STOCKS,
             "max_codes": MAX_STOCKS,
@@ -128,7 +140,7 @@ def alpha_search_options(service):
 
 
 def _request(search):
-    _fields(search, REQUEST_FIELDS, ("financial_version",), label="自动因子搜索")
+    _fields(search, REQUEST_FIELDS, ("financial_version", "device", "training"), label="自动因子搜索")
     return {"name": "自动因子搜索", "formula_action": ALPHA_SEARCH_MODE, "parameters": search}
 
 
@@ -176,9 +188,20 @@ def prepare_alpha_search(service, search):
         raise ValueError("请选择可计算字段")
     if search["mode"] not in MODES:
         raise ValueError("请选择搜索方式")
-    model = transformer_binding() if search["mode"] == "transformer" else None
-    if search["mode"] == "transformer" and model is None:
-        raise ValueError("此实例尚未配置 CPU Transformer 运行环境")
+    if search["mode"] == "transformer":
+        device = search.get("device", "cpu")
+        if device not in DEVICES:
+            raise ValueError("Transformer 设备须为 CPU 或 GPU")
+        model = transformer_binding(device)
+        if model is None:
+            raise ValueError(f"当前环境无法在 {'GPU（CUDA）' if device == 'cuda' else 'CPU'} 上运行 Transformer")
+        training = search.get("training", DEFAULT_TRAINING)
+        if training is None:
+            raise ValueError("请提供 Transformer 批次训练设置")
+    else:
+        if "device" in search or "training" in search:
+            raise ValueError("批次训练与设备选择仅适用于 Transformer")
+        model, training = None, None
     raw_folds = search["folds"]
     if not isinstance(raw_folds, list) or len(raw_folds) != 2:
         raise ValueError("请输入两折研究区间")
@@ -235,6 +258,7 @@ def prepare_alpha_search(service, search):
         field_names=names,
         seeds=search["seeds"],
         model=model,
+        training=training,
     )
     return request, {"mode": ALPHA_SEARCH_MODE, "plan": plan, "source_snapshot": parent.binding()}
 
@@ -309,8 +333,8 @@ def execute_alpha_search(context: TaskContext, execution: dict, *, cancelled=Non
         else None
     )
     config = _config(frozen, context.runs_root, BacktestConfig(**plan["portfolio"]), financial)
-    if plan["mode"] == "transformer" and transformer_binding() != plan["model"]:
-        raise ValueError("CPU Transformer 版本已变更，请重新提交")
+    if plan["mode"] == "transformer" and transformer_binding(plan["model"].get("device", "cpu")) != plan["model"]:
+        raise ValueError("Transformer 设备或运行版本已变更，请重新提交")
     dataset = register_snapshot_dataset(
         frozen.root,
         {"data": execution.get("source_snapshot", plan["snapshot"])},

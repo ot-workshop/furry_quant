@@ -28,7 +28,7 @@ import {
   forwardRegistrationsApi,
   type ForwardSource,
 } from "../api/forwardRegistrations";
-import type { SavedFormula } from "../api/formulas";
+import { expressionText, type SavedFormula } from "../api/formulas";
 import { describeError, newIdempotencyKey } from "../api/http";
 import { navigate, paths, useReturnFocus } from "../app/routes";
 import {
@@ -45,14 +45,14 @@ import "./formulaLibrary.css";
 
 const BUDGETS = [
   { id: "max_rounds", label: "最多轮次", max: 20, min: 1 },
-  { id: "max_proposals", label: "最多候选提议", max: 6400, min: 1 },
-  { id: "max_model_calls", label: "最多模型提议", max: 6400, min: 0 },
+  { id: "max_proposals", label: "最多候选提议", max: 100_000_000, min: 1 },
+  { id: "max_model_calls", label: "最多模型提议", max: 100_000_000, min: 0 },
   { id: "max_search_seconds", label: "总搜索时间（秒）", max: 36000, min: 1 },
 ] as const;
 const DEFAULTS: SessionBudget = {
   max_rounds: 2,
-  max_proposals: 120,
-  max_model_calls: 120,
+  max_proposals: 1_638_400,
+  max_model_calls: 1_638_400,
   max_search_seconds: 3600,
 };
 const STAGES: Record<string, string> = {
@@ -482,7 +482,7 @@ function RoundEditor({
             <ul>
               {confirm.seeds.map((seed, index) => (
                 <li key={index}>
-                  <code>{seed}</code>
+                  <code>{expressionText(seed)}</code>
                 </li>
               ))}
             </ul>

@@ -19,7 +19,7 @@ from finance_quant.task_contracts import TaskConflict, submission_fingerprint
 
 SESSION_VERSION = "alpha-session-v1"
 ROUND_VERSION = "alpha-round-v1"
-LIMITS = {"max_rounds": 20, "max_proposals": 6400, "max_model_calls": 6400, "max_search_seconds": 36000}
+LIMITS = {"max_rounds": 20, "max_proposals": 100_000_000, "max_model_calls": 100_000_000, "max_search_seconds": 36000}
 ACTIVE_TASK_STATES = {"queued", "running"}
 
 
@@ -66,7 +66,11 @@ def _check_replay(row, digest):
 
 
 def _reservation(plan):
-    proposals = len(plan["horizon_ids"]) * len(plan["folds"]) * plan["budget"]["candidates_per_fold"]
+    folds = len(plan["horizon_ids"]) * len(plan["folds"])
+    training = plan.get("training")
+    proposals = folds * (
+        training["batch_size"] * training["updates_per_fold"] if training else plan["budget"]["candidates_per_fold"]
+    )
     return {
         "max_rounds": 1,
         "max_proposals": proposals,

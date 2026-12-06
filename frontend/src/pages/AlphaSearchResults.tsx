@@ -39,12 +39,16 @@ const STATES: Record<string, string> = {
 const REASONS: Record<string, string> = {
   insufficient_mature_labels: "成熟标签不足",
   insufficient_training_coverage: "训练样本不足",
+  insufficient_validation_coverage: "单独验证的有效 Rank IC 日期不足",
   insufficient_common_validation: "共同验证样本不足",
+  no_qualified_validation_candidates: "没有候选通过单独验证",
+  nonpositive_validation_rank_ic: "验证平均 Rank IC 未大于 0",
   insufficient_holdout_coverage: "留出样本不足",
   no_evaluated_candidates: "没有通过计算的候选",
   duplicate_formula: "与本折已有候选重复",
   invalid_candidate: "候选表达式无效",
   budget_exhausted: "达到折次时间预算",
+  training_budget_exhausted: "Transformer 训练达到时间预算",
   total_budget_exhausted: "达到总时间预算",
   model_unavailable: "模型不可用",
   proposal_source_failed: "模型提议进程未能完成",
@@ -142,9 +146,48 @@ export function AlphaSearchResults({
             return (
               <div className="alpha-fold" key={fold.fold}>
                 <FoldSummary fold={fold} holdout={holdout} sealed={sealed} />
+                {fold.training ? (
+                  <p>
+                    {fold.training.device_name ??
+                      fold.training.parameter_device}{" "}
+                    · 抽样 {fold.training.samples.toLocaleString("zh-CN")} 条 ·
+                    更新 {fold.training.optimizer_steps} /{" "}
+                    {fold.training.updates_per_fold} 次 · 训练{" "}
+                    {formatNumber(fold.training.elapsed_seconds, 2)} 秒
+                    {fold.training.gradient_device
+                      ? ` · 梯度设备 ${fold.training.gradient_device}`
+                      : ""}
+                  </p>
+                ) : null}
                 <details className="formula-search-evidence">
                   <summary>第 {fold.fold} 折详情</summary>
                   <FoldEvidence fold={fold} />
+                  {fold.training?.seeds?.length ? (
+                    <details>
+                      <summary>种子参与训练记录</summary>
+                      <ul>
+                        {fold.training.seeds.map((seed, index) => {
+                          const expression = fold.attempts?.find(
+                            (candidate) =>
+                              candidate.formula_id === seed.formula_id,
+                          )?.expression;
+                          return (
+                            <li key={index}>
+                              <code>
+                                {expression
+                                  ? expressionText(expression)
+                                  : seed.formula_id}
+                              </code>
+                              {" · "}训练 Rank IC {metric(seed.training_reward)}
+                              {" · "}被{" "}
+                              {seed.used_in_samples.toLocaleString("zh-CN")}{" "}
+                              条采样公式使用
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </details>
+                  ) : null}
                   {fold.attempts?.map((candidate) => {
                     const selection = candidate.formula_id
                       ? {
@@ -189,6 +232,41 @@ export function AlphaSearchResults({
                             <p>
                               令牌 {candidate.model_evidence.tokens.join("、")}
                             </p>
+                            {candidate.model_evidence.batch ? (
+                              <p>
+                                来自第 {candidate.model_evidence.batch} 批 ·
+                                训练奖励{" "}
+                                {metric(
+                                  candidate.model_evidence.training_reward,
+                                )}
+                              </p>
+                            ) : null}
+                            {candidate.model_evidence.updates_before !==
+                            undefined ? (
+                              <p>
+                                本次提议使用已更新{" "}
+                                {candidate.model_evidence.updates_before}{" "}
+                                次的权重
+                                {candidate.model_evidence.feedback
+                                  ? `，反馈后累计更新 ${candidate.model_evidence.feedback.updates} 次`
+                                  : ""}
+                              </p>
+                            ) : null}
+                            {candidate.model_evidence.feedback ? (
+                              <p>
+                                训练奖励{" "}
+                                {candidate.model_evidence.feedback.reward ===
+                                null
+                                  ? "无有效训练奖励，施加惩罚"
+                                  : metric(
+                                      candidate.model_evidence.feedback.reward,
+                                    )}
+                                {" · "}策略梯度系数{" "}
+                                {metric(
+                                  candidate.model_evidence.feedback.advantage,
+                                )}
+                              </p>
+                            ) : null}
                             <p>
                               响应摘要{" "}
                               <code>
@@ -206,10 +284,20 @@ export function AlphaSearchResults({
                             训练 <Diagnostics values={candidate.training} />
                           </p>
                         ) : null}
+                        {candidate.validation_individual ? (
+                          <p>
+                            单独验证{" "}
+                            <Diagnostics
+                              values={candidate.validation_individual}
+                            />
+                          </p>
+                        ) : null}
                         {candidate.formula_id &&
                         fold.validation?.[candidate.formula_id] ? (
                           <p>
-                            验证{" "}
+                            {candidate.validation_individual
+                              ? "共同样本验证"
+                              : "验证"}{" "}
                             <Diagnostics
                               values={fold.validation[candidate.formula_id]}
                             />

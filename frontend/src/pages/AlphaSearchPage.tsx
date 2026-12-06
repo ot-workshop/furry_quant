@@ -1,18 +1,30 @@
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type FormEvent,
   type ReactNode,
 } from "react";
-import { Alert, Button, Card, Flex, Input, InputNumber, Select } from "antd";
+import {
+  Alert,
+  Button,
+  Card,
+  Flex,
+  Input,
+  InputNumber,
+  Segmented,
+  Select,
+} from "antd";
 import {
   alphaSearchApi,
+  type AlphaDevice,
   type AlphaMode,
   type AlphaSearchRequest,
   type AlphaSnapshot,
 } from "../api/alphaSearch";
 import { describeError, newIdempotencyKey } from "../api/http";
+import { expressionText, type FormulaInput } from "../api/formulas";
 import { focusNavigationHeading, navigate, paths } from "../app/routes";
 import {
   AppLink,
@@ -23,6 +35,7 @@ import {
 } from "../components/ui";
 import { useApiResource } from "../hooks/useApiResource";
 import { AlphaSearchResults } from "./AlphaSearchResults";
+import AlphaSeedSources, { seedLine, seedsFromText } from "./AlphaSeedSources";
 
 export const ALPHA_MODES: Record<AlphaMode, string> = {
   template: "固定模板",
@@ -181,6 +194,25 @@ function AlphaParameters({
   available: boolean;
 }) {
   const { limits, horizons } = options;
+  const deviceLabel = useId();
+  const trainingOptions = options.transformer;
+  const batchEnabled = mode === "transformer" && !!trainingOptions;
+  const [device, setDevice] = useState<AlphaDevice>(
+    initial?.device ??
+      (trainingOptions?.devices.cpu === false && trainingOptions.devices.cuda
+        ? "cuda"
+        : "cpu"),
+  );
+  const [batchSize, setBatchSize] = useState(
+    initial?.training?.batch_size ??
+      trainingOptions?.defaults.batch_size ??
+      1024,
+  );
+  const [updates, setUpdates] = useState(
+    initial?.training?.updates_per_fold ??
+      trainingOptions?.defaults.updates_per_fold ??
+      400,
+  );
   const [codes, setCodes] = useState(
     initial
       ? initial.codes.filter((code) => snapshot.codes.includes(code))
@@ -191,7 +223,9 @@ function AlphaParameters({
       ? initial.fields.filter((field) => snapshot.fields.includes(field))
       : snapshot.fields,
   );
-  const [seeds, setSeeds] = useState(initial?.seeds.join("\n") ?? "");
+  const [seeds, setSeeds] = useState(
+    initial?.seeds.map(seedLine).join("\n") ?? "",
+  );
   const [selectedHorizon, setSelectedHorizon] = useState(
     initial?.horizon_ids.length === 5
       ? "all"
@@ -199,10 +233,12 @@ function AlphaParameters({
   );
   const [folds, setFolds] = useState(initial?.folds ?? snapshot.defaults);
   const [candidateCount, setCandidateCount] = useState(
-    initial?.candidate_count ?? Math.min(6, limits.candidate_count),
+    initial?.candidate_count ??
+      Math.min(mode === "transformer" ? 24 : 6, limits.candidate_count),
   );
   const [foldSeconds, setFoldSeconds] = useState(
-    initial?.fold_seconds ?? Math.min(180, limits.fold_seconds),
+    initial?.fold_seconds ??
+      Math.min(batchEnabled ? 600 : 180, limits.fold_seconds),
   );
   const [totalSeconds, setTotalSeconds] = useState(
     initial?.total_seconds ??
@@ -224,6 +260,20 @@ function AlphaParameters({
       ? horizons.map((row) => row.id)
       : [selectedHorizon];
   const planned = horizonIds.length * folds.length * foldSeconds;
+  const seedList = seedsFromText(seeds);
+  const modelSlots = Math.max(0, candidateCount - seedList.length);
+  function appendSeeds(items: FormulaInput[]) {
+    setSeeds((current) => {
+      const lines = new Map(
+        seedsFromText(current).map((seed) => [
+          expressionText(seed),
+          seedLine(seed),
+        ]),
+      );
+      for (const seed of items) lines.set(expressionText(seed), seedLine(seed));
+      return Array.from(lines.values()).join("\n");
+    });
+  }
   function updatePeriod(
     index: number,
     phase: (typeof PERIODS)[number][0],
@@ -252,15 +302,18 @@ function AlphaParameters({
       financial_version: snapshot.financial_version,
       codes,
       fields,
-      seeds: seeds
-        .split("\n")
-        .map((seed) => seed.trim())
-        .filter(Boolean),
+      seeds: seedList,
       folds,
       horizon_ids: horizonIds,
       candidate_count: candidateCount,
       fold_seconds: foldSeconds,
       total_seconds: totalSeconds,
+      ...(batchEnabled
+        ? {
+            device,
+            training: { batch_size: batchSize, updates_per_fold: updates },
+          }
+        : {}),
     };
     if (
       codes.length < limits.min_codes ||
@@ -269,6 +322,10 @@ function AlphaParameters({
       !selectedHorizon
     ) {
       setError("请在允许的范围内选择股票、计算字段和持有周期。");
+      return;
+    }
+    if (seedList.length > candidateCount) {
+      setError("种子数超过验证候选数，请移除种子或增加验证候选数。");
       return;
     }
     if (onSubmit) {
@@ -337,10 +394,22 @@ function AlphaParameters({
           onChange={setFields}
           maxTagCount="responsive"
         />
-        {seedPanel?.(fields, (items) => {
-          setSeeds(items.join("\n"));
-          setCandidateCount((current) => Math.max(current, items.length));
-        })}
+        {seedPanel?.(
+          fields,
+          mode === "transformer"
+            ? appendSeeds
+            : (items) => {
+                setSeeds(items.join("\n"));
+                setCandidateCount((current) => Math.max(current, items.length));
+              },
+        )}
+        {mode === "transformer" ? (
+          <AlphaSeedSources
+            fields={fields}
+            seeds={seedList}
+            apply={appendSeeds}
+          />
+        ) : null}
         <label htmlFor="alpha-seeds">种子公式（每行一条）</label>
         <Input.TextArea
           id="alpha-seeds"
@@ -348,6 +417,11 @@ function AlphaParameters({
           rows={3}
           onChange={(event) => setSeeds(event.target.value)}
         />
+        {mode === "transformer" ? (
+          <p className="formula-muted">
+            也可以直接粘贴公式。种子会用训练段评分，模型可在抽样时把它们作为子公式组合。
+          </p>
+        ) : null}
         <label htmlFor="alpha-horizon">持有周期</label>
         <Select
           id="alpha-horizon"
@@ -426,7 +500,7 @@ function AlphaParameters({
         ))}
         <div className="alpha-search-budget">
           <label>
-            每档每折候选数
+            {batchEnabled ? "每档每折验证候选数" : "每档每折候选数"}
             <InputNumber
               aria-label="每档每折候选数"
               value={candidateCount}
@@ -459,10 +533,75 @@ function AlphaParameters({
             />
           </label>
         </div>
+        {batchEnabled && trainingOptions ? (
+          <>
+            <div className="alpha-search-budget">
+              <div className="alpha-training-device">
+                <span id={deviceLabel}>训练设备</span>
+                <Segmented<AlphaDevice>
+                  aria-labelledby={deviceLabel}
+                  value={device}
+                  onChange={setDevice}
+                  options={[
+                    {
+                      label: "CPU",
+                      value: "cpu",
+                      disabled: !trainingOptions.devices.cpu,
+                    },
+                    {
+                      label: "GPU",
+                      value: "cuda",
+                      disabled: !trainingOptions.devices.cuda,
+                    },
+                  ]}
+                />
+              </div>
+              <label>
+                每批抽样公式数
+                <InputNumber
+                  aria-label="每批抽样公式数"
+                  value={batchSize}
+                  min={trainingOptions.limits.batch_size[0]}
+                  max={trainingOptions.limits.batch_size[1]}
+                  precision={0}
+                  onChange={(value) => value !== null && setBatchSize(value)}
+                />
+              </label>
+              <label>
+                每档每折更新次数
+                <InputNumber
+                  aria-label="每档每折更新次数"
+                  value={updates}
+                  min={trainingOptions.limits.updates_per_fold[0]}
+                  max={trainingOptions.limits.updates_per_fold[1]}
+                  precision={0}
+                  onChange={(value) => value !== null && setUpdates(value)}
+                />
+              </label>
+            </div>
+            <p className="formula-muted">
+              每折训练抽样 {(batchSize * updates).toLocaleString("zh-CN")} 条，
+              种子 {seedList.length} 条，最多 {modelSlots} 条模型候选进入验证。
+              {trainingOptions.devices.cuda
+                ? ""
+                : "当前 Worker 未检测到可用的 CUDA 环境。"}
+            </p>
+          </>
+        ) : null}
         <p className="formula-muted">
           {horizonIds.length} 档 × {folds.length} 折 · 分档预算合计 {planned} 秒
           · 本次最多 {totalSeconds} 秒
         </p>
+        {mode === "transformer" && !batchEnabled ? (
+          <p className="formula-muted">
+            每折种子占 {seedList.length} 个名额，模型最多提议 {modelSlots} 次。
+            {modelSlots === 0
+              ? "本轮没有模型提议名额。"
+              : modelSlots === 1
+                ? "首条提议后更新，本折没有后续提议使用更新后的权重。"
+                : "模型每折重新初始化，后续提议使用本折训练奖励更新后的权重。"}
+          </p>
+        ) : null}
         {error ? (
           <div ref={errorSummary} tabIndex={-1}>
             <Alert title={error} type="error" />
@@ -473,7 +612,9 @@ function AlphaParameters({
             type="primary"
             htmlType="submit"
             loading={pending}
-            disabled={!available}
+            disabled={
+              !available || (batchEnabled && !trainingOptions?.devices[device])
+            }
           >
             {onSubmit ? "检查本轮设置" : "开始搜索"}
           </Button>
@@ -571,6 +712,16 @@ function AlphaTask({ id }: { id: string }) {
                 每档每折 {plan.candidate_count} 条 / {plan.fold_seconds}{" "}
                 秒，累计最多 {plan.total_seconds} 秒
               </dd>
+              {plan.training ? (
+                <>
+                  <dt>Transformer 训练</dt>
+                  <dd>
+                    {plan.device === "cuda" ? "GPU" : "CPU"} · 每折{" "}
+                    {plan.training.batch_size} 条／批 ×{" "}
+                    {plan.training.updates_per_fold} 次
+                  </dd>
+                </>
+              ) : null}
               <dt>周期</dt>
               <dd>{plan.horizon_ids.join("、")}</dd>
             </dl>

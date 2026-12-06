@@ -106,6 +106,22 @@
 
 `series` 提供每日 IC/Rank IC、滚动均值、未年化 IR、有效数与 `available_on`。后者为窗口内已使用收益标签的最晚退出日，不能把这些统计作为信号日已知信息。缺失交易日保留在窗口内，标准差为零和样本不足返回 null。相关性 `cells` 提供平均相关、平均绝对相关及有效日期数；不对缺失单元格填零。
 
+### AlphaGPT 候选验证
+
+Transformer 每折以固定随机种子初始化，默认每批抽 1024 条公式并更新 400 次。模型用成熟训练标签的平均 Rank IC 为公式打分，每批减去该批的奖励均值后更新一次。重复抽样会复用同折训练奖励。每折训练完成后，验证候选包括用户种子和训练奖励最好的模型公式。验证候选数与训练抽样数分别配置，留出期仅评估验证选出的公式。
+
+Transformer 搜索页可从现有公式库加入已保存的公式，也可将推理服务生成并审核的草稿加入种子。用户也可直接粘贴表达式。种子的字段必须在本次研究已选的计算字段内。任务冻结所提交的表达式，后续公式库修订不会改变该任务的输入。
+
+训练时，每条种子作为可组合的子公式加入词表，并在本折训练窗口用正式公式求值器计算分数。种子的训练 Rank IC 决定该 token 的采样先验，验证与留出成绩不参与该先验。折次结果的 `training.seeds` 记录训练分数及使用该种子的采样次数。含种子的生成公式展开后与其他公式一起验证。
+
+`GET /api/v1/formulas/alpha-search/options` 中的 `transformer` 提供设备可用性、批量训练默认值和范围。请求通过 `device` 指定 `cpu` 或 `cuda`，通过 `training` 指定 `batch_size` 与 `updates_per_fold`。设备和训练设置在入队时冻结，Worker 会核对运行环境。用户选 GPU 时，CUDA 不可用会返回明确错误。结果中每折的 `training` 记录实际抽样数、更新次数、耗时、模型参数和梯度设备以及峰值 CUDA 显存。
+
+本地默认查找 `scripts/transformer_cpu/.venv` 与 `scripts/transformer_cuda/.venv`。也可为 API 和 Worker 设置 `FINANCE_QUANT_ALPHA_MODEL_PYTHON` 与 `FINANCE_QUANT_ALPHA_CUDA_PYTHON`，分别指向 PyTorch 2.7.1+cpu 和 2.7.1+cu128 的独立 Python 环境。Windows 可用 `nvidia-smi` 检查驱动，再用 CUDA 环境的 Python 检查 `torch.cuda.is_available()`。Docker 可构建 `application-cuda` 目标并使用 `docker-compose.cuda.yaml` 覆盖文件，API 与 Worker 都需要可见的 NVIDIA GPU。
+
+候选的 `model_evidence` 记录 token、来源批次及训练奖励。旧版单条更新结果仍可显示此前记录的 `feedback` 和权重摘要。
+
+每个完成验证计算的候选在 `validation_individual` 保存独立样本统计。达到有效 Rank IC 日期门槛且平均 Rank IC 大于 0 的候选进入共同样本验证。折次的 `validation` 保存同一批股票日及共同有效日期上的统计，按平均 Rank IC 降序选优，同分按公式 ID 升序。若共同样本不足或平均 Rank IC 均不大于 0，该折没有入选公式。候选的 `reason` 记录排除原因，`can_preview` 表示它是否通过共同验证。
+
 ### 因子证据体检
 
 `GET /api/v1/evaluations/{id}/evidence` 从已保存评估产物及关联冻结因子批次只读计算，不修改结果文件或计算指纹。
