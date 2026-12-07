@@ -338,6 +338,12 @@ def test_recheck_and_retry_are_explicit(engine, library, tmp_path, browser):
         assert storage_counts(engine) == (0, 0, 0)
 
 
+def hold_next_status(page, status_path):
+    waiting = []
+    page.route(f"**{status_path}", lambda route: waiting.append(route), times=1)
+    return waiting
+
+
 @pytest.mark.parametrize("width", (1440, 1366, 1024, 390, 320))
 def test_recheck_recovery_respects_current_focus(engine, tmp_path, browser, width):
     status_path = FORMULAS + "/draft/status"
@@ -354,8 +360,7 @@ def test_recheck_recovery_respects_current_focus(engine, tmp_path, browser, widt
                 description.fill(RETURN_IDEA)
                 recheck = button(page, "重新检查配置")
                 expect(recheck).to_be_enabled()
-                waiting = []
-                page.route(f"**{status_path}", waiting.append, times=1)
+                waiting = hold_next_status(page, status_path)
                 with page.expect_request(lambda request: request.url.endswith(status_path)):
                     recheck.press("Enter")
                 generate = button(page, "生成草稿")

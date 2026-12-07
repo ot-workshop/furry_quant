@@ -53,6 +53,7 @@ export function ExperimentSubmission({
 }) {
   const primary = useRef<HTMLButtonElement>(null);
   const stop = useRef<HTMLButtonElement>(null);
+  const waitingActions = useRef<HTMLDivElement>(null);
   const waitingHelp = useId();
   const status = useRef<HTMLDivElement>(null);
   const previous = useRef(state.kind);
@@ -62,7 +63,10 @@ export function ExperimentSubmission({
     state.kind === "unconfirmed" && fingerprint !== state.fingerprint;
 
   useLayoutEffect(() => {
-    if (waiting) stop.current?.focus();
+    if (waiting) {
+      waitingActions.current?.scrollIntoView?.({ block: "nearest" });
+      stop.current?.focus({ preventScroll: true });
+    }
     if (
       previous.current === "waiting" &&
       (state.kind === "unconfirmed" || state.kind === "rejected") &&
@@ -138,7 +142,12 @@ export function ExperimentSubmission({
             : label}
       </Button>
       {waiting ? (
-        <>
+        <Flex
+          ref={waitingActions}
+          vertical
+          gap={8}
+          style={{ scrollMarginBlock: "72px 12px" }}
+        >
           <Typography.Text id={waitingHelp}>
             等待确认时参数不可编辑。停止等待后可继续编辑，这不会取消任务。
           </Typography.Text>
@@ -151,7 +160,7 @@ export function ExperimentSubmission({
           >
             停止等待
           </Button>
-        </>
+        </Flex>
       ) : null}
     </Flex>
   );
