@@ -1,33 +1,57 @@
 """Fast daily TopkDropout reward under the calibrated legacy accounting profile."""
 
+from __future__ import annotations
+
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
 
 from finance_quant.application.real_workflow import adjusted_quotes
-from finance_quant.research.performance import RISK_FREE_RATE, TRADING_DAYS
-
-MIN_OUTCOME_DAYS = 5
+from finance_quant.research.execution_policy import ExecutionCosts
+from finance_quant.research.performance import RISK_FREE_RATE, DailyNav, daily_nav
 
 
 @dataclass(frozen=True)
 class Episode:
-    net: float
-    sharpe: float | None
-    annual: float
-    log_payoff: float | None
+    performance: DailyNav
     turnover: float
     total_cost: float
     equity: np.ndarray
     average_invested: float | None = None
 
+    @property
+    def net(self):
+        return self.performance.metrics["total_return"]
+
+    @property
+    def annual(self):
+        return self.performance.metrics["annualized_return"]
+
+    @property
+    def sharpe(self):
+        return self.performance.metrics["sharpe_ratio"]
+
+    @property
+    def log_payoff(self):
+        return self.performance.log_payoff
+
+
+@dataclass
+class ReplayTrace:
+    """Optional reconciliation detail. Normal reward batches allocate no ledgers."""
+
+    trades: list[tuple[str, str, str, float, float, float]] = field(default_factory=list)
+    positions: dict[tuple[str, str], float] = field(default_factory=dict)
+
 
 class MarketTape:
     """Read-only day-by-stock execution arrays using Qlib's quote precision."""
 
-    def __init__(self, market, benchmark, sessions, instruments, portfolio, *, board_aware=False):
+    def __init__(
+        self, market, benchmark, sessions, instruments, portfolio, *, board_aware=False, risk_free_rate=RISK_FREE_RATE
+    ):
         assert portfolio["cost_mode"] == "legacy" and portfolio["rebalance_frequency"] == "daily"
         assert portfolio["n_drop"] == 1
         assert portfolio["initial_cash"] == 100000  # Configured lot/order bounds are far above this account.
@@ -47,6 +71,9 @@ class MarketTape:
         self.open = arrays["open"].astype(np.float64)
         self.close = arrays["close"].astype(np.float64)
         self.factor = arrays["factor"].astype(np.float64)
+        # Fills use Qlib's float32 exchange factor. Position exports use the
+        # original quote factor. Both reports present shares, not adjusted units.
+        self.position_factor = quotes["factor"].to_numpy(dtype=float).reshape(shape)
         self.can_buy = (arrays["volume"] > 0) & (arrays["open"] < arrays["up_limit"] - 0.0001)
         self.can_sell = (arrays["volume"] > 0) & (arrays["open"] > arrays["down_limit"] + 0.0001)
         if board_aware:
@@ -60,15 +87,24 @@ class MarketTape:
         self.star = frozenset(
             i for i, instrument in enumerate(instruments) if board_aware and instrument.startswith("SH688")
         )
+        self.dates = sessions.strftime("%Y-%m-%d").tolist()
+        self.instruments = instruments
         self.topk = portfolio["topk"]
         self.initial_cash = portfolio["initial_cash"]
         self.risk = portfolio["risk_degree"]
-        self.buy_fee = portfolio["open_cost"]
-        self.sell_fee = portfolio["close_cost"]
-        self.impact = portfolio["impact_cost"]
-        self.min_fee = portfolio["min_cost"]
+        self.costs = ExecutionCosts.from_config(portfolio)
+        self.risk_free_rate = risk_free_rate
 
-    def replay(self, predictions, first_signal, last_execution, *, exact_ties=False, track_exposure=False):
+    def replay(
+        self,
+        predictions,
+        first_signal,
+        last_execution,
+        *,
+        exact_ties=True,
+        track_exposure=False,
+        trace: ReplayTrace | None = None,
+    ):
         """Each signal uses the prior close and executes at the following open."""
         assert last_execution - first_signal == len(predictions)
         stocks = predictions.shape[1]
@@ -80,18 +116,17 @@ class MarketTape:
         sortable = np.where(valid, predictions, -np.inf)
         order = stocks - 1 - np.argsort(sortable[:, ::-1], axis=1, kind="quicksort")[:, ::-1]
         ranks = order.tolist()
-        rerank = np.zeros(len(order), dtype=bool)
+        rerank: np.ndarray = np.zeros(len(order), dtype=bool)
         if exact_ties:
             sorted_scores = np.take_along_axis(sortable, order, axis=1)
             rerank = ((sorted_scores[:, :-1] == sorted_scores[:, 1:]) & np.isfinite(sorted_scores[:, 1:])).any(axis=1)
         valid_counts = valid.sum(axis=1).tolist()
         cash = self.initial_cash
-        holdings = {}
+        holdings: dict[int, float] = {}
         nav = [cash]
         turnover = 0.0
         fees = 0.0
         invested = 0.0
-        buy_rate, sell_rate, impact, minimum = self.buy_fee, self.sell_fee, self.impact, self.min_fee
         for local, day in enumerate(range(first_signal + 1, last_execution + 1)):
             pre_trade_holdings = len(holdings)
             target_new = self.topk + 1 - pre_trade_holdings
@@ -118,8 +153,20 @@ class MarketTape:
             traded_value = 0.0
             for stock in sell:
                 if self.can_sell[day, stock]:
-                    value = holdings.pop(stock) * self.open[day, stock]
-                    cost = max(value * sell_rate, minimum) + impact * value
+                    amount = holdings.pop(stock)
+                    value = amount * self.open[day, stock]
+                    cost = self.costs.breakdown(value, True, self.dates[day])["total"]
+                    if trace is not None:
+                        trace.trades.append(
+                            (
+                                self.dates[day],
+                                self.instruments[stock],
+                                "sell",
+                                amount * self.factor[day, stock],
+                                value,
+                                cost,
+                            )
+                        )
                     cash += value - cost
                     fees += cost
                     traded_value += value
@@ -130,40 +177,41 @@ class MarketTape:
                 price, factor = self.open[day, stock], self.factor[day, stock]
                 amount = self._buy_amount(stock, budget / price, factor)
                 value = amount * price
-                cost = max(value * buy_rate, minimum) + impact * value
+                cost = self.costs.breakdown(value, False, self.dates[day])["total"]
                 if value + cost > cash:
-                    max_value = max(0.0, min(cash / (1 + buy_rate + impact), (cash - minimum) / (1 + impact)))
+                    max_value = self.costs.max_buy_value(cash, self.dates[day])
                     amount = self._buy_amount(stock, max_value / price, factor)
                     value = amount * price
-                    cost = max(value * buy_rate, minimum) + impact * value
+                    cost = self.costs.breakdown(value, False, self.dates[day])["total"]
                 if amount > 0 and value + cost <= cash + 1e-7:
+                    if trace is not None:
+                        trace.trades.append(
+                            (self.dates[day], self.instruments[stock], "buy", amount * factor, value, cost)
+                        )
                     holdings[stock] = amount
                     cash -= value + cost
                     fees += cost
                     traded_value += value
+            if trace is not None:
+                for stock, amount in holdings.items():
+                    trace.positions[self.dates[day], self.instruments[stock]] = (
+                        amount * self.position_factor[day, stock]
+                    )
             turnover += traded_value / nav[-1]
             nav.append(cash + sum(amount * self.close[day, stock] for stock, amount in holdings.items()))
             if track_exposure and nav[-1] > 0:
                 invested += (nav[-1] - cash) / nav[-1]
         equity = np.asarray(nav, dtype=np.float64) / self.initial_cash
-        daily = equity[1:] / equity[:-1] - 1
-        if not np.isfinite(daily).all() or equity[-1] <= 0:
+        performance = daily_nav(equity, self.risk_free_rate)
+        if performance is None or equity[-1] <= 0:
             return None
-        vol = float(daily.std(ddof=1)) * math.sqrt(TRADING_DAYS)
-        sharpe = (float(daily.mean()) * TRADING_DAYS - RISK_FREE_RATE) / vol if vol > 1e-12 else None
-        net = float(equity[-1] - 1)
-        annual = math.expm1(math.log1p(net) * TRADING_DAYS / len(daily))
-        gain, loss = daily[daily > 0], -daily[daily < 0]
-        payoff = math.log(float(gain.mean() / loss.mean())) if min(len(gain), len(loss)) >= MIN_OUTCOME_DAYS else None
+        days = len(performance.returns)
         return Episode(
-            net,
-            sharpe,
-            annual,
-            payoff,
-            turnover / len(daily),
+            performance,
+            turnover / days,
             fees,
             equity,
-            invested / len(daily) if track_exposure else None,
+            invested / days if track_exposure else None,
         )
 
     def _buy_amount(self, stock, amount, factor):

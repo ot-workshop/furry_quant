@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from numbers import Real
 
@@ -60,6 +61,12 @@ class ExecutionCosts:
     open_cost: float = 0.001
     close_cost: float = 0.001
     min_cost: float = 5.0
+
+    @classmethod
+    def from_config(cls, config):
+        if isinstance(config, Mapping):
+            return cls(**{key: config[key] for key in cls.__dataclass_fields__ if key in config})
+        return cls(**{key: getattr(config, key) for key in cls.__dataclass_fields__})
 
     def __post_init__(self):
         if self.cost_mode not in ("legacy", "itemized"):

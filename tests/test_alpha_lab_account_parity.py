@@ -8,6 +8,7 @@ import pytest
 
 from finance_quant.alpha_lab.config import Plan
 from finance_quant.alpha_lab.data import load_data, version_for
+from finance_quant.alpha_lab.fast_account import ReplayTrace
 from finance_quant.alpha_lab.training import build_scorer, interval
 from finance_quant.application.monthly_weights_sample import CODES, SAMPLE_END, SAMPLE_START, SNAPSHOT_LEAF
 from finance_quant.data.managed import atomic_json
@@ -25,6 +26,8 @@ def test_daily_rewards_follow_standard_signals_and_net_qlib_account(tmp_path):
     # The fixture deliberately lacks one suspension flag. A known status on every day
     # is necessary to take the fast path rather than silently running Qlib twice.
     market["is_suspended"] = market["is_suspended"].fillna(False)
+    # Exercise the conversion from adjusted account units to reported shares.
+    market.loc[market.date >= pd.Timestamp("2024-09-30"), "adj_factor"] *= 1.02137
     manifest["files"] = write_market_snapshot_files(leaf, market, benchmark, calendar)
     manifest.pop("snapshot_dir", None)
     atomic_json(leaf / "manifest.json", manifest)
@@ -38,6 +41,7 @@ def test_daily_rewards_follow_standard_signals_and_net_qlib_account(tmp_path):
                 "holdout": [SAMPLE_START, SAMPLE_END],
             },
             "backtest": {"topk": 3, "open_cost": 0.002, "close_cost": 0.003},
+            "reward": {"risk_free_rate": 0.067},
         }
     )
     runs = tmp_path / "runs"
@@ -68,12 +72,14 @@ def test_daily_rewards_follow_standard_signals_and_net_qlib_account(tmp_path):
         actual = scorer.predictions(version.expression, left, right)
         np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
         np.testing.assert_array_equal(pd.DataFrame(actual).rank(axis=1), pd.DataFrame(expected).rank(axis=1))
-        fast = scorer.tape.replay(actual, left, right, exact_ties=True, track_exposure=True)
+        trace = ReplayTrace()
+        fast = scorer.tape.replay(actual, left, right, track_exposure=True, trace=trace)
         assert fast is not None
         ic = pd.DataFrame(expected[:-1], columns=instruments).corrwith(realized, axis=1, method="spearman")
         assert scorer.ic(version.expression, left, right) == pytest.approx(ic.mean(), abs=1e-10)
         reference, run_id = scorer.native(version, left, right, report=False)
         assert reference is not None
+        assert fast.sharpe == pytest.approx(reference["sharpe"], abs=1e-9)
         training = scorer.measure(version, left, right)
         selection = scorer.measure(version, left, right, selection=True)
         for key in ("net", "turnover", "annual", "sharpe", "drawdown", "volatility"):
@@ -81,7 +87,14 @@ def test_daily_rewards_follow_standard_signals_and_net_qlib_account(tmp_path):
             assert selection[key] == pytest.approx(reference[key], abs=1e-9)
         report = store.get("backtests", run_id)
         assert report["metadata"]["engine"] == "qlib" and report["trades"]
+        positions = {(p["date"], p["instrument"]): p["amount"] for p in report["positions"]}
+        assert positions and trace.positions == pytest.approx(positions, abs=1e-10)
+        for trade, row in zip(trace.trades, report["trades"], strict=True):
+            assert trade[:3] == (row["date"], row["instrument"], row["side"])
+            assert trade[3:] == pytest.approx((row["amount"], row["value"], row["cost"]), rel=1e-10)
         metrics = report["summary"]["metrics"]
+        assert report["performance"]["methodology"]["annual_risk_free_rate"] == 0.067
+        assert metrics["sharpe_ratio"] == pytest.approx(fast.sharpe, abs=1e-9)
         assert fast.total_cost > 0
         assert fast.total_cost == pytest.approx(metrics["total_cost_amount"], rel=1e-9)
         assert fast.turnover == pytest.approx(metrics["avg_turnover"], abs=1e-10)

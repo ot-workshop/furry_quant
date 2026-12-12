@@ -88,3 +88,34 @@ test("portfolio uses the owner before publication and rejects mismatched receipt
     [],
   );
 });
+
+test("archive re-selection never follows another job or offers resume", () => {
+  const replay = {
+    ...train,
+    id: "task-replay",
+    status: "running",
+    request: {
+      formula_action: "conditioned_alpha_reselect",
+      model_id: "task-parent",
+    },
+  };
+  assert.deepEqual(
+    labActions(replay).map((action) => action.to),
+    [
+      "/factor-research/training/task-replay",
+      "/factor-research/candidates/task-parent",
+    ],
+  );
+  assert.deepEqual(
+    labActions({
+      ...replay,
+      status: "succeeded",
+      result: { alpha_lab_model: replay.id },
+    }).map((action) => action.to),
+    [
+      "/factor-research/training/task-replay",
+      "/factor-research/candidates/task-replay",
+      "/factor-research/candidates/task-parent",
+    ],
+  );
+});

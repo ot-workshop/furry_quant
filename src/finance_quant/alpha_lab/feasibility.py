@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from finance_quant.alpha_lab.config import Plan
-from finance_quant.alpha_lab.training import interval
+from finance_quant.alpha_lab.scoring import interval
 from finance_quant.data.financials import FinancialBinding, financial_root
 from finance_quant.data.market import load_frozen_snapshot
 from finance_quant.data.symbols import to_qlib
@@ -127,7 +127,7 @@ def _measure_signals(data_root, model, plan, version):
 
 
 def _measure_execution(model, candidate, plan, read_backtest):
-    run_id = (model.get("validation_runs") or {}).get(candidate["formula_id"])
+    run_id = candidate.get("validation_run_id", (model.get("validation_runs") or {}).get(candidate["formula_id"]))
     invested = candidate.get("average_invested")
     summary = [f"验证摘要记录的平均股票仓位为 {_pct(invested)}"] if invested is not None else []
     try:
@@ -186,6 +186,9 @@ def candidate_feasibility(data_root, model, candidate, version, read_backtest):
     return {
         "status": status,
         "score": points if status == "checked" else None,
+        "validation_run_id": candidate.get(
+            "validation_run_id", (model.get("validation_runs") or {}).get(candidate["formula_id"])
+        ),
         "checked_points": points,
         "checked_maximum": checked_maximum,
         "dimensions": dimensions,

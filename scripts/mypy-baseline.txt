@@ -1,13 +1,5 @@
 scripts/transformer_cpu/conditioned_worker.py [assignment] Incompatible types in assignment (expression has type "None", variable has type "list[tuple[Any, Any, Any]]") | pending = None
 scripts/transformer_cpu/conditioned_worker.py [union-attr] Item "None" of "Any | None" has no attribute "unsqueeze" | numeric = self.numeric(self.context.unsqueeze(0)) + self.context_position
-src/finance_quant/alpha_lab/factor_analysis.py [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str" | }.get(error.code) or {
-src/finance_quant/alpha_lab/fast_account.py [var-annotated] Need type annotation for "holdings" (hint: "holdings: dict[<type>, <type>] = ...") | holdings = {}
-src/finance_quant/alpha_lab/fast_account.py [var-annotated] Need type annotation for "rerank" | rerank = np.zeros(len(order), dtype=bool)
-src/finance_quant/alpha_lab/selection.py [var-annotated] Need type annotation for "signals" (hint: "signals: list[<type>] = ...") | picks, selected, signals = [], set(), []
-src/finance_quant/alpha_lab/training.py [method-assign] Cannot assign to a method | self.measure = lru_cache(maxsize=8192)(self.measure)
-src/finance_quant/alpha_lab/training.py [union-attr] Item "None" of "IO[str] | None" has no attribute "close" | process.stdin.close()
-src/finance_quant/alpha_lab/training.py [var-annotated] Need type annotation for "by_date" (hint: "by_date: dict[<type>, <type>] = ...") | by_date = {}
-src/finance_quant/alpha_lab/training.py [var-annotated] Need type annotation for "schedule" (hint: "schedule: list[<type>] = ...") | schedule, rng = [], Random(options.seed)
 src/finance_quant/application/alpha_models.py [var-annotated] Need type annotation for "by_id" (hint: "by_id: dict[<type>, <type>] = ...") | by_id = {}
 src/finance_quant/application/alpha_retrieval.py [var-annotated] Need type annotation for "by_document" (hint: "by_document: dict[<type>, <type>] = ...") | by_document = {}
 src/finance_quant/application/alpha_retrieval.py [var-annotated] Need type annotation for "citations" (hint: "citations: list[<type>] = ...") | citations = []
@@ -20,7 +12,6 @@ src/finance_quant/application/alpha_search_model.py [attr-defined] "_Proposer" h
 src/finance_quant/application/dynamic_weight_tasks.py [var-annotated] Need type annotation for "rows_by_execution" (hint: "rows_by_execution: dict[<type>, <type>] = ...") | rows_by_execution = {}
 src/finance_quant/application/experiment_tasks.py [arg-type] Argument 1 to "Path" has incompatible type "Any | None"; expected "str | PathLike[str]" | root = Path(execution.get("warehouse_dir", execution.get("snapshot_dir")))
 src/finance_quant/application/experiment_tasks.py [arg-type] Argument 1 to "Path" has incompatible type "Any | None"; expected "str | PathLike[str]" | root = Path(execution.get("warehouse_dir", execution.get("snapshot_dir")))
-src/finance_quant/application/experiment_tasks.py [arg-type] Argument 4 to "DataConfig" has incompatible type "Any | list[Any]"; expected "tuple[str, ...]" | return DataConfig(Path(root), manifest.get("data_start", manifest["start"]), manifest["end"], codes)
 src/finance_quant/application/factor_coverage.py [index] Invalid index type "str | None" for "dict[str, str]"; expected type "str" | }[spec.missing_policy]
 src/finance_quant/application/factor_coverage.py [index] Invalid index type "str | None" for "dict[str, str]"; expected type "str" | }[spec.missing_policy]
 src/finance_quant/application/financial_download.py [arg-type] Argument 2 to "_plan_dir" has incompatible type "object"; expected "str" | directory = _plan_dir(data_root, plan["id"])
@@ -36,22 +27,16 @@ src/finance_quant/application/research_requests.py [union-attr] Item "None" of "
 src/finance_quant/application/research_requests.py [union-attr] Item "None" of "Path | Any | None" has no attribute "resolve" | pins = {"mode": "index_warehouse", "warehouse_dir": str(root.resolve()), "manifest_sha256": digest}
 src/finance_quant/application/research_requests.py [var-annotated] Need type annotation for "found" (hint: "found: dict[<type>, <type>] = ...") | found = {}
 src/finance_quant/application/tasks.py [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", target has type "Sequence[Any]") | execution[REFERENCE_KEY] = capture_experiment_references(document, plan, self.data_root)
-src/finance_quant/configuration.py [arg-type] Argument "codes" to "DataConfig" has incompatible type "list[Any]"; expected "tuple[str, ...]" | codes=data_obj["codes"],
-src/finance_quant/configuration.py [assignment] Incompatible types in assignment (expression has type "tuple[str, str, ... <12 more items>]", variable has type "tuple[str, str, str, str, str, str, str]") | _BACKTEST_OPTIONALS += EXECUTION_FIELDS
-src/finance_quant/configuration.py [assignment] Incompatible types in assignment (expression has type "tuple[str, str, str, str, str, str, str, str]", variable has type "tuple[str, str, str, str, str, str, str]") | _BACKTEST_OPTIONALS += ("benchmark",)
 src/finance_quant/data/benchmarks.py [assignment] Incompatible types in assignment (expression has type "dict[str, Any]", target has type "str") | item["coverage"] = {k: manifest[k] for k in ("start", "end", "rows", "source")}
 src/finance_quant/data/industries.py [var-annotated] Need type annotation for "excluded_members" (hint: "excluded_members: list[<type>] = ...") | excluded_members = []
 src/finance_quant/data/managed.py [attr-defined] "Exception" has no attribute "category" | stage = exc.category
 src/finance_quant/data/managed.py [var-annotated] Need type annotation for "errors" (hint: "errors: list[<type>] = ...") | self.requests, self.errors = [], []
 src/finance_quant/data/managed.py [var-annotated] Need type annotation for "requests" (hint: "requests: list[<type>] = ...") | self.requests, self.errors = [], []
-src/finance_quant/data/market.py [var-annotated] Need type annotation for "requests" (hint: "requests: list[<type>] = ...") | self.requests = []
 src/finance_quant/integrations/execution.py [has-type] Cannot determine type of "close_cost" | previous = self.open_cost, self.close_cost, self.min_cost, self.impact_cost
 src/finance_quant/integrations/execution.py [has-type] Cannot determine type of "impact_cost" | previous = self.open_cost, self.close_cost, self.min_cost, self.impact_cost
 src/finance_quant/integrations/execution.py [has-type] Cannot determine type of "min_cost" | previous = self.open_cost, self.close_cost, self.min_cost, self.impact_cost
 src/finance_quant/integrations/execution.py [has-type] Cannot determine type of "min_cost" | return max(0.0, cash - self.min_cost) / trade_price
 src/finance_quant/integrations/execution.py [has-type] Cannot determine type of "open_cost" | previous = self.open_cost, self.close_cost, self.min_cost, self.impact_cost
-src/finance_quant/research/dynamic_weights.py [operator] Unsupported operand types for <= ("int" and "Real") | if isinstance(value, bool) or not isinstance(value, Real) or not minimum <= value <= maximum:
-src/finance_quant/research/dynamic_weights.py [var-annotated] Need type annotation for "output" (hint: "output: list[<type>] = ...") | output = []
 src/finance_quant/research/evaluation.py [assignment] Incompatible types in assignment (expression has type "list[dict[str, Any]]", target has type "dict[Any, dict[str, dict[Any, Any]]]") | output["signal_coverage"] = [
 src/finance_quant/research/evaluation.py [assignment] Incompatible types in assignment (expression has type "str", target has type "dict[Any, Any]") | output["labels"][str(horizon)]["observations_storage"] = "external_table"
 src/finance_quant/research/evaluation.py [dict-item] Dict entry 0 has incompatible type "str": "list[dict[str, Any]]"; expected "str": "dict[Any, Any]" | "coverage": coverage,
@@ -78,7 +63,5 @@ src/finance_quant/research/fundamentals.py [var-annotated] Need type annotation 
 src/finance_quant/research/industry_exposure.py [var-annotated] Need type annotation for "grouped" (hint: "grouped: dict[<type>, <type>] = ...") | grouped = {}
 src/finance_quant/research/manual_formula.py [arg-type] Argument "operation_version" to "parse_expression" has incompatible type "Any | None"; expected "str" | parse_expression(document.get("expression"), operation_version=document.get("operation_version"))
 src/finance_quant/research/neutralization.py [var-annotated] Need type annotation for "groups" (hint: "groups: dict[<type>, <type>] = ...") | groups = {}
-src/finance_quant/research/performance.py [arg-type] Argument 1 to "fromisoformat" of "date" has incompatible type "Any | None"; expected "str" | parsed = [date.fromisoformat(d) for d in dates]
-src/finance_quant/research/performance.py [var-annotated] Need type annotation for "grouped" (hint: "grouped: dict[<type>, <type>] = ...") | grouped = {}
 src/finance_quant/storage_tables.py [union-attr] Item "None" of "Any | None" has no attribute "close" | writer.close()
 src/finance_quant/storage_tables.py [var-annotated] Need type annotation for "output" (hint: "output: list[<type>] = ...") | output = []

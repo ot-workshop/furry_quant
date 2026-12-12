@@ -10,6 +10,7 @@ import {
   Row,
   Segmented,
   Space,
+  Steps,
   Tag,
 } from "antd";
 import { SlidersOutlined } from "@ant-design/icons";
@@ -18,6 +19,7 @@ import {
   type Frequency,
   type LabModel,
   type LabPortfolio,
+  type LabTask,
   type PortfolioRequest,
 } from "../api/alphaLab";
 import { describeError, newIdempotencyKey, query } from "../api/http";
@@ -31,8 +33,10 @@ import {
   Loading,
   PageHeader,
   Section,
+  StatusTag,
   TableScroll,
 } from "../components/ui";
+import { formatDuration } from "../utils/format";
 import { useApiResource } from "../hooks/useApiResource";
 import { pct, score } from "./AlphaLabCandidates";
 import {
@@ -63,21 +67,70 @@ const defaultRules: Record<string, number> = {
   maximum_change: 0.1,
 };
 
+const phases = [
+  { key: "prepare", title: "核对数据" },
+  { key: "factors", title: "计算因子历史" },
+  { key: "backtest", title: "调权与回测" },
+  { key: "publish", title: "发布报告" },
+];
+
+function PortfolioProgress({ task }: { task: LabTask }) {
+  const queued = task.status === "queued";
+  const summary = task.portfolio_summary;
+  const elapsed = formatDuration(
+    queued ? (task.created_at ?? null) : (task.started_at ?? null),
+    null,
+  );
+  const current = phases.findIndex((item) => item.key === task.stage);
+  return (
+    <Section
+      title="组合回测进度"
+      extra={
+        <Space>
+          <StatusTag status={task.status} />
+          {queued ? "已排队" : "已运行"} {elapsed}
+        </Space>
+      }
+      description={
+        summary
+          ? `${summary.dates.join(" 至 ")} · ${summary.count} 条公式 · ${summary.variants.map((key) => frequencies[key as Frequency] ?? key).join("、")}`
+          : undefined
+      }
+    >
+      {!queued && current >= 0 && (
+        <Steps size="small" current={current} items={phases} />
+      )}
+      <p role="status">{queued ? "等待工作进程接收任务" : task.message}</p>
+      <span className="muted">每 3 秒自动刷新，完成后显示回测报告。</span>
+    </Section>
+  );
+}
+
 function Ledger({ record }: { record: LabPortfolio }) {
   const accounts = Object.entries(record.accounts) as [
     Frequency,
     NonNullable<LabPortfolio["accounts"][Frequency]>,
   ][];
-  const [detail, setDetail] = useState<Frequency>("weekly");
+  const [detail, setDetail] = useState<Frequency>(
+    record.accounts.weekly ? "weekly" : (accounts[0]?.[0] ?? "fixed"),
+  );
   const [view, setView] = useState<"equity" | "drawdown" | "weights">("equity");
   const selected = record.accounts[detail] ?? accounts[0]?.[1];
   const first = accounts[0]?.[1];
+  const periodLabel =
+    record.year === "2024"
+      ? "训练期历史回放"
+      : record.evidence_policy === "pre_holdout"
+        ? "严格留出 · 证据截止于留出期前"
+        : record.evidence_policy === "rolling"
+          ? "滚动回放 · 使用当时已兑现的收益"
+          : "历史记录 · 未标注调权证据范围";
   if (!first || !selected) return <EmptyState title="本次组合未保存账户" />;
   return (
     <>
       <Section
         title="组合表现"
-        description={`Qlib · ${record.dates.join(" 至 ")}${record.year === "2024" ? " · 训练期历史回放" : " · 留出期"}`}
+        description={`Qlib · ${record.dates.join(" 至 ")} · ${periodLabel}`}
       >
         <div className="alpha-lab-portfolio-stats">
           {accounts.map(([key, account]) => (
@@ -261,6 +314,46 @@ function Ledger({ record }: { record: LabPortfolio }) {
             <AppLink to={paths.backtest(selected.run_id)}>打开完整回测</AppLink>
           )}
         </Space>
+        {record.evidence_policy && !!selected.adjustments?.length && (
+          <Disclosure label="调权依据与分期表现">
+            <TableScroll label="调权记录">
+              <table className="data-table alpha-lab-table">
+                <thead>
+                  <tr>
+                    <th>生效区间</th>
+                    <th>证据截止</th>
+                    <th>有效天数</th>
+                    <th>权重依据</th>
+                    <th>扣费净收益</th>
+                    <th>日均换手</th>
+                    <th>费用（元）</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selected.adjustments.map((row) => (
+                    <tr key={row.first_execution}>
+                      <td>
+                        {row.first_execution} 至 {row.last_execution}
+                      </td>
+                      <td>{row.training_evidence_cutoff_at.slice(0, 10)}</td>
+                      <td>{row.valid_days}</td>
+                      <td>
+                        {row.fallback_reason === "insufficient_common_days"
+                          ? "有效天数不足，回退"
+                          : row.fallback_reason === "no_positive_icir"
+                            ? "无正 ICIR，回退"
+                            : (row.fallback_reason ?? "动态估计")}
+                      </td>
+                      <td>{pct(row.net_return)}</td>
+                      <td>{pct(row.average_daily_turnover)}</td>
+                      <td>{row.cost_yuan.toFixed(2)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableScroll>
+          </Disclosure>
+        )}
         <Disclosure label="最近成交">
           <TableScroll label="实际成交账本">
             <table className="data-table alpha-lab-table">
@@ -321,6 +414,7 @@ function PortfolioConfig({
     model_id: model.id,
     candidate_ids: ids,
     dates: model.plan.periods.holdout,
+    evidence_policy: "pre_holdout",
     weight_start: model.weight_start ?? model.plan.periods.validation[0],
     backtest: model.plan.backtest,
     variants: ["fixed", "monthly", "weekly"],
@@ -394,6 +488,18 @@ function PortfolioConfig({
             </Form.Item>
           </Col>
         </Row>
+        <Form.Item
+          name="evidence_policy"
+          label="动态调权证据范围"
+          extra="严格留出只用留出期开始前已兑现的收益。滚动回放可使用回放期间已兑现的收益，结果应分开比较。"
+        >
+          <Segmented
+            options={[
+              { value: "pre_holdout", label: "严格留出" },
+              { value: "rolling", label: "滚动回放" },
+            ]}
+          />
+        </Form.Item>
         <Disclosure label="交易费用与持仓口径">
           <BacktestFields />
         </Disclosure>
@@ -523,13 +629,23 @@ export default function AlphaLabPortfolio({
         <ErrorState message={model.error} onRetry={model.reload} />
       )}
       {task.error && <ErrorState message={task.error} onRetry={task.reload} />}
-      {runId && task.data && task.data.status !== "succeeded" && (
-        <Alert
-          showIcon
-          type={task.data.status === "failed" ? "error" : "info"}
-          title={task.data.error ?? task.data.message}
-        />
-      )}
+      {runId &&
+        task.data &&
+        !task.error &&
+        (status === "running" || status === "queued") && (
+          <PortfolioProgress task={task.data} />
+        )}
+      {runId &&
+        task.data &&
+        status !== "succeeded" &&
+        status !== "queued" &&
+        status !== "running" && (
+          <Alert
+            showIcon
+            type={task.data.status === "failed" ? "error" : "info"}
+            title={task.data.error ?? task.data.message}
+          />
+        )}
       {editing && model.data?.status === "paused" && (
         <Alert type="info" title="训练已暂停，完成选优后才能建立组合。" />
       )}

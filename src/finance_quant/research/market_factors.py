@@ -108,19 +108,28 @@ def _prepare_frame(market, config, dynamic_context, exchange_calendar, financial
 
 
 def calculate_factor_values(
-    market, config, *, dynamic_context=None, exchange_calendar=None, financials=None, industry_history=None
+    market,
+    config,
+    *,
+    dynamic_context=None,
+    exchange_calendar=None,
+    financials=None,
+    industry_history=None,
+    on_factor=None,
 ):
     """Calculate causal raw values; callers decide which cross-section to score or inspect."""
     frame, calendar, fundamental = _prepare_frame(market, config, dynamic_context, exchange_calendar, financials)
     if any(spec.name == "gross_margin_ttm" for spec in config.specs):
         frame = classify_frame(frame, industry_history, calendar)
-    for spec in config.specs:
+    for number, spec in enumerate(config.specs, 1):
         if isinstance(version := spec.formula_version, ExpressionVersion):
             frame["factor_" + spec.key], frame["expression_reason_" + spec.key] = evaluate_expression(
                 frame, version.expression
             )
         else:
             frame["factor_" + spec.key] = FACTOR_LIBRARY[spec.name].calculator(frame, spec)
+        if on_factor is not None:
+            on_factor(number, len(config.specs))
     return frame, calendar, fundamental
 
 

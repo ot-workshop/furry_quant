@@ -91,14 +91,16 @@ function Feasibility({ report }: { report: CandidateFeasibility }) {
 export default function AlphaLabFactorAnalysis({
   modelId,
   formulaId,
+  runId,
 }: {
   modelId: string;
   formulaId: string;
+  runId?: string;
 }) {
   const status = useApiResource(lab.analysisStatus, []);
   const feasibility = useApiResource(
-    (signal) => lab.feasibility(modelId, formulaId, signal),
-    [modelId, formulaId],
+    (signal) => lab.feasibility(modelId, formulaId, signal, runId),
+    [modelId, formulaId, runId],
   );
   const active = useRef<AbortController | null>(null);
   const [result, setResult] = useState<FactorAnalysis | null>(null);
@@ -117,6 +119,7 @@ export default function AlphaLabFactorAnalysis({
         modelId,
         formulaId,
         controller.signal,
+        runId,
       );
       if (!controller.signal.aborted) setResult(next);
     } catch (failure) {

@@ -396,6 +396,7 @@ export interface ResearchTask {
         name: string;
         formula_action:
           | "conditioned_alpha_training"
+          | "conditioned_alpha_reselect"
           | "conditioned_alpha_portfolio"
           | "conditioned_alpha_validation";
         model_id?: string;

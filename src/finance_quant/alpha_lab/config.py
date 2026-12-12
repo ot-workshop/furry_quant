@@ -7,7 +7,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from finance_quant.configuration import BacktestConfig
 from finance_quant.research.dynamic_weights import WeightRules
+from finance_quant.research.performance import RISK_FREE_RATE
 
+RESELECT = "conditioned_alpha_reselect"
 TRAIN = "conditioned_alpha_training"
 PORTFOLIO = "conditioned_alpha_portfolio"
 VALIDATION = "conditioned_alpha_validation"
@@ -15,7 +17,8 @@ UPSTREAM = "imbue-bit/AlphaGPT@d851f2221dcaf4d53a707344f68ae6801e3e5af5"
 PROFILE = "imbue-daily-financial-v1"
 PRICE = ("open", "high", "low", "close", "volume", "amount", "adjusted_close")
 FINANCIAL = ("total_mv", "ttm_net_profit", "roe_ttm", "roa_ttm")
-GOALS = ("sharpe", "volatility", "drawdown")
+Goal = Literal["sharpe", "volatility", "drawdown"]
+GOALS: tuple[Goal, ...] = ("sharpe", "volatility", "drawdown")
 REWARDS = (*GOALS, "net", "annual", "rank_ic", "log_payoff", "turnover")
 DEFAULT_TURNOVER_PENALTY = 0.10
 
@@ -73,7 +76,7 @@ class Reward(Settings):
     complexity: float = Field(0.05, ge=0)
     turnover_penalty: float = Field(0.0, ge=0)
     entropy: float = Field(0.01, ge=0)
-    risk_free_rate: float = Field(0.03, ge=0, lt=1)
+    risk_free_rate: float = Field(RISK_FREE_RATE, ge=0, lt=1)
 
     @model_validator(mode="after")
     def active(self):
@@ -87,9 +90,7 @@ class Reward(Settings):
 
 
 class Selection(Settings):
-    picks: dict[Literal["sharpe", "volatility", "drawdown"], int] = Field(
-        default_factory=lambda: dict.fromkeys(GOALS, 3)
-    )
+    picks: dict[Goal, int] = Field(default_factory=lambda: dict.fromkeys(GOALS, 3))
     coverage: float = Field(0.8, gt=0, le=1)
     valid_days: float = Field(0.95, gt=0, le=1)
     max_correlation: float = Field(0.95, gt=0, le=1)
@@ -130,20 +131,20 @@ class Data(Settings):
 
 
 class Backtest(Settings):
-    initial_cash: float = 100000
+    initial_cash: float = BacktestConfig.initial_cash
     topk: int = 5
-    n_drop: int = 1
-    risk_degree: float = 0.9
-    open_cost: float = 0.001
-    close_cost: float = 0.001
-    min_cost: float = 5
+    n_drop: int = BacktestConfig.n_drop
+    risk_degree: float = BacktestConfig.risk_degree
+    open_cost: float = BacktestConfig.open_cost
+    close_cost: float = BacktestConfig.close_cost
+    min_cost: float = BacktestConfig.min_cost
     rebalance_frequency: Literal["daily", "weekly", "monthly"] = "daily"
     cost_mode: Literal["legacy", "itemized"] = "legacy"
-    commission_rate: float = 0.0003
+    commission_rate: float = BacktestConfig.commission_rate
     tax_mode: Literal["historical", "fixed"] = "historical"
-    stamp_tax_rate: float = 0.0005
-    transfer_fee_rate: float = 0.00001
-    impact_cost: float = 0.0005
+    stamp_tax_rate: float = BacktestConfig.stamp_tax_rate
+    transfer_fee_rate: float = BacktestConfig.transfer_fee_rate
+    impact_cost: float = BacktestConfig.impact_cost
     benchmark: str | None = None
 
     def configured(self, start, end):
@@ -174,6 +175,7 @@ class Portfolio(Settings):
     backtest: Backtest
     dates: tuple[date, date]
     weight_start: date | None = None
+    evidence_policy: Literal["pre_holdout", "rolling"] = "pre_holdout"
     variants: list[Literal["fixed", "monthly", "weekly"]] = Field(
         default_factory=lambda: ["fixed", "monthly", "weekly"], min_length=1
     )
@@ -207,3 +209,27 @@ class CandidateValidation(Settings):
         if len(set(self.candidate_ids)) != len(self.candidate_ids):
             raise ValueError("补跑公式须去重")
         return self
+
+
+class Reselection(Settings):
+    selection: Selection | None = None
+
+
+def plan_notices(plan: Plan) -> list[str]:
+    """Keep legacy plans reproducible while explaining independent controls."""
+    notices = []
+    reward, selection = plan.reward, plan.selection
+    for goal, name in zip(GOALS, ("夏普", "低波动", "低回撤"), strict=True):
+        quota = selection.picks.get(goal, 0)
+        if quota and not reward.weights.get(goal):
+            notices.append(f"{name}奖励权重为零，仍会按训练段{name}排名选取最多 {quota} 条。")
+        if not quota and reward.weights.get(goal):
+            notices.append(f"{name}参与训练奖励，但没有独立入选名额。")
+    if reward.weights.get("turnover") and reward.turnover_penalty:
+        notices.append("批内换手权重和换手率惩罚同时生效，账户仍会单独扣除交易费用。")
+    if selection.picks.get("volatility") or selection.picks.get("drawdown"):
+        if not selection.minimum_invested:
+            notices.append("未设平均股票仓位下限，低仓位公式可能因波动或回撤较小入选。")
+        if selection.minimum_net is None or selection.minimum_net < 0:
+            notices.append("当前门槛允许训练段扣费净收益为负的公式入选。")
+    return notices

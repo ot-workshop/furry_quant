@@ -5,13 +5,20 @@ import {
   Col,
   Descriptions,
   Form,
+  Modal,
   Progress,
   Row,
   Space,
   Tag,
 } from "antd";
 import { PlayCircleOutlined, PlusOutlined } from "@ant-design/icons";
-import { lab, type LabModel, type LabPlan } from "../api/alphaLab";
+import { TrainingReview } from "./AlphaLabReview";
+import {
+  lab,
+  type LabModel,
+  type LabPlan,
+  type LabPreflight,
+} from "../api/alphaLab";
 import { describeError, newIdempotencyKey, query } from "../api/http";
 import { expressionText } from "../api/formulas";
 import { seedsFromText } from "./AlphaSeedSources";
@@ -249,11 +256,17 @@ export function TrainingHome() {
                 ))}
                 {published.map((model) => {
                   const paused = model.status === "paused";
-                  const links = trainingLinks(
-                    model.id,
-                    !!model.checkpoint_sha256,
-                    !paused && !!model.candidate_count,
-                  );
+                  const links =
+                    model.source === "reselected"
+                      ? [
+                          { label: "查看重选", to: trainUrl(model.id) },
+                          { label: "查看候选", to: candidatesUrl(model.id) },
+                        ]
+                      : trainingLinks(
+                          model.id,
+                          !!model.checkpoint_sha256,
+                          !paused && !!model.candidate_count,
+                        );
                   return (
                     <tr key={model.id}>
                       <td>
@@ -268,11 +281,30 @@ export function TrainingHome() {
                       </td>
                       <td>
                         <StatusTag status={paused ? "paused" : "succeeded"} />
-                        {model.source === "reselected"
-                          ? "训练段重选"
-                          : model.source === "imported"
-                            ? "已导入"
-                            : model.runtime.updates + " 次更新"}
+                        {model.source === "reselected" ? (
+                          <span>
+                            训练段重选
+                            <div className="muted">
+                              最低仓位{" "}
+                              {(
+                                (model.plan.selection.minimum_invested ?? 0) *
+                                100
+                              ).toFixed(0)}
+                              % · 净收益{" "}
+                              {model.plan.selection.minimum_net == null
+                                ? "不限"
+                                : "≥ " +
+                                  (
+                                    model.plan.selection.minimum_net * 100
+                                  ).toFixed(1) +
+                                  "%"}
+                            </div>
+                          </span>
+                        ) : model.source === "imported" ? (
+                          "已导入"
+                        ) : (
+                          model.runtime.updates + " 次更新"
+                        )}
                       </td>
                       <td>
                         {model.candidate_count.toLocaleString()} 条
@@ -326,6 +358,9 @@ export function TrainingDetail({ id }: { id: string }) {
     progress.data?.target ?? task.data?.training_summary?.updates ?? done;
   const current = model.data;
   const reselected = current?.source === "reselected";
+  const replayJob =
+    task.data?.request.formula_action === "conditioned_alpha_reselect";
+  const timings = current?.reselection_runtime ?? current?.runtime;
   const taskStatus = task.data?.status;
   const live = taskStatus === "queued" || taskStatus === "running";
   useEffect(() => {
@@ -349,7 +384,8 @@ export function TrainingDetail({ id }: { id: string }) {
     (current && current.id !== id) ||
     (task.data &&
       (task.data.id !== id ||
-        task.data.request.formula_action !== "conditioned_alpha_training"))
+        (!replayJob &&
+          task.data.request.formula_action !== "conditioned_alpha_training")))
   )
     return (
       <>
@@ -372,14 +408,15 @@ export function TrainingDetail({ id }: { id: string }) {
         }
         subtitle={
           <span title={id}>
-            联合训练 · {id.startsWith("task-") ? shortId(id) : id}
+            {reselected || replayJob ? "归档重选" : "联合训练"} ·{" "}
+            {id.startsWith("task-") ? shortId(id) : id}
           </span>
         }
         headingRef={focusNavigationHeading}
         back={backToFactorResearch}
         extra={
           <Space wrap>
-            {live && !current && task.data && (
+            {live && !current && !replayJob && task.data && (
               <TaskControl task={task.data} reload={task.reload} />
             )}
             {current?.checkpoint_sha256 && (
@@ -391,6 +428,7 @@ export function TrainingDetail({ id }: { id: string }) {
               </AppLink>
             )}
             {!live &&
+              !replayJob &&
               task.data &&
               !current &&
               !task.data.result?.alpha_lab_model && (
@@ -432,7 +470,9 @@ export function TrainingDetail({ id }: { id: string }) {
         <ErrorState message={model.error} onRetry={model.reload} />
       )}
       <Section
-        title={reselected ? "归档重选结果" : "训练进度"}
+        title={
+          reselected ? "归档重选结果" : replayJob ? "重选进度" : "训练进度"
+        }
         extra={
           current?.source === "imported" ? (
             <Tag color="blue">已导入实测</Tag>
@@ -441,16 +481,30 @@ export function TrainingDetail({ id }: { id: string }) {
           )
         }
       >
-        {reselected ? (
+        {replayJob && !current ? (
+          <p role="status">{task.data?.message || "等待重选"}</p>
+        ) : reselected ? (
           <>
             <p>
               复用 {current.candidate_count.toLocaleString()} 条归档公式 · 冻结{" "}
               {current.selected_ids.length} 条 · 验证报告{" "}
               {Object.keys(current.validation_runs ?? {}).length} 份
             </p>
+            <p>
+              训练段通过初筛{" "}
+              {current.selection_eligible?.toLocaleString() ?? "—"} 条 ·
+              最低仓位{" "}
+              {((current.plan.selection.minimum_invested ?? 0) * 100).toFixed(
+                0,
+              )}
+              % · 最低扣费净收益{" "}
+              {current.plan.selection.minimum_net == null
+                ? "不限"
+                : (current.plan.selection.minimum_net * 100).toFixed(1) + "%"}
+            </p>
             {current.selection_source && (
               <AppLink to={trainUrl(current.selection_source)}>
-                原模型与检查点
+                查看来源档案
               </AppLink>
             )}
           </>
@@ -469,12 +523,54 @@ export function TrainingDetail({ id }: { id: string }) {
             </p>
           </>
         )}
+        {timings?.total_seconds !== undefined && (
+          <Descriptions
+            size="small"
+            column={{ xs: 1, sm: 2, lg: 4 }}
+            items={[
+              {
+                key: "prepare",
+                label: "准备",
+                children: timings.preparation_seconds?.toFixed(1) + " 秒",
+              },
+              ...(!reselected && current?.runtime.model_seconds != null
+                ? [
+                    {
+                      key: "model",
+                      label: "模型批次与种子",
+                      children:
+                        current.runtime.model_seconds.toFixed(1) + " 秒",
+                    },
+                  ]
+                : []),
+              {
+                key: "select",
+                label: "训练段选优",
+                children: timings.selection_seconds?.toFixed(1) + " 秒",
+              },
+              {
+                key: "validation",
+                label: "冻结后验证",
+                children: timings.validation_seconds?.toFixed(1) + " 秒",
+              },
+            ]}
+          />
+        )}
+        {current?.preflight && (
+          <Disclosure label="训练前检查">
+            <TrainingReview review={current.preflight} />
+          </Disclosure>
+        )}
         {current && !reselected && (
           <>
             <ModelFacts model={current} />
             <p>
               {current.runtime.gpu ?? current.runtime.device} ·{" "}
-              {Math.round(current.runtime.training_seconds)} 秒
+              {timings?.total_seconds != null ? "总耗时 " : "历史训练及评估 "}
+              {Math.round(
+                timings?.total_seconds ?? current.runtime.training_seconds,
+              )}{" "}
+              秒
             </p>
             <Disclosure label="冻结参数与检查点">
               <pre className="alpha-lab-json">
@@ -633,6 +729,11 @@ export function NewTraining({
   const [presetSaved, setPresetSaved] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [review, setReview] = useState<{
+    plan: LabPlan;
+    key: string;
+    data: LabPreflight;
+  } | null>(null);
   const header = (
     <>
       <PageHeader
@@ -737,7 +838,19 @@ export function NewTraining({
     setBusy(true);
     setError("");
     try {
-      const task = await lab.start(plan, key);
+      setReview({ plan, key, data: await lab.preflight(plan) });
+    } catch (reason) {
+      setError(describeError(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function confirm() {
+    if (!review || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const task = await lab.start(review.plan, review.key);
       navigate(trainUrl(task.id), { focusHeading: true });
     } catch (reason) {
       setError(describeError(reason));
@@ -748,6 +861,19 @@ export function NewTraining({
   return (
     <>
       {header}
+      <Modal
+        title="核对训练计划"
+        open={!!review}
+        width={660}
+        okText="确认提交训练"
+        cancelText="返回修改"
+        confirmLoading={busy}
+        onCancel={() => setReview(null)}
+        onOk={() => void confirm()}
+      >
+        {review && <TrainingReview review={review.data} />}
+        {error && <Alert type="error" title={error} />}
+      </Modal>
       <Form<TrainingForm>
         form={form}
         layout="vertical"
@@ -861,7 +987,7 @@ export function NewTraining({
                     icon={<PlayCircleOutlined />}
                     loading={busy}
                   >
-                    提交训练
+                    预检并提交训练
                   </Button>
                   {!parent && (
                     <Form.Item noStyle shouldUpdate>

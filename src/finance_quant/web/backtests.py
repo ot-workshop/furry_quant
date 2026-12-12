@@ -86,7 +86,9 @@ def backtest_router(store, *, retention_days: int = 7) -> APIRouter:
             with research_write_gate(database) as connection, connection.begin():
                 if action == "purge":
                     return enqueue_purge(connection, store, tasks, run_id, document["version"])
-                return change_lifecycle(connection, run_id, action, document["version"], retention_days)
+                return change_lifecycle(
+                    connection, run_id, action, document["version"], retention_days, root=store.root
+                )
 
         try:
             status, body = await run_in_threadpool(perform)

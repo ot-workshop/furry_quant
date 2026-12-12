@@ -357,7 +357,7 @@ def dynamic_data(root, request):
     """Describe the already-validated source without projecting or publishing data."""
     manifest = json.loads((Path(root) / "manifest.json").read_bytes())
     codes = request["data"].get("codes") or sorted(manifest.get("assets", manifest.get("codes", [])))
-    return DataConfig(Path(root), manifest.get("data_start", manifest["start"]), manifest["end"], codes)
+    return DataConfig(Path(root), manifest.get("data_start", manifest["start"]), manifest["end"], tuple(codes))
 
 
 def experiment_total(document: dict) -> int:

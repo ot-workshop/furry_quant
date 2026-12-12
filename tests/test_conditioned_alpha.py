@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from finance_quant.alpha_lab.artifacts import create_archive, folder, read, write
-from finance_quant.alpha_lab.config import DEFAULT_TURNOVER_PENALTY, Architecture, Plan, Reward
+from finance_quant.alpha_lab.config import DEFAULT_TURNOVER_PENALTY, Architecture, Plan, Reward, plan_notices
 from finance_quant.alpha_lab.data import load_data, version_for
 from finance_quant.alpha_lab.feasibility import candidate_feasibility
 from finance_quant.alpha_lab.portfolio import execute_portfolio, periods
@@ -20,6 +20,7 @@ from finance_quant.data.benchmarks import publish_series
 from finance_quant.data.market import freeze_market_snapshot
 from finance_quant.research.alpha_batch_rewards import BatchRewards
 from finance_quant.research.alpha_formula_grammar import NUMERIC_CONSTANTS, FormulaGrammar
+from finance_quant.research.dynamic_weights import month_schedule
 from finance_quant.storage import ResultStore
 from support.monthly_weights_fixture import create_fixture
 
@@ -64,6 +65,22 @@ def test_configured_layer_sizes_and_causal_weekly_schedule():
     assert [row["first_execution"] for row in rows] == ["2025-02-06", "2025-02-10", "2025-02-17"]
     assert rows[1]["training_evidence_cutoff_at"] == "2025-02-06T18:00:00+08:00"
     assert rows[1]["window_dates"][-1] < rows[1]["signal_date"]
+
+
+def test_weight_windows_match_ordinary_research_and_distinguish_rolling_evidence():
+
+    sessions = pd.bdate_range("2025-01-02", "2025-03-31")
+    holdout = sessions.get_loc("2025-02-05")
+    shared = month_schedule(sessions, "2025-01-06", "2025-03-31", "2025-02-05", 15)
+    for frequency in ("monthly", "weekly"):
+        frozen = list(periods(sessions, 1, len(sessions) - 1, frequency, 15, holdout_index=holdout))
+        rolling = list(periods(sessions, 1, len(sessions) - 1, frequency, 15))
+        if frequency == "monthly":
+            assert frozen == shared
+        assert frozen[-1]["window_dates"][-1] == "2025-02-04"
+        assert frozen[-1]["training_evidence_cutoff_at"][:10] == "2025-02-04"
+        assert rolling[-1]["window_dates"][-1] > "2025-02-05"
+        assert all(row["window_dates"][-1] < row["signal_date"] < row["first_execution"] for row in rolling)
 
 
 def test_feasibility_uses_frozen_signals_and_requires_candidate_execution_evidence(tmp_path):
@@ -139,12 +156,13 @@ def test_new_portfolio_publishes_three_real_synthetic_accounts(tmp_path):
                 "INSERT INTO candidates (formula_id, expression,sample_count,validation_net) VALUES (?,?,?,?)",
                 (identifier, expression, 1, 0.03),
             )
+    stages = []
     context = SimpleNamespace(
         identifier="portfolio-test",
         runs_root=runs,
         data_root=data,
         result_store_factory=lambda: store,
-        stage=lambda *_: None,
+        stage=lambda *args: stages.append(args),
     )
     execution = {
         "portfolio": {
@@ -153,11 +171,34 @@ def test_new_portfolio_publishes_three_real_synthetic_accounts(tmp_path):
             "backtest": {"topk": 3},
             "dates": [SAMPLE_START, SAMPLE_END],
             "rules": {"minimum_common_days": 8},
+            "evidence_policy": "pre_holdout",
         }
     }
     result = execute_portfolio(context, execution)
+    assert list(dict.fromkeys(phase for phase, _, _ in stages)) == ["prepare", "factors", "backtest", "publish"]
+    assert [n for _, _, n in stages] == sorted(n for _, _, n in stages)
+    assert any(f"历史因子计算 · 已完成 {len(ids)} / {len(ids)}" in message for _, message, _ in stages)
+    assert any("交易日截面排名 · 已完成" in message for _, message, _ in stages)
+    assert sum("Qlib 撮合与扣费" in message for _, message, _ in stages) == 3
     saved = read(folder(runs, result["alpha_lab_portfolio"]) / "portfolio.json")
     assert set(saved["accounts"]) == {"fixed", "monthly", "weekly"}
+    for frequency in ("monthly", "weekly"):
+        account = saved["accounts"][frequency]
+        count = len(account["warmup_adjustments"]) + len(account["adjustments"])
+        label = {"monthly": "按月调权", "weekly": "按周调权"}[frequency]
+        assert any(label in message and message.endswith(f"已完成 {count} / {count}") for _, message, _ in stages)
+        assert account["warmup_adjustments"] and all(
+            r["last_execution"] < SAMPLE_START for r in account["warmup_adjustments"]
+        )
+        assert sum(r["cost_yuan"] for r in account["adjustments"]) == pytest.approx(
+            account["metrics"]["total_cost_amount"]
+        )
+        for receipt, schedule in zip(account["adjustments"], account["weights"], strict=True):
+            assert receipt["first_execution"] == schedule["first_execution"]
+            assert receipt["weights"] == schedule["weights"]
+            assert receipt["training_evidence_cutoff_at"][:10] < receipt["first_execution"]
+            assert receipt["training_evidence_cutoff_at"][:10] < SAMPLE_START
+            assert isinstance(receipt["valid_days"], int)
     for account in saved["accounts"].values():
         ledger = store.get("backtests", account["run_id"])
         assert ledger["metadata"]["engine"] == "qlib"
@@ -180,6 +221,7 @@ def test_native_scoring_works_without_the_report_benchmark(tmp_path, monkeypatch
                 "holdout": [SAMPLE_START, SAMPLE_END],
             },
             "backtest": {"topk": 3, "initial_cash": 200000, "benchmark": code},
+            "reward": {"risk_free_rate": 0.052},
         }
     )
     benchmark_root = tmp_path / "official-indices"
@@ -211,6 +253,8 @@ def test_native_scoring_works_without_the_report_benchmark(tmp_path, monkeypatch
     reported_stats, report_id = scorer.native(version, left, right)
     report = store.get("backtests", report_id)
     assert report["metadata"]["benchmark"]["code"] == code
+    assert report["performance"]["methodology"]["annual_risk_free_rate"] == 0.052
+    assert report["summary"]["metrics"]["sharpe_ratio"] == pytest.approx(baseline_stats["sharpe"])
     assert len(report["trades"]) > 0
     assert reported_stats == pytest.approx(baseline_stats)
 
@@ -297,7 +341,14 @@ def test_validation_failures_cannot_change_the_sealed_pool(tmp_path):
         stage=lambda *_: None,
         store=SimpleNamespace(alpha_search_stop_requested=lambda _: False),
     )
-    training = SimpleNamespace(measure=measure, predictions=predictions, native=train_native, ic=lambda *_: 0.12)
+
+    def summary(tree, *days):
+        assert days == training_window
+        return SimpleNamespace(
+            mean=0.12 if tree != versions["rolling_mean(close, 2)"].expression else 0.33, days=3, observations=12
+        )
+
+    training = SimpleNamespace(measure=measure, predictions=predictions, native=train_native, ic_summary=summary)
     testing = SimpleNamespace(native=test_native, ic=lambda *_: -0.42)
     with create_archive(tmp_path / "candidates.sqlite3", train_selection=True) as archive:
         archive.executemany(
@@ -317,6 +368,10 @@ def test_validation_failures_cannot_change_the_sealed_pool(tmp_path):
             "SELECT formula_id,training_rank_ic,validation_rank_ic,validation_net FROM candidates "
             "WHERE selected_goal IS NOT NULL ORDER BY selection_order"
         ).fetchall() == [(expected[0], 0.12, -0.42, None), (expected[1], 0.12, -0.42, -0.8)]
+        assert archive.execute(
+            "SELECT training_rank_ic,training_rank_ic_days,training_rank_ic_observations,validation_rank_ic "
+            "FROM candidates WHERE selected_goal IS NULL"
+        ).fetchall() == [(0.33, 3, 12, None)]
         assert archive.execute("SELECT validation_net FROM candidates WHERE selected_goal IS NULL").fetchall() == [
             (None,)
         ]
@@ -379,3 +434,25 @@ def test_candidate_validation_backfill_publishes_real_individual_qlib_accounts(t
         assert len(account["orders"]) >= len(account["trades"]) > 0
         assert updated["validation_execution"][formula]["run_id"] == run_id
     assert execute_candidate_validation(context, execution) == result
+
+
+def test_plan_notices_explain_independent_rewards_without_changing_legacy_picks():
+    plan = Plan.model_validate(
+        {
+            "data": {"snapshot_id": "archive"},
+            "periods": {
+                "train": ["2020-01-01", "2024-12-31"],
+                "validation": ["2025-01-02", "2025-12-31"],
+                "holdout": ["2026-01-02", "2026-10-31"],
+            },
+            "reward": {"weights": {"sharpe": 1, "turnover": 0.1}, "turnover_penalty": 0.1},
+        }
+    )
+    before = plan.model_dump()
+    messages = plan_notices(plan)
+    assert all(any(part in notice for notice in messages) for part in ("低波动", "低回撤", "换手", "仓位", "净收益"))
+    assert plan.model_dump() == before
+    plan.selection.minimum_invested = 0.8
+    plan.selection.minimum_net = 0
+    plan.reward.weights = {"sharpe": 1, "volatility": 1, "drawdown": 1}
+    assert not plan_notices(plan)

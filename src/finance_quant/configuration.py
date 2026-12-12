@@ -61,7 +61,7 @@ _BACKTEST_FIELDS = frozenset(
         "min_cost",
     }
 )
-_BACKTEST_OPTIONALS = (
+_BACKTEST_OPTIONALS: tuple[str, ...] = (
     "initial_cash",
     "topk",
     "n_drop",
@@ -229,7 +229,7 @@ class BacktestConfig:
         if min_cost < 0:
             raise ValueError("min_cost must be nonnegative")
         validate_frequency(self.rebalance_frequency)
-        costs = ExecutionCosts(**{key: getattr(self, key) for key in ExecutionCosts.__dataclass_fields__})
+        costs = ExecutionCosts.from_config(self)
         costs.validate_range(start_date.isoformat())
         if self.benchmark is not None:
             object.__setattr__(self, "benchmark", normalize_benchmark(self.benchmark))
@@ -429,7 +429,7 @@ def parse_config(document: Any, base: Path) -> ResearchConfig:
         root=_resolve_path(data_obj["root"], base, "data.root"),
         start=data_obj["start"],
         end=data_obj["end"],
-        codes=data_obj["codes"],
+        codes=tuple(data_obj["codes"]),
         benchmark=data_obj.get("benchmark", "000300.SH"),
         validation=CrosscheckConfig.from_dict(data_obj.get("validation", {})),
     )

@@ -181,6 +181,11 @@ class PgResultStore(FileResultStore):
             raise FileNotFoundError("结果不存在")
         return row
 
+    def account_metadata(self, run_id):
+        """Read provenance without hydrating positions, trades and the full equity curve."""
+        with self.engine.connect() as connection:
+            return _unpack_metadata(self._record("backtests", run_id, connection)["metadata"])
+
     def digest(self, category, run_id):
         with self.engine.connect() as connection:
             return self._record(category, run_id, connection)["document_sha256"]
@@ -401,7 +406,7 @@ class PgResultStore(FileResultStore):
         # facts and complete holdings each have one authoritative storage path.
         connection.execute(text("SELECT pg_advisory_xact_lock(663420122)"))
         self._validate_dataset(connection, dataset_id)
-        if category == "experiments":
+        if category in ("experiments", "alpha_archives"):
             check_experiment_backtests(connection, compact)
         connection.execute(
             research_run.insert().values(

@@ -13,7 +13,7 @@ from finance_quant.task_contracts import BACKTEST_PURGE_KIND, TaskConflict
 
 from .backtest_lifecycle import (
     PUBLICATION_NAMESPACE,
-    experiment_references,
+    backtest_references,
     lifecycle_state,
     lock_backtests,
     lock_publication,
@@ -162,7 +162,7 @@ def enqueue_purge(connection, store, tasks, run_id: str, version: int):
             plan=plan,
             detail="请先移出回测，或等待当前删除任务完成。",
         )
-    if references := experiment_references(connection, run_id):
+    if references := backtest_references(connection, run_id, store.root):
         return _receipt(
             connection,
             current,
@@ -170,7 +170,9 @@ def enqueue_purge(connection, store, tasks, run_id: str, version: int):
             409,
             version,
             plan=plan,
-            detail="此回测已被存档的方案比较引用，无法彻底删除。",
+            detail="此回测被因子研究档案引用，无法彻底删除。"
+            if any("model_id" in item for item in references)
+            else "此回测已被存档的方案比较引用，无法彻底删除。",
             references=references,
         )
     if not supported():
@@ -294,8 +296,8 @@ def _current_attempt(connection, task, *, check_ownership=None):
     ):
         raise TaskConflict("删除任务身份或状态已变化。")
     if check_ownership is not None:
-        if experiment_references(connection, run_id):
-            raise PurgeRejected("回测已有存档的方案比较引用，已停止彻底删除。")
+        if backtest_references(connection, run_id, check_ownership.root):
+            raise PurgeRejected("回测已有研究档案引用，已停止彻底删除。")
         if _ownership(connection, check_ownership, run_id) != plan["binding"]:
             raise PurgeRejected("回测的登记工件或数据库归属已发生变化。")
     return current, plan

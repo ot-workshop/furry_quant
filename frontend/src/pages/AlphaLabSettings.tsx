@@ -239,6 +239,58 @@ export function BacktestFields({
   );
 }
 
+export function SelectionFields() {
+  return (
+    <>
+      {" "}
+      <NumericFields
+        path={["selection", "picks"]}
+        fields={Object.entries(goals).map(([id, label]) => [
+          id,
+          label + "入池数",
+          1,
+          `按训练段的「${label}」目标排序，最多冻结这么多条通过筛选的公式。填 0 跳过该组，三个目标合计至少填 2。`,
+        ])}
+      />
+      <NumericFields
+        path={["selection"]}
+        fields={[
+          [
+            "coverage",
+            "最低股票覆盖",
+            0.05,
+            "每个训练交易日，至少有这个比例的股票能算出有限的因子值。例如 0.80 代表覆盖至少 80% 的股票。",
+          ],
+          [
+            "valid_days",
+            "最低有效日期比例",
+            0.05,
+            "训练段内至少有这个比例的日期同时达到股票覆盖门槛，并且当日因子值能区分股票。例如 0.95 代表至少 95% 的日期。",
+          ],
+          [
+            "max_correlation",
+            "最高绝对 Rank 相关性",
+            0.01,
+            "在训练段逐日计算候选和已入池公式的股票排名相关性，再对绝对值取平均。与任一已入池公式达到此上限就跳过。",
+          ],
+          [
+            "minimum_invested",
+            "最低持仓比例",
+            0.05,
+            "训练段日均股票仓位的下限。例如 0.80 要求平均至少 80% 的净值持有股票。填 0 取消这项门槛。",
+          ],
+          [
+            "minimum_net",
+            "最低扣费净收益",
+            0.05,
+            "训练段扣费累计收益的下限。例如填 0 要求净收益非负，填 0.05 要求至少 5%。留空取消这项门槛。",
+          ],
+        ]}
+      />
+    </>
+  );
+}
+
 export function TrainingFields({
   options,
   locked,
@@ -273,6 +325,14 @@ export function TrainingFields({
                 (item) => item.id === value,
               );
               form.setFieldValue(["data", "codes"], []);
+              if (snapshot?.fields) {
+                const current: string[] =
+                  form.getFieldValue(["data", "fields"]) ?? [];
+                form.setFieldValue(
+                  ["data", "fields"],
+                  current.filter((field) => snapshot.fields?.includes(field)),
+                );
+              }
               form.setFieldValue(
                 ["backtest", "benchmark"],
                 snapshot?.benchmark ?? null,
@@ -313,12 +373,23 @@ export function TrainingFields({
             </Form.Item>
           </Col>
         </Row>
-        <Form.Item name={["data", "fields"]} label="模型词表及上下文字段">
+        <Form.Item
+          name={["data", "fields"]}
+          label="模型词表及上下文字段"
+          rules={[
+            {
+              type: "array",
+              min: 2,
+              required: true,
+              message: "至少选择两个可用字段",
+            },
+          ]}
+        >
           <Select
             mode="multiple"
             disabled={locked}
             maxTagCount="responsive"
-            options={options.fields.map((field) => ({
+            options={(snap?.fields ?? options.fields).map((field) => ({
               value: field,
               label: field,
             }))}
@@ -468,50 +539,7 @@ export function TrainingFields({
               />
             </Form.Item>
             <Disclosure label="各目标入池数量与过滤">
-              <NumericFields
-                path={["selection", "picks"]}
-                fields={Object.entries(goals).map(([id, label]) => [
-                  id,
-                  label + "入池数",
-                  1,
-                  `按训练段的「${label}」目标排序，最多冻结这么多条通过筛选的公式。填 0 跳过该组，三个目标合计至少填 2。`,
-                ])}
-              />
-              <NumericFields
-                path={["selection"]}
-                fields={[
-                  [
-                    "coverage",
-                    "最低股票覆盖",
-                    0.05,
-                    "每个训练交易日，至少有这个比例的股票能算出有限的因子值。例如 0.80 代表覆盖至少 80% 的股票。",
-                  ],
-                  [
-                    "valid_days",
-                    "最低有效日期比例",
-                    0.05,
-                    "训练段内至少有这个比例的日期同时达到股票覆盖门槛，并且当日因子值能区分股票。例如 0.95 代表至少 95% 的日期。",
-                  ],
-                  [
-                    "max_correlation",
-                    "最高绝对 Rank 相关性",
-                    0.01,
-                    "在训练段逐日计算候选和已入池公式的股票排名相关性，再对绝对值取平均。与任一已入池公式达到此上限就跳过。",
-                  ],
-                  [
-                    "minimum_invested",
-                    "最低持仓比例",
-                    0.05,
-                    "训练段日均股票仓位的下限。例如 0.80 要求平均至少 80% 的净值持有股票。填 0 取消这项门槛。",
-                  ],
-                  [
-                    "minimum_net",
-                    "最低扣费净收益",
-                    0.05,
-                    "训练段扣费累计收益的下限。例如填 0 要求净收益非负，填 0.05 要求至少 5%。留空取消这项门槛。",
-                  ],
-                ]}
-              />
+              <SelectionFields />
             </Disclosure>
             <Form.Item
               name="seed_formulas"

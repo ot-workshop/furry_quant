@@ -88,11 +88,11 @@ def _default_folds(days):
     ]
 
 
-def _available_fields(market, financial):
+def available_formula_fields(market_columns, financial):
     return [
         name
         for name, columns in FIELDS.items()
-        if (bool(financial) if name in FINANCIAL_INPUTS else set(columns).issubset(market.columns))
+        if (bool(financial) if name in FINANCIAL_INPUTS else set(columns).issubset(market_columns))
     ]
 
 
@@ -119,7 +119,7 @@ def alpha_search_options(service):
                 "end": days[-1],
                 "sessions": len(days),
                 "codes": sorted(manifest["codes"]),
-                "fields": _available_fields(market, financial),
+                "fields": available_formula_fields(market.columns, financial),
                 "financial_version": financial["version"] if financial else None,
                 "defaults": defaults,
             }

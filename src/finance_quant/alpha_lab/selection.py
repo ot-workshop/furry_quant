@@ -1,26 +1,22 @@
 """Seal a pool on training evidence, then test that fixed pool on later data."""
 
 import numpy as np
-from scipy.stats import rankdata
 
-from finance_quant.alpha_lab.artifacts import TRAIN_SELECTION, read, write
+from finance_quant.alpha_lab.artifacts import SCORING_VERSION, TRAIN_SELECTION, read, write
 from finance_quant.alpha_lab.config import GOALS
 from finance_quant.alpha_lab.data import version_for
 from finance_quant.checksums import canonical_json_sha256
 from finance_quant.data.benchmarks import ensure_series
+from finance_quant.research.evaluation import daily_rank_correlations
 
 
 def correlation(first, second):
-    valid = np.isfinite(first) & np.isfinite(second)
-    keep = valid.sum(axis=1) >= min(50, max(3, first.shape[1] // 2))
-    if keep.mean() < 0.8:
+    minimum = min(50, max(3, first.shape[1] // 2))
+    daily, counts = daily_rank_correlations(first, second, minimum)
+    good = np.isfinite(daily)
+    if (counts >= minimum).mean() < 0.8 or not good.any():
         return 1.0
-    n = valid[keep].sum(axis=1, keepdims=True)
-    x = rankdata(np.where(valid[keep], first[keep], np.nan), axis=1, nan_policy="omit") - (n + 1) / 2
-    y = rankdata(np.where(valid[keep], second[keep], np.nan), axis=1, nan_policy="omit") - (n + 1) / 2
-    norm = np.sqrt(np.nansum(x * x, axis=1) * np.nansum(y * y, axis=1))
-    good = norm > 0
-    return float(np.mean(np.abs(np.nansum(x * y, axis=1)[good] / norm[good]))) if good.any() else 1.0
+    return float(np.mean(np.abs(daily[good])))
 
 
 def _passes_selection(stats, settings):
@@ -31,12 +27,11 @@ def _passes_selection(stats, settings):
     )
 
 
-def freeze_candidates(context, path, archive, scorer, plan, train, snapshot, *, source_model=None):
-    """Read formula identities only. Every selection decision uses the training interval."""
-    seal_path = path / "selection-freeze.json"
-    basis = {
+def selection_basis(plan, snapshot, source_model):
+    return {
         "policy": TRAIN_SELECTION,
-        "source_model": source_model or context.identifier,
+        "scoring_version": SCORING_VERSION,
+        "source_model": source_model,
         "snapshot": snapshot,
         "fields": plan.data.fields,
         "codes": plan.data.codes,
@@ -46,6 +41,12 @@ def freeze_candidates(context, path, archive, scorer, plan, train, snapshot, *, 
         "backtest": plan.backtest.model_dump(mode="json"),
         "risk_free_rate": plan.reward.risk_free_rate,
     }
+
+
+def freeze_candidates(context, path, archive, scorer, plan, train, snapshot, *, source_model=None):
+    """Read formula identities only. Every selection decision uses the training interval."""
+    seal_path = path / "selection-freeze.json"
+    basis = selection_basis(plan, snapshot, source_model or context.identifier)
     if seal_path.exists():
         saved = read(seal_path)
         if saved["basis"] != basis or saved["sha256"] != canonical_json_sha256(saved["selection"]):
@@ -54,7 +55,8 @@ def freeze_candidates(context, path, archive, scorer, plan, train, snapshot, *, 
 
     records = archive.execute("SELECT formula_id,expression FROM candidates ORDER BY formula_id").fetchall()
     archive.execute(
-        "UPDATE candidates SET training_rank_ic=NULL,validation_net=NULL,validation_rank_ic=NULL,"
+        "UPDATE candidates SET training_rank_ic=NULL,training_rank_ic_days=NULL,training_rank_ic_observations=NULL,"
+        "validation_net=NULL,validation_rank_ic=NULL,"
         "turnover=NULL,sharpe=NULL,volatility=NULL,drawdown=NULL,average_invested=NULL,selected_goal=NULL,"
         "selection_net=NULL,selection_sharpe=NULL,selection_volatility=NULL,selection_drawdown=NULL,selection_order=NULL"
     )
@@ -71,14 +73,16 @@ def freeze_candidates(context, path, archive, scorer, plan, train, snapshot, *, 
         stats = scorer.measure(version, *train, selection=True)
         if not _passes_selection(stats, plan.selection):
             continue
+        ic = scorer.ic_summary(version.expression, *train)
         archive.execute(
-            "UPDATE candidates SET selection_net=?,selection_sharpe=?,selection_volatility=?,selection_drawdown=? "
-            "WHERE formula_id=?",
-            (*(stats[key] for key in ("net", *GOALS)), identifier),
+            "UPDATE candidates SET selection_net=?,selection_sharpe=?,selection_volatility=?,selection_drawdown=?,"
+            "training_rank_ic=?,training_rank_ic_days=?,training_rank_ic_observations=? WHERE formula_id=?",
+            (*(stats[key] for key in ("net", *GOALS)), ic.mean, ic.days, ic.observations, identifier),
         )
-        eligible[identifier] = (expression, version, stats)
+        eligible[identifier] = (expression, version, stats, ic)
 
-    picks, selected, signals = [], set(), []
+    picks, selected = [], set()
+    signals: list[np.ndarray] = []
     for goal in GOALS:
         limit = plan.selection.picks.get(goal, 0)
         direction = 1 if goal == "volatility" else -1
@@ -99,20 +103,21 @@ def freeze_candidates(context, path, archive, scorer, plan, train, snapshot, *, 
             if context.store.alpha_search_stop_requested(context.identifier):
                 archive.commit()
                 return None
-            expression, version, stats = eligible[identifier]
+            expression, version, stats, ic = eligible[identifier]
             predicted = scorer.predictions(version.expression, *train)
             if any(correlation(predicted, prior) >= plan.selection.max_correlation for prior in signals):
                 continue
             native, run_id = scorer.native(version, *train, report=False)
             if not _passes_selection(native, plan.selection):
                 continue
-            ic = scorer.ic(version.expression, *train)
             picks.append(
                 {
                     "formula_id": identifier,
                     "expression": expression,
                     "goal": goal,
-                    "rank_ic": ic,
+                    "rank_ic": ic.mean,
+                    "rank_ic_days": ic.days,
+                    "rank_ic_observations": ic.observations,
                     "training_score": stats,
                     "training_qlib": native,
                     "training_run_id": run_id,
@@ -122,8 +127,8 @@ def freeze_candidates(context, path, archive, scorer, plan, train, snapshot, *, 
             signals.append(predicted)
             count += 1
     archive.executemany(
-        "UPDATE candidates SET selected_goal=?,selection_order=?,training_rank_ic=? WHERE formula_id=?",
-        ((pick["goal"], index, pick["rank_ic"], pick["formula_id"]) for index, pick in enumerate(picks)),
+        "UPDATE candidates SET selected_goal=?,selection_order=? WHERE formula_id=?",
+        ((pick["goal"], index, pick["formula_id"]) for index, pick in enumerate(picks)),
     )
     archive.commit()
     payload = {"considered": len(records), "eligible": len(eligible), "picks": picks}

@@ -38,6 +38,7 @@ import {
 } from "../components/ui";
 import AlphaLabFactorAnalysis from "./AlphaLabFactorAnalysis";
 import { CandidateReport } from "./AlphaLabValidation";
+import { ReselectArchive } from "./AlphaLabReview";
 import { goals } from "./AlphaLabSettings";
 import {
   backToFactorResearch,
@@ -64,7 +65,6 @@ export default function AlphaLabCandidates({
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const [chosen, setChosen] = useState<string[] | null>(null);
-  const [opened, setOpened] = useState<LabCandidate | null>(null);
   const [message, setMessage] = useState<{
     type: "success" | "error";
     text: string;
@@ -84,17 +84,6 @@ export default function AlphaLabCandidates({
     },
   );
   const model = useApiResource((signal) => lab.model(id, signal), [id]);
-  const linked = useApiResource(
-    candidateId && opened?.formula_id !== candidateId
-      ? (signal) => lab.candidate(id, candidateId, signal)
-      : null,
-    [id, candidateId, opened?.formula_id],
-  );
-  const detail = candidateId
-    ? opened?.formula_id === candidateId
-      ? opened
-      : linked.data
-    : null;
   const rows = useApiResource(
     (signal) =>
       lab.candidates(
@@ -131,17 +120,25 @@ export default function AlphaLabCandidates({
     .filter((job) => !runningValidation(job))
     .map((job) => job.id)
     .join(",");
-  const previousRun = detail
-    ? model.data?.validation_runs?.[detail.formula_id]
-    : undefined;
   const detailJob =
-    detail && latestJob?.request.candidate_ids?.includes(detail.formula_id)
+    candidateId && latestJob?.request.candidate_ids?.includes(candidateId)
       ? latestJob
       : null;
-  const detailRun =
-    detail && detailJob
-      ? detailJob.result?.validation_runs?.[detail.formula_id]
-      : previousRun;
+  const requestedRun = candidateId
+    ? detailJob?.result?.validation_runs?.[candidateId]
+    : undefined;
+  const linked = useApiResource(
+    candidateId
+      ? (signal) => lab.candidate(id, candidateId, signal, requestedRun)
+      : null,
+    [id, candidateId, requestedRun],
+  );
+  const detail = linked.data;
+  const previousRun = detail
+    ? (detail.validation_run_id ??
+      model.data?.validation_runs?.[detail.formula_id])
+    : undefined;
+  const detailRun = detailJob ? requestedRun : previousRun;
   const detailValidationError =
     detail &&
     (latestJob?.result?.validation_failures?.[detail.formula_id] ??
@@ -149,9 +146,14 @@ export default function AlphaLabCandidates({
         ? model.data?.validation_failures?.[detail.formula_id]
         : undefined));
   useEffect(() => setPollValidations(validationActive), [validationActive]);
+  const { reload: reloadModel } = model;
+  const { reload: reloadRows } = rows;
   useEffect(() => {
-    if (finishedJobs) model.reload();
-  }, [finishedJobs, model.reload]);
+    if (finishedJobs) {
+      reloadModel();
+      reloadRows();
+    }
+  }, [finishedJobs, reloadModel, reloadRows]);
   const next =
     portfolioUrl(id) +
     "?" +
@@ -262,15 +264,22 @@ export default function AlphaLabCandidates({
         back={backToFactorResearch}
         headingRef={focusNavigationHeading}
         extra={
-          selected.length >= 2 && (
-            <AppLink
-              to={next}
-              button={{ type: "primary", icon: <ArrowRightOutlined /> }}
-              focusHeading
-            >
-              建立组合 · {selected.length} 条
-            </AppLink>
-          )
+          <Space wrap>
+            {ready &&
+              ["succeeded", "published"].includes(ready.status) &&
+              ready.candidate_count > 0 && (
+                <ReselectArchive model={ready} key={id} />
+              )}
+            {selected.length >= 2 && (
+              <AppLink
+                to={next}
+                button={{ type: "primary", icon: <ArrowRightOutlined /> }}
+                focusHeading
+              >
+                建立组合 · {selected.length} 条
+              </AppLink>
+            )}
+          </Space>
         }
       />
       <LabNavigation current="candidates" taskId={id} model={id} />
@@ -404,7 +413,6 @@ export default function AlphaLabCandidates({
                           type="button"
                           className="alpha-lab-expression"
                           onClick={() => {
-                            setOpened(item);
                             setMessage(null);
                             setRouteSearch({ candidate: item.formula_id });
                           }}
@@ -480,7 +488,6 @@ export default function AlphaLabCandidates({
         title="公式详情"
         open={Boolean(candidateId)}
         onClose={() => {
-          setOpened(null);
           setRouteSearch({ candidate: null });
         }}
         size="large"
@@ -525,8 +532,37 @@ export default function AlphaLabCandidates({
                   label: "验证扣费净收益",
                   children: pct(detail.validation_net),
                 },
+                {
+                  key: "turnover",
+                  label: "验证日均换手",
+                  children: pct(detail.turnover),
+                },
               ]}
             />
+            {detail.original_validation && (
+              <Space wrap size={12} className="alpha-lab-note">
+                <Tag color="blue">单因子补跑</Tag>
+                {detail.original_validation.failure ? (
+                  <span>
+                    原验证未完成 · {detail.original_validation.failure}
+                  </span>
+                ) : (
+                  <span>
+                    原验证净收益{" "}
+                    {pct(detail.original_validation.validation_net)} · 日均换手{" "}
+                    {pct(detail.original_validation.turnover)}
+                  </span>
+                )}
+                {detail.original_validation.run_id &&
+                  detail.original_validation.run_id !== detailRun && (
+                    <AppLink
+                      to={paths.backtest(detail.original_validation.run_id)}
+                    >
+                      原验证回测
+                    </AppLink>
+                  )}
+              </Space>
+            )}
             <Space
               orientation="vertical"
               size={8}
@@ -568,6 +604,7 @@ export default function AlphaLabCandidates({
                 key={`${detail.formula_id}:${detailRun ?? "pending"}`}
                 modelId={id}
                 formulaId={detail.formula_id}
+                runId={detailRun}
               />
             ) : (
               <p className="alpha-lab-note">

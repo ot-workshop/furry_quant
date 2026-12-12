@@ -51,7 +51,7 @@ class WeightRules:
             value = getattr(self, name)
             if name == "maximum_weight" and value is None:
                 continue
-            if isinstance(value, bool) or not isinstance(value, Real) or not minimum <= value <= maximum:
+            if isinstance(value, bool) or not isinstance(value, Real) or not minimum <= float(value) <= maximum:
                 raise ValueError(f"{RULE_LABELS[name]}须在 {minimum} 至 {maximum} 之间")
         if self.minimum_common_days > self.window_sessions:
             raise ValueError("最少共同有效训练日不能超过训练窗口")
@@ -110,11 +110,19 @@ def month_schedule(sessions, start, end, holdout_start, window):
     left, right, holdout = (dates.index(day) for day in (start, end, holdout_start))
     if left < 2 or not left < holdout <= right:
         raise ValueError("回测前须有两个交易日，留出起点须晚于回测开始且位于回测区间")
-    output = []
+    return weight_schedule(sessions, left, right, window, holdout_index=holdout)
+
+
+def weight_schedule(sessions, left, right, window, *, frequency="monthly", holdout_index=None):
+    """Inclusive execution indices. Evidence ends before the signal and optional holdout."""
+    if not 2 <= left <= right < len(sessions) or (holdout_index is not None and not 0 < holdout_index < len(sessions)):
+        raise ValueError("调权区间必须有前置交易日并位于交易日历内")
+    dates = sessions.strftime("%Y-%m-%d").tolist()
+    output: list[dict] = []
     for day in range(left, right + 1):
-        month = dates[day][:7]
+        month = str(pd.Period(dates[day], freq="W-FRI")) if frequency == "weekly" else dates[day][:7]
         if not output or output[-1]["month"] != month:
-            cutoff_index = min(day - 2, holdout - 1)
+            cutoff_index = min(day - 2, holdout_index - 1) if holdout_index is not None else day - 2
             first = max(0, cutoff_index - window + 1)
             output.append(
                 {
@@ -123,7 +131,7 @@ def month_schedule(sessions, start, end, holdout_start, window):
                     "signal_date": dates[day - 1],
                     "cutoff_at": clock(dates[day - 2], 18).isoformat(),
                     "training_evidence_cutoff_at": clock(dates[cutoff_index], 18).isoformat(),
-                    "embargo_exit_from": dates[min(day - 2, holdout - 1)],
+                    "embargo_exit_from": dates[cutoff_index],
                     "window_dates": dates[first : cutoff_index + 1],
                     "executions": {},
                 }
@@ -157,9 +165,11 @@ def market_evidence(market):
     return evidence, statuses
 
 
-def score_history(market, sessions, factors, financials, evidence, statuses):
+def score_history(market, sessions, factors, financials, evidence, statuses, *, on_factor=None, on_session=None):
     """Apply execution missing policies only after the causal market eligibility checks."""
-    frame, _, _ = calculate_factor_values(market, factors, exchange_calendar=sessions, financials=financials)
+    frame, _, _ = calculate_factor_values(
+        market, factors, exchange_calendar=sessions, financials=financials, on_factor=on_factor
+    )
     specs = {spec.key: spec for spec in factors.specs}
     columns = [f"factor_{key}" for key in specs]
     frame[columns] = frame[columns].where(np.isfinite(frame[columns]))
@@ -181,7 +191,8 @@ def score_history(market, sessions, factors, financials, evidence, statuses):
             {(day, instrument): bool(ok) for day, ok in zip(days[lookback:], latest <= cutoffs[lookback:], strict=True)}
         )
     history, exclusions = {}, {}
-    for date, section in frame.groupby("date", sort=True):
+    sections = frame.groupby("date", sort=True)
+    for index, (date, section) in enumerate(sections, 1):
         day = date.strftime("%Y-%m-%d")
         causal = []
         for instrument in section.instrument:
@@ -215,6 +226,8 @@ def score_history(market, sessions, factors, financials, evidence, statuses):
         )
         for row in rank_section(visible.loc[eligible], date, specs, assigned=assigned, neutralization=PRICE_ONLY).rows:
             history[day, row["instrument"]] = row
+        if on_session is not None:
+            on_session(index, sections.ngroups)
     return history, exclusions
 
 
@@ -334,12 +347,16 @@ def train_schedule(market, sessions, factors, financials, months, horizon, rules
     evidence, statuses = market_evidence(market)
     history, exclusions = score_history(market, sessions, factors, financials, evidence, statuses)
     labels = forward_open_labels(market, sessions, horizon, sessions[-1].strftime("%Y-%m-%d"))
+    trained = fit_weight_schedule(months, labels, history, exclusions, evidence, statuses, factors, rules)
+    return history, exclusions, list(trained)
+
+
+def fit_weight_schedule(months, labels, history, exclusions, evidence, statuses, factors, rules):
+    """Share the previous-weight chain without retaining daily observations in every consumer."""
     static = factors.weights
     specs = {spec.key: spec for spec in factors.specs}
     previous = static
-    trained = []
     for month in months:
         result = estimate_month(month, labels, history, exclusions, evidence, statuses, specs, rules, static, previous)
-        trained.append(result)
         previous = result["weights"]
-    return history, exclusions, trained
+        yield result

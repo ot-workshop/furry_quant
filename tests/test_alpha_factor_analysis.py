@@ -6,7 +6,7 @@ from collections import defaultdict
 import httpx
 from fastapi.testclient import TestClient
 
-from finance_quant.alpha_lab.artifacts import create_archive, folder, write
+from finance_quant.alpha_lab.artifacts import create_archive, folder, read, write
 from finance_quant.alpha_lab.config import Plan
 from finance_quant.alpha_lab.data import version_for
 from finance_quant.application.formula_drafts import FormulaDraftInference
@@ -82,6 +82,46 @@ def test_explains_archived_formula_and_interprets_only_its_metrics(tmp_path):
     for internal in ("Bearer fixture", "sealed-market", "600001.SH", "not-evidence", "2026-10-30"):
         assert internal not in response.text
         assert internal not in payload["messages"][1]["content"]
+
+
+def test_analysis_pins_the_requested_backfill_instead_of_latest_or_archived_metrics(tmp_path):
+    replies = defaultdict(lambda: ModelReply(json.dumps(REPORT, ensure_ascii=False)))
+    with inference_server(replies) as (inference, calls):
+        client, route = fixture_client(tmp_path, inference)
+        formula = route.split("/")[-2]
+        path = folder(tmp_path / "runs", "joint-model") / "model.json"
+        model = read(path)
+        old = {
+            "run_id": "earlier",
+            "task_id": "task-a",
+            "metrics": {"validation_net": -0.02, "turnover": 0.15},
+            "average_invested": 0.61,
+        }
+        new = {
+            "run_id": "later",
+            "task_id": "task-b",
+            "metrics": {"validation_net": 0.81, "turnover": 0.89},
+            "average_invested": 0.99,
+        }
+        model.update(
+            validation_runs={formula: "later"},
+            original_validation_runs={},
+            validation_execution={formula: new},
+            validation_history={"task-a": {formula: old}, "task-b": {formula: new}},
+        )
+        write(path, model)
+        assert client.post(route + "?run_id=unknown", json={}).status_code == 404
+        assert client.post(route + "?run_id=earlier", json={}).status_code == 200
+        assert client.post(route, json={}).status_code == 200
+    assert len(calls) == 2
+    for call, receipt in zip(calls, (old, new), strict=True):
+        evidence = json.loads(call["body"]["messages"][1]["content"])
+        assert (
+            evidence["validation"]["run_id"] == evidence["feasibility_report"]["validation_run_id"] == receipt["run_id"]
+        )
+        assert evidence["validation"]["validation_net"] == receipt["metrics"]["validation_net"]
+        assert evidence["validation"]["turnover"] == receipt["metrics"]["turnover"]
+        assert evidence["validation"]["average_invested"] == receipt["average_invested"]
 
 
 def test_unconfigured_and_malformed_analysis_do_not_return_fake_results(tmp_path):

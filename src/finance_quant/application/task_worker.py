@@ -13,9 +13,11 @@ from time import monotonic
 from filelock import FileLock
 
 from finance_quant.alpha_lab.config import PORTFOLIO as ALPHA_LAB_PORTFOLIO
+from finance_quant.alpha_lab.config import RESELECT as ALPHA_LAB_RESELECT
 from finance_quant.alpha_lab.config import TRAIN as ALPHA_LAB_TRAIN
 from finance_quant.alpha_lab.config import VALIDATION as ALPHA_LAB_VALIDATION
 from finance_quant.alpha_lab.portfolio import execute_portfolio
+from finance_quant.alpha_lab.reselection import execute_reselection
 from finance_quant.alpha_lab.training import execute_training
 from finance_quant.alpha_lab.validation import execute_candidate_validation
 from finance_quant.application import (
@@ -201,6 +203,9 @@ def run_task(
             elif task["execution"].get("mode") == ALPHA_LAB_TRAIN:
                 result, paused = execute_training(context, task["execution"])
                 return _finish_or_log(store, identifier, "interrupted" if paused else "succeeded", result=result)
+            elif task["execution"].get("mode") == ALPHA_LAB_RESELECT:
+                model = execute_reselection(context, task["execution"])
+                result = {"alpha_lab_model": context.identifier, "dataset_id": model.get("dataset_id")}
             elif task["execution"].get("mode") == ALPHA_LAB_PORTFOLIO:
                 result = execute_portfolio(context, task["execution"])
             elif task["execution"].get("mode") == ALPHA_LAB_VALIDATION:

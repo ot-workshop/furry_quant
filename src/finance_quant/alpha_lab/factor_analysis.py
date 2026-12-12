@@ -58,7 +58,9 @@ def analysis_evidence(model, candidate, version, feasibility_report):
         "train_rank_ic": candidate["training_rank_ic"],
         "selection_stage": "training" if model.get("selection_policy") == TRAIN_SELECTION else "validation",
         "validation": {
-            "source": "已保存的候选验证摘要",
+            "source": "单因子 Qlib 补跑" if candidate.get("validation_task_id") else "已保存的候选验证摘要",
+            "run_id": candidate.get("validation_run_id"),
+            "annual_risk_free_rate": plan["reward"]["risk_free_rate"],
             "selection_goal": candidate["selected_goal"],
             **{
                 key: candidate[key]
@@ -114,7 +116,7 @@ async def explain_candidate(inference: FormulaDraftInference, evidence: dict) ->
             "balance": "模型服务返回余额不足，请检查账户余额。",
             "rate_limit": "模型服务达到调用频率限制，请稍后重试。",
             "connection": "后端无法连接模型服务，请检查后端网络。",
-        }.get(error.code) or {
+        }.get(error.code or "") or {
             422: "模型未返回这条公式的分析，请重试。",
             504: "连接模型或等待分析超时，请重试。",
         }.get(error.status, "模型服务暂时无法完成分析，请稍后重试。")

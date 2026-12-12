@@ -1,7 +1,6 @@
 src/components/charts.tsx | react-hooks/exhaustive-deps | React Hook useMemo has a missing dependency: 'build'. Either include it or remove the dependency array. If 'build' changes too often, find the parent component that defines it and wrap that definition in useCallback. | [palette, width, ...deps],
 src/components/charts.tsx | react-hooks/exhaustive-deps | React Hook useMemo has a spread element in its dependency array. This means we can't statically verify whether you've passed the correct dependencies. | [palette, width, ...deps],
 src/hooks/useExperimentSubmission.ts | react-hooks/exhaustive-deps | React Hook useLayoutEffect has a missing dependency: 'stop'. Either include it or remove the dependency array. | }, [active]);
-src/pages/AlphaLabCandidates.tsx | react-hooks/exhaustive-deps | React Hook useEffect has a missing dependency: 'model'. Either include it or remove the dependency array. | }, [finishedJobs, model.reload]);
 src/pages/AlphaLabTraining.tsx | react-hooks/exhaustive-deps | React Hook useEffect has missing dependencies: 'model' and 'progress'. Either include them or remove the dependency array. | }, [
 src/pages/ForwardRegistrationDetail.tsx | react-hooks/exhaustive-deps | React Hook useCallback has a missing dependency: 'state'. Either include it or remove the dependency array. | }, [state.reload]);
 src/research/sections/FactorSection.tsx | react-hooks/exhaustive-deps | React Hook useMemo has a missing dependency: 'options'. Either include it or remove the dependency array. | }, [options.factor_definitions]);

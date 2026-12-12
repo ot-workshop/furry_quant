@@ -3,10 +3,10 @@
 from functools import lru_cache
 
 import numpy as np
-from numpy.lib.stride_tricks import sliding_window_view
-from scipy.stats import rankdata
 
-from finance_quant.research.factor_expression import BINARY, VALUATION_INPUTS, evaluate_expression
+from finance_quant.research.evaluation import rank_ic_summary
+from finance_quant.research.expression_windows import rolling_values
+from finance_quant.research.factor_expression import WINDOW_MINIMUM, Expression, evaluate_expression, pointwise
 from finance_quant.research.manual_formula import ExpressionVersion
 from finance_quant.research.market_factors import _prepare_frame
 from finance_quant.research.rolling_maturity import MIN_STOCKS, _causal_quotes, formula_config
@@ -19,21 +19,16 @@ class BatchRewards:
         frame, _, _ = _prepare_frame(quotes, formula_config(scope), None, days, financials)
         shape = (len(instruments), len(days))
         self.suspended = (
-            frame["is_suspended"].eq(True).to_numpy().reshape(shape)
+            frame["is_suspended"].eq(True).fillna(False).to_numpy(dtype=bool).reshape(shape)
             if "is_suspended" in frame
             else np.zeros(shape, dtype=bool)
         )
-        columns = {}
-        for field in fields:
-            if field == "adjusted_close":
-                valid = frame.adj_factor.where(np.isfinite(frame.adj_factor) & frame.adj_factor.gt(0))
-                base = valid.groupby(frame.instrument).transform("first")
-                column = frame.close * valid / base
-            else:
-                column = frame[field]
-                if field in VALUATION_INPUTS:
-                    column = column.where(column.gt(0))
-            columns[field] = column.to_numpy(dtype=float).reshape(shape)
+        # Use the same valuation filters, financial availability and adjustment
+        # base as published formulas. Materialize each field once per frozen grid.
+        columns = {
+            name: evaluate_expression(frame, Expression("field", value=name))[0].to_numpy(dtype=float).reshape(shape)
+            for name in fields
+        }
         stocks = {ticker: number for number, ticker in enumerate(sorted(instruments))}
         dates = {day.strftime("%Y-%m-%d"): number for number, day in enumerate(days)}
         returns = np.full(shape, np.nan)
@@ -59,31 +54,21 @@ class BatchRewards:
                 values = columns[node.value][:, start:stop]
             elif op == "number":
                 values = node.value
-            elif op in BINARY:
-                values = BINARY[op](
-                    evaluate_range(node.args[0], start, stop), evaluate_range(node.args[1], start, stop)
-                )
-            elif op == "neg":
-                values = -evaluate_range(node.args[0], start, stop)
-            elif op == "pos":
-                values = evaluate_range(node.args[0], start, stop)
-            else:
+            elif op in WINDOW_MINIMUM:
                 window = node.value
-                warmup = max(0, start - window)
+                history = window if op == "lag" else window - 1
+                warmup = max(0, start - history)
                 left = evaluate_range(node.args[0], warmup, stop)
-                length = stop - warmup
-                values = np.full((shape[0], length), np.nan)
-                if op == "lag" and window < length:
-                    values[:, window:] = left[:, :-window]
-                elif op in ("rolling_mean", "rolling_std") and window <= length:
-                    views = sliding_window_view(left, window, axis=1)
-                    if op == "rolling_mean":
-                        values[:, window - 1 :] = views.mean(axis=-1)
-                    else:
-                        # Center first to preserve constant windows and small variations at high price levels.
-                        centered = views - views[..., :1]
-                        values[:, window - 1 :] = centered.std(axis=-1, ddof=1)
+                if op == "lag":
+                    values = np.full_like(left, np.nan)
+                    if window < left.shape[1]:
+                        values[:, window:] = left[:, : left.shape[1] - window]
+                else:
+                    values = rolling_values(left, op, window)
                 values = values[:, start - warmup :]
+            else:
+                with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                    values = pointwise(op, *(evaluate_range(arg, start, stop) for arg in node.args))
             return np.where(np.isfinite(values) & ~self.suspended[:, start:stop], values, np.nan)
 
         self.evaluate_range = evaluate_range
@@ -92,18 +77,5 @@ class BatchRewards:
     def reward(self, expression):
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             predictions = self.evaluate(expression)[:, self.sample].T
-        valid = np.isfinite(predictions) & np.isfinite(self.returns)
-        keep = valid.sum(axis=1) >= MIN_STOCKS
-        if keep.sum() < self.min_days:
-            return None
-        n = valid[keep].sum(axis=1)
-        x = rankdata(np.where(valid[keep], predictions[keep], np.nan), axis=1, nan_policy="omit")
-        y = rankdata(np.where(valid[keep], self.returns[keep], np.nan), axis=1, nan_policy="omit")
-        x -= (n[:, None] + 1) / 2
-        y -= (n[:, None] + 1) / 2
-        denom = np.sqrt(np.nansum(x * x, axis=1) * np.nansum(y * y, axis=1))
-        defined = denom > 0
-        if defined.sum() < self.min_days:
-            return None
-        value = (np.nansum(x * y, axis=1)[defined] / denom[defined]).mean()
-        return float(np.clip(value, -1, 1))
+        summary = rank_ic_summary(predictions, self.returns, MIN_STOCKS)
+        return summary.mean if summary.days >= self.min_days else None

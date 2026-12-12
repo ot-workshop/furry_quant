@@ -21,8 +21,25 @@ import { AppLink, MonoId, Section } from "./ui";
 import "./backtestLifecycle.css";
 
 interface Reference {
+  model_id?: string;
+  owner?: string;
+  validation_kind?: string;
+  formula_id?: string;
   id: string;
   name: string;
+}
+
+function referenceTarget(item: Reference) {
+  if (!item.model_id) return paths.experiment(item.id);
+  if (item.validation_kind === "portfolio")
+    return paths.alphaPortfolio(item.model_id, item.owner);
+  return paths.alphaCandidates(
+    item.model_id,
+    item.formula_id,
+    item.validation_kind === "backfill" && item.owner
+      ? { validation: item.owner }
+      : undefined,
+  );
 }
 
 function referencesFrom(error: unknown): Reference[] {
@@ -394,7 +411,7 @@ export function BacktestLifecyclePanel({
                     <ul>
                       {problem.references.map((reference) => (
                         <li key={reference.id}>
-                          <AppLink to={paths.experiment(reference.id)}>
+                          <AppLink to={referenceTarget(reference)}>
                             {reference.name}
                           </AppLink>
                         </li>

@@ -2,15 +2,54 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from itertools import pairwise
 from operator import itemgetter
 
 import numpy as np
 import pandas as pd
 from qlib.contrib.eva.alpha import calc_ic
+from scipy.stats import rankdata
 
 from finance_quant.research.factor_library import FACTOR_LIBRARY
 from finance_quant.research.registry import EvaluationConfig
+
+
+@dataclass(frozen=True)
+class RankICSummary:
+    mean: float | None
+    days: int
+    observations: int
+
+
+def daily_rank_correlations(values: np.ndarray, targets: np.ndarray, minimum: int) -> tuple[np.ndarray, np.ndarray]:
+    """Spearman correlations on pairwise finite rows, with average ranks for ties."""
+    if values.shape != targets.shape or values.ndim != 2:
+        raise ValueError("Rank inputs must be matching day-by-stock panels")
+    valid = np.isfinite(values) & np.isfinite(targets)
+    counts = valid.sum(axis=1)
+    keep = counts >= minimum
+    correlations = np.full(len(counts), np.nan)
+    if keep.any():
+        mask = valid[keep]
+        center = (counts[keep, None] + 1) / 2
+
+        def centered(panel):
+            ranks = rankdata(np.where(mask, panel[keep], np.nan), axis=1, nan_policy="omit")
+            return np.where(mask, ranks - center, 0.0)
+
+        x, y = centered(values), centered(targets)
+        norm = np.sqrt(np.sum(x * x, axis=1) * np.sum(y * y, axis=1))
+        good = norm > 0
+        correlations[np.flatnonzero(keep)[good]] = np.sum(x * y, axis=1)[good] / norm[good]
+    return correlations, counts
+
+
+def rank_ic_summary(values: np.ndarray, targets: np.ndarray, minimum: int = 2) -> RankICSummary:
+    daily, counts = daily_rank_correlations(values, targets, minimum)
+    good = np.isfinite(daily)
+    mean = float(np.clip(daily[good].mean(), -1, 1)) if good.any() else None
+    return RankICSummary(mean, int(good.sum()), int(counts[good].sum()))
 
 
 def _number(value) -> float | None:

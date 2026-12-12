@@ -73,7 +73,35 @@ export type LabPlan = {
   seeds: string[];
   parent?: string | null;
 };
+export type LabPreflight = {
+  periods: Record<
+    "train" | "validation" | "holdout",
+    { first: string; last: string; days: number }
+  >;
+  notices: string[];
+  fields: Record<string, number>;
+  stock_count: number;
+  history: number;
+  required_history: number;
+  anchors: number;
+  samples: number;
+  stock_days: number;
+  device: string;
+  parameters: number;
+  torch_version: string;
+  updates: number;
+  fast_account: boolean;
+};
+type Timings = {
+  preparation_seconds: number;
+  selection_seconds: number;
+  validation_seconds: number;
+  total_seconds: number;
+};
 export type LabModel = {
+  reselection_runtime?: Timings;
+  selection_eligible?: number;
+  preflight?: LabPreflight;
   id: string;
   name: string;
   source: "imported" | "trained" | "reselected";
@@ -86,7 +114,8 @@ export type LabModel = {
     device: string;
     updates: number;
     training_seconds: number;
-  };
+    model_seconds?: number;
+  } & Partial<Timings>;
   plan: LabPlan;
   candidate_count: number;
   checkpoint_sha256?: string | null;
@@ -100,6 +129,10 @@ export type LabModel = {
   weight_start?: string;
 };
 export type LabTask = {
+  started_at?: string | null;
+  created_at?: string;
+  stage?: string;
+  portfolio_summary?: import("./research").ResearchTask["portfolio_summary"];
   training_summary?: import("./research").ResearchTask["training_summary"];
   expressions?: Record<string, string>;
   id: string;
@@ -120,6 +153,14 @@ export type LabTask = {
   };
 };
 export type LabCandidate = {
+  validation_run_id?: string | null;
+  validation_task_id?: string;
+  original_validation?: {
+    run_id?: string | null;
+    failure?: string | null;
+    validation_net: number | null;
+    turnover: number | null;
+  };
   formula_id: string;
   expression: string;
   first_batch: number | null;
@@ -142,6 +183,7 @@ export type LabCandidate = {
 export type LabOptions = {
   snapshots: {
     id: string;
+    fields?: string[];
     codes: string[];
     start: string;
     end: string;
@@ -167,7 +209,18 @@ export type LabProgress = {
     unique_token_rows?: number;
   }[];
 };
+type EvidencePolicy = "pre_holdout" | "rolling";
 export type LabAccount = {
+  adjustments?: {
+    first_execution: string;
+    last_execution: string;
+    training_evidence_cutoff_at: string;
+    valid_days: number;
+    fallback_reason: string | null;
+    average_daily_turnover: number;
+    cost_yuan: number;
+    net_return: number;
+  }[];
   metrics: Record<string, number | null>;
   equity: {
     date: string;
@@ -192,6 +245,7 @@ export type LabAccount = {
   run_id?: string;
 };
 export type LabPortfolio = {
+  evidence_policy?: EvidencePolicy;
   id: string;
   source: "imported" | "qlib";
   dates: LabDates;
@@ -202,6 +256,7 @@ export type LabPortfolio = {
   accounts: Partial<Record<Frequency, LabAccount>>;
 };
 export type PortfolioRequest = {
+  evidence_policy: EvidencePolicy;
   model_id: string;
   candidate_ids: string[];
   backtest: LabBacktest;
@@ -251,18 +306,24 @@ function post<T>(
 export const lab = {
   analysisStatus: (signal?: AbortSignal) =>
     request<{ available: boolean }>(`${base}/analysis/status`, { signal }),
-  feasibility: (modelId: string, formulaId: string, signal?: AbortSignal) =>
+  feasibility: (
+    modelId: string,
+    formulaId: string,
+    signal?: AbortSignal,
+    runId?: string,
+  ) =>
     request<CandidateFeasibility>(
-      `${modelBase(modelId)}/candidates/${encodeURIComponent(formulaId)}/feasibility`,
+      `${modelBase(modelId)}/candidates/${encodeURIComponent(formulaId)}/feasibility${query({ run_id: runId })}`,
       { signal },
     ),
   analyzeCandidate: (
     modelId: string,
     formulaId: string,
     signal?: AbortSignal,
+    runId?: string,
   ) =>
     request<FactorAnalysis>(
-      `${modelBase(modelId)}/candidates/${encodeURIComponent(formulaId)}/analysis`,
+      `${modelBase(modelId)}/candidates/${encodeURIComponent(formulaId)}/analysis${query({ run_id: runId })}`,
       {
         method: "POST",
         body: {},
@@ -294,9 +355,14 @@ export const lab = {
       `${modelBase(id)}/candidates${query(params)}`,
       { signal },
     ),
-  candidate: (id: string, formulaId: string, signal?: AbortSignal) =>
+  candidate: (
+    id: string,
+    formulaId: string,
+    signal?: AbortSignal,
+    runId?: string,
+  ) =>
     request<LabCandidate>(
-      `${modelBase(id)}/candidates/${encodeURIComponent(formulaId)}`,
+      `${modelBase(id)}/candidates/${encodeURIComponent(formulaId)}${query({ run_id: runId })}`,
       { signal },
     ),
   archive: (id: string, year: string, signal?: AbortSignal) =>
@@ -324,6 +390,9 @@ export const lab = {
       { candidate_ids: candidateIds },
       key,
     ),
+  preflight: (plan: LabPlan) => post<LabPreflight>(`${base}/preflight`, plan),
+  reselect: (id: string, selection: LabPlan["selection"], key: string) =>
+    post<LabTask>(`${modelBase(id)}/reselect`, { selection }, key),
   start: (plan: LabPlan, key: string) =>
     post<LabTask>(`${base}/train`, plan, key),
   pause: (id: string) =>

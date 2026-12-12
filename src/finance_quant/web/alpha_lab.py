@@ -16,25 +16,26 @@ from finance_quant.alpha_lab.artifacts import (
     artifact_root,
     candidate_rows,
     candidates,
-    checkpoint,
     folder,
     read,
 )
 from finance_quant.alpha_lab.config import (
     DEFAULT_TURNOVER_PENALTY,
     PORTFOLIO,
+    RESELECT,
     TRAIN,
     VALIDATION,
-    CandidateValidation,
     Plan,
-    Portfolio,
 )
-from finance_quant.alpha_lab.data import pin, version_for
+from finance_quant.alpha_lab.data import version_for
+from finance_quant.alpha_lab.evidence import candidate_evidence
 from finance_quant.alpha_lab.factor_analysis import analysis_evidence, explain_candidate
 from finance_quant.alpha_lab.feasibility import candidate_feasibility
+from finance_quant.alpha_lab.inputs import load_model
 from finance_quant.alpha_lab.task_info import add_progress
-from finance_quant.alpha_lab.validation import validation_candidates
+from finance_quant.application.alpha_lab_tasks import submit_alpha_lab, training_preflight
 from finance_quant.application.alpha_search_model import _model_python
+from finance_quant.application.alpha_search_queue import available_formula_fields
 from finance_quant.application.formula_drafts import DraftError, FormulaDraftInference
 from finance_quant.application.research_requests import financial_summary, snapshot_registry
 from finance_quant.research.alpha_formula_grammar import NUMERIC_CONSTANTS
@@ -52,9 +53,8 @@ def alpha_lab_router(service, inference: FormulaDraftInference | None = None, *,
 
     def model_dir(identifier):
         try:
-            path = folder(service.runs_root, identifier)
-            return path, read(path / "model.json")
-        except FileNotFoundError:
+            return load_model(service.runs_root, identifier)
+        except (FileNotFoundError, ValueError):
             raise HTTPException(404, "训练模型尚未发布或不存在") from None
 
     def task(identifier):
@@ -62,22 +62,26 @@ def alpha_lab_router(service, inference: FormulaDraftInference | None = None, *,
             record = service.store.get(identifier, private=True)
         except FileNotFoundError:
             raise HTTPException(404, "任务不存在") from None
-        if record["execution"]["mode"] not in (TRAIN, PORTFOLIO, VALIDATION):
+        if record["execution"]["mode"] not in (TRAIN, PORTFOLIO, VALIDATION, RESELECT):
             raise HTTPException(404, "任务不属于新版因子工作台")
         return record
 
     @router.get("/options")
     def options():
         snapshots = []
-        for identifier, (_, _, _, manifest) in snapshot_registry(service.data_root).items():
+        summary = financial_summary(service.data_root)
+        for identifier, (market, _, _, manifest) in snapshot_registry(service.data_root).items():
             if manifest.get("universe_type", "fixed_user_selection") == "fixed_user_selection":
                 snapshots.append(
                     {k: manifest[k] for k in ("codes", "benchmark")}
                     | {k: pd.Timestamp(str(manifest[k])).strftime("%Y-%m-%d") for k in ("start", "end")}
-                    | {"id": identifier, "is_synthetic": bool(manifest.get("is_synthetic"))}
+                    | {
+                        "fields": available_formula_fields(market.columns, summary),
+                        "id": identifier,
+                        "is_synthetic": bool(manifest.get("is_synthetic")),
+                    }
                 )
         snapshots.sort(key=lambda row: (row["is_synthetic"], -len(row["codes"]), row["id"]))
-        summary = financial_summary(service.data_root)
         preset = Plan.model_validate(
             {
                 "data": {"snapshot_id": snapshots[0]["id"] if snapshots else "unselected"},
@@ -91,7 +95,9 @@ def alpha_lab_router(service, inference: FormulaDraftInference | None = None, *,
             }
         )
         defaults = preset.model_dump(mode="json")
-        if not snapshots:
+        if snapshots:
+            defaults["data"]["fields"] = [name for name in defaults["data"]["fields"] if name in snapshots[0]["fields"]]
+        else:
             defaults["data"]["snapshot_id"] = ""
         return {
             "fields": list(FIELDS),
@@ -134,7 +140,7 @@ def alpha_lab_router(service, inference: FormulaDraftInference | None = None, *,
         search: str = Query("", max_length=200),
     ):
         path, model = model_dir(identifier)
-        return candidates(
+        page = candidates(
             path,
             goal=goal,
             offset=offset,
@@ -144,11 +150,17 @@ def alpha_lab_router(service, inference: FormulaDraftInference | None = None, *,
             train_selection=model.get("selection_policy") == TRAIN_SELECTION,
         )
 
+        try:
+            page["items"] = [candidate_evidence(model, row, validation_account) for row in page["items"]]
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from None
+        return page
+
     @router.get("/analysis/status")
     def analysis_status():
         return {"available": inference is not None}
 
-    def scoped_candidate(identifier, formula_id, *, validation=False):
+    def scoped_candidate(identifier, formula_id, *, validation=False, run_id=None):
         if not re.fullmatch(r"formula-[a-f0-9]{64}", formula_id):
             raise HTTPException(404, "候选公式不存在")
         path, model = model_dir(identifier)
@@ -160,13 +172,14 @@ def alpha_lab_router(service, inference: FormulaDraftInference | None = None, *,
             version = version_for(row["expression"], model["plan"]["data"]["fields"])
             if version.id != formula_id:
                 raise ValueError("公式与已保存的标识不一致")
+            row = candidate_evidence(model, row, validation_account, run_id=run_id)
         except (FileNotFoundError, ValueError):
-            raise HTTPException(404, "候选公式不存在或未通过验证") from None
+            raise HTTPException(404, "候选公式或指定的验证回测不存在或未通过验证") from None
         return model, row, version
 
     @router.get("/models/{identifier}/candidates/{formula_id}")
-    def candidate(identifier: str, formula_id: str):
-        _, row, _ = scoped_candidate(identifier, formula_id)
+    def candidate(identifier: str, formula_id: str, run_id: str | None = None):
+        _, row, _ = scoped_candidate(identifier, formula_id, run_id=run_id)
         return row
 
     def validation_account(run_id):
@@ -178,19 +191,19 @@ def alpha_lab_router(service, inference: FormulaDraftInference | None = None, *,
             return None
 
     @router.get("/models/{identifier}/candidates/{formula_id}/feasibility")
-    def feasibility(identifier: str, formula_id: str):
-        model, row, version = scoped_candidate(identifier, formula_id, validation=True)
+    def feasibility(identifier: str, formula_id: str, run_id: str | None = None):
+        model, row, version = scoped_candidate(identifier, formula_id, validation=True, run_id=run_id)
         return candidate_feasibility(service.data_root, model, row, version, validation_account)
 
     @router.post("/models/{identifier}/candidates/{formula_id}/analysis")
-    async def candidate_analysis(identifier: str, formula_id: str, request: Request):
+    async def candidate_analysis(identifier: str, formula_id: str, request: Request, run_id: str | None = None):
         if await research_json(request) != {}:
             raise HTTPException(422, "因子分析使用已保存的候选证据")
         if inference is None:
             raise HTTPException(503, "大模型服务未配置，请在服务端配置模型地址、名称和 Key。")
 
         def evidence():
-            model, row, version = scoped_candidate(identifier, formula_id, validation=True)
+            model, row, version = scoped_candidate(identifier, formula_id, validation=True, run_id=run_id)
             report = candidate_feasibility(service.data_root, model, row, version, validation_account)
             return analysis_evidence(model, row, version, report)
 
@@ -240,111 +253,67 @@ def alpha_lab_router(service, inference: FormulaDraftInference | None = None, *,
     @router.get("/portfolios/{identifier}")
     def portfolio(identifier: str):
         try:
-            return read(folder(service.runs_root, identifier) / "portfolio.json")
+            report = read(folder(service.runs_root, identifier) / "portfolio.json")
+            for row in report["accounts"].values():
+                if "account_sha256" in row:
+                    account_id = row["run_id"]
+                    if result_store.digest("backtests", account_id) != row["account_sha256"]:
+                        raise HTTPException(409, "组合账户摘要与发布版本不一致")
+                    account = artifacts.get("backtests", account_id)
+                    row.update(
+                        equity=account["equity"], trades=account["trades"], metrics=account["summary"]["metrics"]
+                    )
+            return report
         except FileNotFoundError:
             task(identifier)
             raise HTTPException(404, "组合回测尚未发布") from None
 
-    async def submit(http_request, verify):
+    async def submit(http_request, mode, *, model_id=None):
         document = await research_json(http_request)
         if engine is None:
             raise HTTPException(503, "该实例未连接任务数据库")
         key = http_request.headers.get("idempotency-key", "")
 
-        def perform():
-            request, execution = verify(document)
-            with research_write_gate(engine) as connection, connection.begin():
-                return service.store.create(request, execution, key, connection=connection)
-
         try:
-            return await run_in_threadpool(perform)
+            return await run_in_threadpool(submit_alpha_lab, service, mode, document, key, model_id=model_id)
+        except FileNotFoundError:
+            raise HTTPException(404, "找不到模型或所需归档") from None
         except ValidationError as error:
             raise HTTPException(422, "；".join(str(item["msg"]) for item in error.errors())) from None
         except TaskConflict as error:
             raise HTTPException(409, str(error)) from None
-        except (ValueError, FileNotFoundError, OSError) as error:
+        except (ValueError, OSError) as error:
             raise HTTPException(422, str(error)) from None
         except SQLAlchemyError:
             raise HTTPException(503, "任务数据库暂不可写") from None
 
+    @router.post("/models/{identifier}/reselect", status_code=202)
+    async def reselect(identifier: str, http_request: Request):
+        return await submit(http_request, RESELECT, model_id=identifier)
+
+    @router.post("/preflight")
+    async def preflight(http_request: Request):
+        document = await research_json(http_request)
+        try:
+            return await run_in_threadpool(training_preflight, service, document)
+        except ValidationError as error:
+            raise HTTPException(422, "；".join(str(item["msg"]) for item in error.errors())) from None
+        except FileNotFoundError:
+            raise HTTPException(404, "未找到训练所需的冻结行情或模型归档") from None
+        except (ValueError, OSError) as error:
+            raise HTTPException(422, str(error)) from None
+
     @router.post("/train", status_code=202)
     async def train(http_request: Request):
-        def verify(document):
-            plan = Plan.model_validate(document)
-            vocabulary_provided = "vocabulary" in plan.training.model_fields_set
-            if not plan.parent and not vocabulary_provided:
-                plan.training.vocabulary = "constants-v1"
-            if not plan.parent and "turnover_penalty" not in plan.reward.model_fields_set:
-                plan.reward.turnover_penalty = DEFAULT_TURNOVER_PENALTY
-            plan, snapshot = pin(service.data_root, plan)
-            if _model_python(plan.training.device) is None:
-                raise ValueError("当前设备的训练环境未配置")
-            for formula in plan.seeds:
-                version_for(formula, plan.data.fields)
-            if plan.parent:
-                parent_path, parent = model_dir(plan.parent)
-                checkpoint(parent_path, parent)
-                original = Plan.model_validate(parent["plan"])
-                if not vocabulary_provided:
-                    plan.training.vocabulary = original.training.vocabulary
-                same_training = original.training.model_dump(exclude={"updates"}) == plan.training.model_dump(
-                    exclude={"updates"}
-                )
-                if not (
-                    same_training
-                    and original.architecture == plan.architecture
-                    and original.reward == plan.reward
-                    and original.data == plan.data
-                    and original.backtest == plan.backtest
-                    and original.periods == plan.periods
-                    and parent["snapshot"] == snapshot
-                ):
-                    raise ValueError("续训须沿用父模型的网络、数据、奖励、回测口径与随机设置")
-            return {"name": plan.name, "formula_action": TRAIN}, {
-                "mode": TRAIN,
-                "plan": plan.model_dump(mode="json"),
-                "snapshot": snapshot,
-            }
-
-        return await submit(http_request, verify)
+        return await submit(http_request, TRAIN)
 
     @router.post("/portfolios", status_code=202)
     async def build_portfolio(http_request: Request):
-        def verify(document):
-            plan = Portfolio.model_validate(document)
-            path, model = model_dir(plan.model_id)
-            train_selection = model.get("selection_policy") == TRAIN_SELECTION
-            if train_selection and not set(plan.candidate_ids) <= set(model["selected_ids"]):
-                raise ValueError("组合只接受冻结名单内的公式")
-            candidate_rows(path, plan.candidate_ids, train_selection=train_selection)
-            frozen = Plan.model_validate(model["plan"])
-            if plan.dates[0] < frozen.periods.holdout[0]:
-                raise ValueError("新组合回测须从所选模型的留出期开始")
-            return {"name": f"{model['name']} · 组合回测", "formula_action": PORTFOLIO, "model_id": plan.model_id}, {
-                "mode": PORTFOLIO,
-                "portfolio": plan.model_dump(mode="json"),
-            }
-
-        return await submit(http_request, verify)
+        return await submit(http_request, PORTFOLIO)
 
     @router.post("/models/{identifier}/validation-tasks", status_code=202)
     async def start_validation(identifier: str, http_request: Request):
-        def verify(document):
-            request = CandidateValidation.model_validate(document)
-            path, model = model_dir(identifier)
-            Plan.model_validate(model["plan"])
-            if not model.get("snapshot"):
-                raise ValueError("该模型没有可复用的冻结行情版本")
-            validation_candidates(path, model, request.candidate_ids)
-            requested = {"model_id": identifier, "candidate_ids": request.candidate_ids}
-            return {"name": f"{model['name']} · 单因子 Qlib 补跑", "formula_action": VALIDATION, **requested}, {
-                "mode": VALIDATION,
-                **requested,
-                "plan": model["plan"],
-                "snapshot": model["snapshot"],
-            }
-
-        return await submit(http_request, verify)
+        return await submit(http_request, VALIDATION, model_id=identifier)
 
     @router.post("/tasks/{identifier}/pause")
     async def pause(identifier: str, http_request: Request):

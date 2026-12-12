@@ -16,12 +16,15 @@ CANDIDATE_SORT = {
     "net": "validation_net DESC",
 }
 TRAIN_SELECTION = "train-only-v1"
+SCORING_VERSION = "shared-daily-panel-v1"
 SELECTION_COLUMNS = {
     "selection_net": "REAL",
     "selection_sharpe": "REAL",
     "selection_volatility": "REAL",
     "selection_drawdown": "REAL",
     "selection_order": "INTEGER",
+    "training_rank_ic_days": "INTEGER",
+    "training_rank_ic_observations": "INTEGER",
 }
 
 

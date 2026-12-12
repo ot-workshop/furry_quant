@@ -12,7 +12,7 @@ from pathlib import Path
 from filelock import FileLock
 from sqlalchemy import and_, case, func, select, text, update
 
-from finance_quant.alpha_lab.config import TRAIN
+from finance_quant.alpha_lab.config import RESELECT, TRAIN
 from finance_quant.alpha_lab.task_info import add_plan_summary
 from finance_quant.paths import runs_root
 from finance_quant.task_contracts import (
@@ -206,7 +206,7 @@ class PgTaskStore:
 
         statement = (
             select(task)
-            .where(task.c.execution["mode"].astext.in_((TRAIN, PORTFOLIO)))
+            .where(task.c.execution["mode"].astext.in_((TRAIN, RESELECT, PORTFOLIO)))
             .order_by(task.c.created_at.desc(), task.c.id.desc())
             .limit(100)
         )

@@ -21,6 +21,12 @@ REQUIRED = {
     "execute_training",
     "freeze_candidates",
     "execute_portfolio",
+    "submit_alpha_lab",
+    "bound_candidates",
+    "candidate_evidence",
+    "project_bound_snapshot",
+    "daily_nav",
+    "fit_weight_schedule",
 }
 
 

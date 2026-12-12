@@ -7,11 +7,12 @@ import pandas as pd
 from scipy.stats import rankdata
 
 from finance_quant.alpha_lab.config import PRICE
-from finance_quant.application.alpha_search_queue import _config
-from finance_quant.application.research_requests import financial_summary, lookup_snapshot_meta, project_snapshot
+from finance_quant.application.alpha_search_queue import _config, available_formula_fields
+from finance_quant.application.research_requests import financial_summary, lookup_snapshot_meta
+from finance_quant.application.task_context import project_bound_snapshot, register_snapshot_dataset
 from finance_quant.data.execution_universe import validate_execution_universe
 from finance_quant.data.financials import FinancialBinding, financial_root
-from finance_quant.data.market import freeze_market_snapshot, load_frozen_snapshot
+from finance_quant.data.market import snapshot_market_columns
 from finance_quant.research.factor_expression import FIELDS, FINANCIAL_INPUTS
 from finance_quant.research.fundamentals import load_fundamentals
 from finance_quant.research.manual_formula import ExpressionVersion
@@ -34,6 +35,10 @@ def pin(data_root, plan):
         if not summary:
             raise ValueError("基本面字段需要可用的冻结财务版本")
         version = summary["version"]
+    columns = snapshot_market_columns(Path(data_root).resolve() / relative)
+    missing = set(data.fields) - set(available_formula_fields(columns, version))
+    if missing:
+        raise ValueError("所选快照缺少公式字段 " + "、".join(sorted(missing)))
     periods = plan.periods
     beginning, ending = (pd.Timestamp(str(manifest[k])).date() for k in ("start", "end"))
     if periods.train[0] <= beginning or periods.holdout[1] > ending:
@@ -48,10 +53,7 @@ def pin(data_root, plan):
 
 
 def load_data(data_root, root, plan, snapshot):
-    frozen = load_frozen_snapshot(data_root, snapshot)
-    chosen = project_snapshot(frozen.root, tuple(sorted(plan.data.codes)), data_root, frozen_parent=frozen)
-    if chosen != frozen.root:
-        frozen = freeze_market_snapshot(data_root, chosen)
+    frozen = project_bound_snapshot(data_root, snapshot, tuple(sorted(plan.data.codes)))
     market, benchmark, calendar, manifest = frozen.inputs
     sessions = pd.DatetimeIndex(calendar.loc[calendar.is_open & calendar.date.isin(benchmark.date), "date"])
     if not sessions.equals(pd.DatetimeIndex(benchmark.date)):
@@ -64,6 +66,30 @@ def load_data(data_root, root, plan, snapshot):
     )
     portfolio = plan.backtest.configured(sessions[0].date(), sessions[-1].date())
     return frozen, sessions, instruments, binding, _config(frozen, Path(root), portfolio, binding)
+
+
+def execution_market(market, manifest):
+    """Use the same retrospective close clock for Qlib validation and portfolio signals."""
+    if manifest.get("is_synthetic", False):
+        return market
+    availability = ("open_available_at", "close_available_at", "adjustment_available_at")
+    missing = [name for name in availability if name not in market]
+    if not missing:
+        return market
+    times = market.date.dt.strftime("%Y-%m-%dT18:00:00+08:00")
+    return market.assign(**dict.fromkeys(missing, times))
+
+
+def snapshot_result_store(context, frozen, plan):
+    """Bind all new native results to the verified projection, including subset runs."""
+    if getattr(context, "repository", None) is None:
+        return context.result_store_factory()
+    record = register_snapshot_dataset(
+        frozen.root, {"data": plan.data.model_dump(mode="json")}, context.repository, context.storage_root
+    )
+    if record["id"] != "snapshot-" + frozen.manifest_sha256:
+        raise ValueError("登记数据集与冻结行情版本不一致")
+    return context.result_store_factory(record["id"])
 
 
 def version_for(expression, fields):

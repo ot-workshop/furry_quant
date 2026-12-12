@@ -235,6 +235,7 @@ function RequestSummary({ task }: { task: ResearchTask }) {
     const req = task.request;
     if (
       req.formula_action === "conditioned_alpha_training" ||
+      req.formula_action === "conditioned_alpha_reselect" ||
       req.formula_action === "conditioned_alpha_validation" ||
       req.formula_action === "conditioned_alpha_portfolio"
     ) {
@@ -787,6 +788,7 @@ export function TaskTable({
             (
               {
                 conditioned_alpha_training: "联合训练",
+                conditioned_alpha_reselect: "归档重选",
                 alpha_model_training: "分折训练",
                 conditioned_alpha_validation: "单因子回测",
                 conditioned_alpha_portfolio: "组合回测",

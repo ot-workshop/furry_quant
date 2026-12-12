@@ -10,7 +10,7 @@ from pathlib import Path
 from finance_quant.alpha_lab.artifacts import IMPORTED, create_archive, folder, read, write
 from finance_quant.alpha_lab.config import PROFILE, UPSTREAM, Backtest, Plan
 from finance_quant.alpha_lab.data import fundamentals, load_data, version_for
-from finance_quant.alpha_lab.training import interval, rank_ic
+from finance_quant.alpha_lab.scoring import interval, rank_ic
 from finance_quant.checksums import file_sha256
 from finance_quant.research.alpha_batch_rewards import BatchRewards
 from finance_quant.research.evaluation import forward_open_labels

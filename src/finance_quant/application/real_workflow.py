@@ -27,6 +27,7 @@ from finance_quant.provenance import source_provenance
 from finance_quant.research.execution_policy import EXECUTION_FIELDS
 from finance_quant.research.fundamentals import financial_provenance
 from finance_quant.research.industry_exposure import attach_industry_exposure
+from finance_quant.research.performance import RISK_FREE_RATE, apply_reporting_rate
 from finance_quant.research.registry import FactorConfig
 from finance_quant.storage import ResultStore
 
@@ -82,6 +83,7 @@ def _run_real_execution(
     financials=None,
     frozen_snapshot: FrozenMarketSnapshot | None = None,
     formula_source: dict | None = None,
+    risk_free_rate: float = RISK_FREE_RATE,
 ) -> dict:
     """Parameters come from a validated :class:`BacktestConfig`; there are no hidden defaults."""
     execution_options = {key: locals_value for key, locals_value in locals().copy().items() if key in EXECUTION_FIELDS}
@@ -137,6 +139,8 @@ def _run_real_execution(
         provenance["factors"] = factors["metadata"]["factor_config"]
     if formula_source is not None:
         provenance["formula_source"] = formula_source
+    if risk_free_rate != RISK_FREE_RATE:
+        provenance["annual_risk_free_rate"] = risk_free_rate
     fingerprint = sha256_text(json.dumps(provenance, sort_keys=True))[:12]
     run_id, factor_id = f"real-qlib-{fingerprint}", factors["metadata"]["id"]
     store = result_store or ResultStore(runs_dir)
@@ -173,6 +177,7 @@ def _run_real_execution(
         min_cost=min_cost,
         **execution_options,
     )
+    result = apply_reporting_rate(result, risk_free_rate)
     is_synthetic = is_synthetic_snapshot(manifest)
     data_label = "合成行情" if is_synthetic else "真实行情"
     result["summary"].update(id=run_id, name=f"{data_label}：{len(names)}股多因子轮换", is_synthetic=is_synthetic)
@@ -273,6 +278,7 @@ def run_configured(
     result_store=None,
     frozen_snapshot: FrozenMarketSnapshot | None = None,
     formula_source: dict | None = None,
+    risk_free_rate: float = RISK_FREE_RATE,
 ) -> dict:
     """A config must match the frozen data selection, including the scoring universe."""
 
@@ -287,4 +293,5 @@ def run_configured(
         financials=config.financials,
         frozen_snapshot=frozen_snapshot,
         formula_source=formula_source,
+        risk_free_rate=risk_free_rate,
     )

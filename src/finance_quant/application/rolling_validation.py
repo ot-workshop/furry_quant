@@ -427,7 +427,9 @@ def _select(folds, market, sessions, instruments, versions, evidence, journal=No
     return {"folds": selection}
 
 
-def formula_period_backtest(config, frozen, sessions, signal, cutoff, version, *, store=None, formula_source=None):
+def formula_period_backtest(
+    config, frozen, sessions, signal, cutoff, version, *, store=None, formula_source=None, risk_free_rate=None
+):
     """Run the configured single-formula portfolio on the next sessions of a research window."""
     first, last = (sessions[signal[key] + 1].strftime("%Y-%m-%d") for key in ("start_index", "end_index"))
     if cutoff is not None:
@@ -439,6 +441,8 @@ def formula_period_backtest(config, frozen, sessions, signal, cutoff, version, *
         neutralization=PRICE_ONLY,
     )
     options = {"formula_source": formula_source} if formula_source is not None else {}
+    if risk_free_rate is not None:
+        options["risk_free_rate"] = risk_free_rate
     return run_configured(configured, result_store=store, frozen_snapshot=frozen, **options)
 
 

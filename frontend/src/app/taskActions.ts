@@ -52,6 +52,17 @@ export function labActions(task: Task): Action[] | null {
   if (!("formula_action" in request)) return null;
   const live = status === "running" || status === "queued";
   switch (request.formula_action) {
+    case "conditioned_alpha_reselect": {
+      const actions = [{ label: "查看重选", to: paths.alphaLabTraining(id) }];
+      if (result?.alpha_lab_model === id)
+        actions.push({ label: "查看候选", to: paths.alphaCandidates(id) });
+      if (request.model_id)
+        actions.push({
+          label: "原候选档案",
+          to: paths.alphaCandidates(request.model_id),
+        });
+      return actions;
+    }
     case "conditioned_alpha_training": {
       const meta = task.training_summary;
       const published = result?.alpha_lab_model === id;

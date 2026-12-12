@@ -176,6 +176,11 @@ def test_candidate_qlib_backfill_opens_from_dashboard_and_links_back(engine, bro
         run_path = f"/backtests/{run_id}"
         expect(drawer.get_by_role("link", name="查看完整回测")).to_have_attribute("href", run_path)
 
+        report = store.get("backtests", run_id)
+        net = report["summary"]["metrics"]["total_return"]
+        assert abs(net - 0.01) > 0.0001
+        expect(drawer.get_by_text(f"{net:.2%}", exact=True)).to_be_visible()
+        expect(drawer.get_by_text("原验证净收益", exact=False)).to_be_visible()
         page.goto(origin)
         recent = page.get_by_role("region", name="最近回测表")
         recent.locator(f'a[href="{run_path}"]').click()
@@ -383,3 +388,91 @@ def test_training_controls_target_one_job_among_identical_names(engine, tmp_path
         assert queue.alpha_search_stop_requested(running)
         assert not queue.alpha_search_stop_requested(queued)
         assert queue.get(queued)["status"] == "cancelled"
+
+
+def test_portfolio_submits_and_shows_only_effective_weekly_receipts(engine, browser, tmp_path, navigation_archive):
+    data, model, formula, _ = navigation_archive
+    runs = tmp_path / "runs"
+    root = folder(runs, model)
+    saved = read(root / "model.json")
+    other = "close / lag(close, 5)"
+    second = version_for(other, saved["plan"]["data"]["fields"]).id
+    with create_archive(root / "candidates.sqlite3") as archive:
+        archive.execute(
+            "INSERT INTO candidates (formula_id,expression,sample_count,validation_net) VALUES (?,?,1,0.02)",
+            (second, other),
+        )
+    queue = PgTaskStore(runs, engine=engine)
+    store = PgResultStore(runs, engine=engine, storage_root=tmp_path)
+    with serve(engine, tmp_path, data_root=data) as origin, browser.new_context() as browser_context:
+        page = browser_context.new_page()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(f"{origin}/factor-research/portfolios/{model}?configure=1&factor={formula}&factor={second}")
+        expect(page.get_by_text("严格留出", exact=True)).to_be_visible()
+        page.get_by_text("滚动回放", exact=True).click()
+        with page.expect_response(
+            lambda response: response.request.method == "POST" and response.url.endswith("/portfolios")
+        ) as accepted:
+            page.get_by_role("button", name="运行 Qlib 对照").click()
+        assert accepted.value.status == 202, accepted.value.text()
+        task_id = accepted.value.json()["id"]
+        expect(page.get_by_text("等待工作进程接收任务", exact=True)).to_be_visible()
+        assert queue.claim(worker_id="browser-portfolio-test") == task_id
+        queue.stage(task_id, "factors", "历史因子计算 · 已完成 1 / 2", 1)
+        expect(page.get_by_text("历史因子计算 · 已完成 1 / 2", exact=True)).to_be_visible(timeout=10000)
+        expect(page.get_by_text("计算因子历史", exact=True)).to_be_visible()
+        run_task(runs, data, task_id, task_store=queue, result_store_factory=lambda: store, storage_root=tmp_path)
+        result = queue.get(task_id)
+        assert result["status"] == "succeeded", result["error"]
+        recorded = read(folder(runs, task_id) / "portfolio.json")
+        assert recorded["evidence_policy"] == "rolling"
+        weekly = recorded["accounts"]["weekly"]
+        receipts = weekly["adjustments"]
+        assert len(weekly["weights"]) == len(receipts) > 1
+        assert receipts[-1]["training_evidence_cutoff_at"][:10] > SAMPLE_START
+        assert sum(r["cost_yuan"] for r in receipts) == pytest.approx(
+            store.get("backtests", weekly["run_id"])["summary"]["metrics"]["total_cost_amount"]
+        )
+        expect(page.get_by_text("滚动回放 · 使用当时已兑现的收益", exact=False)).to_be_visible(timeout=10000)
+        expect(page.get_by_text("组合回测进度", exact=True)).to_have_count(0)
+        page.get_by_text("调权依据与分期表现", exact=True).click()
+        table = page.locator("table").filter(has_text="证据截止")
+        expect(table.locator("tbody tr")).to_have_count(len(receipts))
+        last = table.locator("tbody tr").last
+        expect(last).to_contain_text(receipts[-1]["training_evidence_cutoff_at"][:10])
+        expect(last).to_contain_text(f"{receipts[-1]['cost_yuan']:.2f}")
+        assert not errors, errors
+
+
+def test_reselect_from_candidates_tracks_new_job_and_preserves_source(engine, browser, tmp_path, navigation_archive):
+    data, model_id, formula_id, _ = navigation_archive
+    runs = tmp_path / "runs"
+    manifest = folder(runs, model_id) / "model.json"
+    write(manifest, {**read(manifest), "status": "succeeded"})  # Original import script's state.
+    queue = PgTaskStore(runs, engine=engine)
+    store = PgResultStore(runs, engine=engine, storage_root=tmp_path)
+    with serve(engine, tmp_path, data_root=data) as origin, browser.new_context() as session:
+        page = session.new_page()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(f"{origin}/factor-research/candidates/{model_id}")
+        page.get_by_role("button", name="从档案重选").click()
+        dialog = page.get_by_role("dialog", name="从候选档案重新选优")
+        expect(dialog).to_be_visible()
+        with page.expect_response(lambda response: response.url.endswith(f"/models/{model_id}/reselect")) as accepted:
+            dialog.get_by_role("button", name="新建重选任务").click()
+        assert accepted.value.status == 202, accepted.value.text()
+        identifier = accepted.value.json()["id"]
+        expect(page).to_have_url(f"{origin}/factor-research/training/{identifier}")
+        expect(page.get_by_text("重选进度", exact=True)).to_be_visible()
+        assert queue.claim(worker_id="browser-reselection") == identifier
+        run_task(runs, data, identifier, task_store=queue, result_store_factory=lambda: store, storage_root=tmp_path)
+        assert queue.get(identifier)["status"] == "succeeded", queue.get(identifier).get("error")
+        expect(page.get_by_text("归档重选结果", exact=True)).to_be_visible(timeout=15000)
+        expect(page.get_by_text("续训", exact=True)).to_have_count(0)
+        page.get_by_role("link", name="查看候选").click()
+        expect(page).to_have_url(f"{origin}/factor-research/candidates/{identifier}")
+        assert read(folder(runs, identifier) / "model.json")["selected_ids"] == [formula_id]
+        assert read(folder(runs, model_id) / "model.json")["selected_ids"] == []
+        assert not errors

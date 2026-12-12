@@ -11,6 +11,7 @@ from stat import S_ISREG
 
 import numpy as np
 import pandas as pd
+from pyarrow.parquet import read_schema
 
 from finance_quant.checksums import canonical_json_sha256, file_sha256, sha256_bytes, sha256_text
 from finance_quant.data.providers import (
@@ -123,7 +124,7 @@ class SnapshotFetcher:
         )
         self.provider_id = sha256_text(origin)
         self.root.mkdir(parents=True, exist_ok=True)
-        self.requests = []
+        self.requests: list[dict] = []
 
     def get(self, api: str, **params) -> pd.DataFrame:
         if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", api) is None:
@@ -217,6 +218,11 @@ def _frozen_file(path: Path) -> Path:
     if not S_ISREG(mode) or path.resolve(strict=True) != path:
         raise ValueError("冻结的数据快照文件路径不合法")
     return path
+
+
+def snapshot_market_columns(root: Path) -> list[str]:
+    """Inspect only a managed leaf's schema. Workers still verify the complete frozen files."""
+    return read_schema(_frozen_file(root / "market.parquet")).names
 
 
 def _frozen_manifest_bytes(directory: Path) -> bytes:

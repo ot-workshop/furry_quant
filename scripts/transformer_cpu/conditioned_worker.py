@@ -132,12 +132,15 @@ def main():
         restore(state["rng"], device)
         updates = state["updates"]
     emit(
+        probe=(torch.ones(1, device=device) + 1).item() if job.get("probe") else None,
         device=str(model.token_emb.weight.device),
         updates=updates,
         parameters=sum(p.numel() for p in model.parameters()),
         torch_version=torch.__version__,
         lord_targets=[name for name, _ in lord.params_to_decay],
     )
+    if job.get("probe"):
+        return
     pending = None
     for line in sys.stdin:
         request = json.loads(line)
