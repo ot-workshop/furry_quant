@@ -858,12 +858,6 @@ body {
   align-self: stretch;
 }
 
-.task-row-badges .ant-tag,
-.list-card-badges .ant-tag {
-  margin-inline-end: 0;
-  white-space: nowrap;
-}
-
 /* ----------------------------------------------------- mobile list cards */
 
 .list-cards-wrap {
@@ -1041,6 +1035,7 @@ body {
 
 .list-card-badges .ant-tag,
 .task-row-badges .ant-tag {
+  margin-inline-end: 0;
   white-space: nowrap;
 }
 

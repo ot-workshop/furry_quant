@@ -353,7 +353,7 @@ Tushare / BaoStock 调用按 `FINANCE_QUANT_QUOTA_DB` 计数限速；已完成�
 
 ## 开发与测试
 
-在仓库根目录安装锁定依赖后执行（Windows 使用 `npm.cmd`，Linux 使用 `npm`）：
+开发前查阅[开发约定](AGENTS.md)和[模块复用表](docs/module-registry.md)。在仓库根目录执行以下检查，Linux 将 `npm.cmd` 换为 `npm`。
 
 ```powershell
 uv sync --locked --extra dev
@@ -361,10 +361,11 @@ npm.cmd --prefix frontend ci --no-audit --no-fund
 uv run ruff check src alembic tests scripts
 uv run ruff format --check src alembic tests scripts
 uv run mypy
+uv run python scripts/check_type_baseline.py
+uv run python scripts/check_module_registry.py
+uv run lint-imports --no-cache
 uv run pytest -q --ignore=tests/integration
-npm.cmd --prefix frontend test
-npm.cmd --prefix frontend run format:check
-npm.cmd --prefix frontend run build
+npm.cmd --prefix frontend run check
 ```
 
 默认 `uv run pytest -q` 会收集集成测试，但未启用 `FINANCE_QUANT_TEST_POSTGRES=1` 时数据库用例跳过，不能据此声称 PostgreSQL 已验收。真实测试库、备份恢复 Compose、UI 回测与比较验收、失败清理及各命令覆盖范围见[测试指南](docs/testing.md)。

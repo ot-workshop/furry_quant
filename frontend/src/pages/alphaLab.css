@@ -101,13 +101,11 @@
 .alpha-lab-formulas td:nth-child(2) {
   white-space: normal;
   vertical-align: middle;
+  min-width: 210px;
+  max-width: 425px;
 }
 .alpha-lab-formulas th:first-child {
   width: 56px;
-}
-.alpha-lab-formulas td:nth-child(2) {
-  min-width: 210px;
-  max-width: 425px;
 }
 .alpha-lab-expression {
   display: block;

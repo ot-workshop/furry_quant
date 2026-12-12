@@ -20,6 +20,8 @@
 /frontend/dist
 /frontend/.npm-cache
 **/__pycache__
+/.mypy_cache
+/.import_linter_cache
 /.pytest_cache
 /.review-tmp
 *.log

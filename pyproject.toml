@@ -28,6 +28,7 @@ dev = [
   "pytest>=8,<10",
   "ruff>=0.12,<1",
   "mypy>=1.17,<2",
+  "import-linter>=2.5,<3",
 ]
 
 [project.scripts]
@@ -38,6 +39,56 @@ packages = ["src/finance_quant"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.importlinter]
+root_package = "finance_quant"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Research and execution adapters cannot orchestrate web, queue or storage"
+type = "forbidden"
+source_modules = ["finance_quant.research", "finance_quant.integrations"]
+forbidden_modules = [
+  "finance_quant.application", "finance_quant.alpha_lab", "finance_quant.persistence",
+  "finance_quant.web", "finance_quant.api", "finance_quant.research_api", "finance_quant.server", "fastapi",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Backend services do not call HTTP handlers"
+type = "forbidden"
+source_modules = [
+  "finance_quant.application", "finance_quant.alpha_lab", "finance_quant.data", "finance_quant.persistence",
+]
+forbidden_modules = ["finance_quant.web", "finance_quant.api", "finance_quant.research_api", "fastapi"]
+allow_indirect_imports = true
+# Existing forward-registration parsing must move into application before this dependency can go.
+ignore_imports = ["finance_quant.application.alpha_forward -> finance_quant.web.forward_writes"]
+unmatched_ignore_imports_alerting = "error"
+
+[[tool.importlinter.contracts]]
+name = "Only the existing account workflows can call the Qlib runner"
+type = "protected"
+protected_modules = ["finance_quant.integrations.qlib_runner"]
+allowed_importers = [
+  "finance_quant.application.real_workflow",
+  "finance_quant.application.historical_workflow",
+  "finance_quant.application.monthly_weights",
+]
+
+[[tool.importlinter.contracts]]
+name = "Use the Qlib adapter instead of importing Qlib from services"
+type = "forbidden"
+source_modules = [
+  "finance_quant.application", "finance_quant.alpha_lab", "finance_quant.web",
+  "finance_quant.api", "finance_quant.research_api", "finance_quant.persistence", "finance_quant.data",
+  "finance_quant.research",
+]
+forbidden_modules = ["qlib"]
+allow_indirect_imports = true
+# Evaluation uses Qlib's cross-sectional IC helper, not its trading engine.
+ignore_imports = ["finance_quant.research.evaluation -> qlib"]
+unmatched_ignore_imports_alerting = "error"
 
 [tool.ruff]
 line-length = 120
