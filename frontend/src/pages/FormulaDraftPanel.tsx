@@ -18,12 +18,20 @@ export default function FormulaDraftPanel({
   description,
   setDescription,
   apply,
+  applyLabel = "使用此草稿",
+  applyCheck,
+  fields,
 }: {
   editorText: string;
   editorBusy: boolean;
   description: string;
   setDescription: (description: string) => void;
   apply: (expression: string) => void;
+  applyLabel?: string;
+  fields?: string[];
+  applyCheck?: (
+    draft: Extract<DraftResult, { kind: "draft" }>,
+  ) => string | undefined;
 }) {
   const capability = useApiResource(formulaApi.draftStatus, []);
   const available = capability.data?.available === true && !capability.error;
@@ -32,6 +40,9 @@ export default function FormulaDraftPanel({
   const [configurationRecovered, setConfigurationRecovered] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<DraftResult | null>(null);
+  const fieldScope = fields?.join(",");
+  const applyError =
+    result?.kind === "draft" ? applyCheck?.(result) : undefined;
   const active = useRef<AbortController | null>(null);
   const descriptionInput = useRef<GetRef<typeof Input.TextArea>>(null);
   const generateButton = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
@@ -52,7 +63,7 @@ export default function FormulaDraftPanel({
     },
     [],
   );
-  useEffect(reset, [editorText, editorBusy]);
+  useEffect(reset, [editorText, editorBusy, fieldScope]);
   useLayoutEffect(() => {
     if (!recheckRequested || !available || capability.refreshing) return;
     // Keep the recheck button mounted until we can inspect its focus.
@@ -70,6 +81,7 @@ export default function FormulaDraftPanel({
       active.current ||
       !available ||
       capability.refreshing ||
+      fields?.length === 0 ||
       !description.trim() ||
       editorBusy
     )
@@ -83,6 +95,7 @@ export default function FormulaDraftPanel({
       const next = await formulaApi.generateDraft(
         description.trim(),
         controller.signal,
+        fields,
       );
       if (active.current === controller) setResult(next);
     } catch (failure) {
@@ -101,6 +114,7 @@ export default function FormulaDraftPanel({
       <Input.TextArea
         ref={descriptionInput}
         id="formula-idea"
+        autoComplete="off"
         rows={3}
         maxLength={1000}
         value={description}
@@ -112,7 +126,7 @@ export default function FormulaDraftPanel({
         }}
       />
       <p id="formula-idea-help" className="formula-muted">
-        生成时会将这段想法发送给已配置的模型。请核对表达式和方向，再加入编辑器。
+        生成时会将这段想法发送给已配置的模型。请核对表达式和方向。
       </p>
       {capability.loading ? <p role="status">正在检查推理配置…</p> : null}
       {capability.error ? (
@@ -236,14 +250,15 @@ export default function FormulaDraftPanel({
               <dd>{result.lookback} 个交易日</dd>
             </div>
           </dl>
+          {applyError ? <Alert type="warning" title={applyError} /> : null}
           <Button
-            disabled={editorBusy}
+            disabled={editorBusy || !!applyError}
             onClick={() => {
               apply(result.expression);
               reset();
             }}
           >
-            使用此草稿
+            {applyLabel}
           </Button>
         </div>
       ) : null}

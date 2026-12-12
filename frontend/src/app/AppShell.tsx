@@ -43,7 +43,15 @@ const NARROW_QUERY = "(max-width: 479px)";
 
 function menuItems(section: Section): MenuProps["items"] {
   const factorLink = (key: Section, label: string) => (
-    <a href={TARGETS[key]} aria-current={section === key ? "page" : undefined}>
+    <a
+      href={TARGETS[key]}
+      aria-current={
+        section === key ||
+        (key === "factor-research" && section === "formula-generate")
+          ? "page"
+          : undefined
+      }
+    >
       {label}
     </a>
   );
@@ -81,10 +89,10 @@ function menuItems(section: Section): MenuProps["items"] {
           label: factorLink("formula-from-text", "文字转因子"),
         },
         {
-          key: "formula-generate",
+          key: "factor-research",
           className: "factor-nav-item",
           icon: <ThunderboltOutlined />,
-          label: factorLink("formula-generate", "自动生成候选"),
+          label: factorLink("factor-research", "因子筛选"),
         },
       ],
     },
@@ -114,6 +122,7 @@ const TARGETS: Record<Section, string> = {
   "formula-help": paths.formulaHelp(),
   "formula-from-text": paths.formulaFromText(),
   "formula-generate": paths.formulaGenerate(),
+  "factor-research": paths.alphaWorkspace(),
   "forward-registrations": paths.forwardRegistrations(),
   tasks: paths.tasks(),
   backtests: paths.backtests(),
@@ -127,7 +136,7 @@ const FACTOR_SECTIONS = new Set<Section>([
   "formulas",
   "formula-help",
   "formula-from-text",
-  "formula-generate",
+  "factor-research",
 ]);
 
 function ThemeSwitch() {

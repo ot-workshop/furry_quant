@@ -1,3 +1,4 @@
+import { Disclosure } from "../components/Disclosure";
 import { useId, useRef, useState, type FormEvent } from "react";
 import {
   Alert,
@@ -28,7 +29,7 @@ import {
   forwardRegistrationsApi,
   type ForwardSource,
 } from "../api/forwardRegistrations";
-import type { SavedFormula } from "../api/formulas";
+import { expressionText, type SavedFormula } from "../api/formulas";
 import { describeError, newIdempotencyKey } from "../api/http";
 import { navigate, paths, useReturnFocus } from "../app/routes";
 import {
@@ -45,14 +46,14 @@ import "./formulaLibrary.css";
 
 const BUDGETS = [
   { id: "max_rounds", label: "最多轮次", max: 20, min: 1 },
-  { id: "max_proposals", label: "最多候选提议", max: 6400, min: 1 },
-  { id: "max_model_calls", label: "最多模型提议", max: 6400, min: 0 },
+  { id: "max_proposals", label: "最多候选提议", max: 100_000_000, min: 1 },
+  { id: "max_model_calls", label: "最多模型提议", max: 100_000_000, min: 0 },
   { id: "max_search_seconds", label: "总搜索时间（秒）", max: 36000, min: 1 },
 ] as const;
 const DEFAULTS: SessionBudget = {
   max_rounds: 2,
-  max_proposals: 120,
-  max_model_calls: 120,
+  max_proposals: 1_638_400,
+  max_model_calls: 1_638_400,
   max_search_seconds: 3600,
 };
 const STAGES: Record<string, string> = {
@@ -98,7 +99,7 @@ export default function AlphaSessionPage({ id }: { id?: string }) {
       <PageHeader
         title={id ? "Alpha-GPT 研究会话" : "Alpha-GPT 研究"}
         back={{
-          to: id ? paths.alphaSession() : paths.formulaGenerate(),
+          to: id ? paths.alphaSession() : paths.alphaWorkspace(),
           label: id ? "全部会话" : "自动因子",
         }}
       />
@@ -482,7 +483,7 @@ function RoundEditor({
             <ul>
               {confirm.seeds.map((seed, index) => (
                 <li key={index}>
-                  <code>{seed}</code>
+                  <code>{expressionText(seed)}</code>
                 </li>
               ))}
             </ul>
@@ -565,10 +566,9 @@ function CitationPicker({
             >
               {row.title} · {row.location}
             </Checkbox>
-            <details>
-              <summary>查看资料原文</summary>
+            <Disclosure label="查看资料原文">
               <CitationDetails row={row} />
-            </details>
+            </Disclosure>
           </div>
         ))}
       </Flex>
@@ -607,8 +607,7 @@ function SeedSuggestions({
   const [pending, setPending] = useState(false);
   const label = useId();
   return (
-    <details className="formula-search-evidence">
-      <summary>按意图建议种子</summary>
+    <Disclosure label="按意图建议种子">
       <Flex vertical gap={8} className="formula-fields">
         <label htmlFor={label}>补充或明确本轮意图</label>
         <Input.TextArea
@@ -665,7 +664,7 @@ function SeedSuggestions({
           </>
         ) : null}
       </Flex>
-    </details>
+    </Disclosure>
   );
 }
 
@@ -769,8 +768,7 @@ function RoundDetail({
           </p>
         ) : null}
         {round.parent_round_id ? (
-          <details className="formula-search-evidence">
-            <summary>与父轮的参数变化</summary>
+          <Disclosure label="与父轮的参数变化">
             {Object.entries(round.plan.changes)
               .filter(([key]) => key in CHANGE_LABELS)
               .map(([key, value]) => (
@@ -782,22 +780,18 @@ function RoundDetail({
                   </pre>
                 </div>
               ))}
-          </details>
+          </Disclosure>
         ) : null}
         {round.plan.retrieval?.items?.map((row) => (
-          <details
+          <Disclosure
             key={`${row.document_id}:${row.location}`}
-            className="formula-search-evidence"
+            label={`${row.title} · ${row.location}`}
           >
-            <summary>
-              {row.title} · {row.location}
-            </summary>
             <CitationDetails row={row} />
-          </details>
+          </Disclosure>
         ))}
         {canEvaluate && round.status === "awaiting_feedback" ? (
-          <details className="formula-search-evidence">
-            <summary>评价封存的留出区间</summary>
+          <Disclosure label="评价封存的留出区间">
             <p>
               留出数据将首次用于检验本轮选择。沿用该区间的后续轮次将标记为历史复盘。
             </p>
@@ -826,7 +820,7 @@ function RoundDetail({
               </Button>
             </Flex>
             {error ? <Alert type="error" title={error} /> : null}
-          </details>
+          </Disclosure>
         ) : null}
       </Flex>
     </Card>
@@ -874,8 +868,7 @@ function ForwardCandidate({
   if (fold?.status !== "completed" || fold.winner !== saved.formula_id)
     return null;
   return (
-    <details className="formula-search-evidence">
-      <summary>登记前瞻</summary>
+    <Disclosure label="登记前瞻">
       <Flex vertical gap={8}>
         <label htmlFor={`alpha-forward-${saved.id}`}>前瞻交易日历</label>
         <Select
@@ -962,6 +955,6 @@ function ForwardCandidate({
         ) : null}
         {error ? <Alert type="error" title={error} /> : null}
       </Flex>
-    </details>
+    </Disclosure>
   );
 }

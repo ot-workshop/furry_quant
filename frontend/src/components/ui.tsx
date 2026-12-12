@@ -42,7 +42,7 @@ export function AppLink({
   button?: Pick<ButtonProps, "type" | "icon">;
   returnFocusId?: string;
   focusHeading?: boolean;
-  "aria-current"?: "page";
+  "aria-current"?: "page" | "location";
 }) {
   const linkProps = {
     href: to,
@@ -85,13 +85,40 @@ export function PageHeader({
   tags?: ReactNode;
   headingRef?: Ref<HTMLElement>;
 }) {
+  const taskOrigin =
+    typeof window !== "undefined" && window.history.state?.taskDepth > 0
+      ? window.history.state.taskOrigin
+      : null;
   return (
     <div className="page-header">
-      {back ? (
-        <AppLink to={back.to} className="page-back">
-          <ArrowLeftOutlined /> {back.label}
-        </AppLink>
-      ) : null}
+      {(taskOrigin || back) && (
+        <Flex gap={16} wrap align="center">
+          {taskOrigin && (
+            <a
+              href={taskOrigin}
+              className="page-back"
+              onClick={(event) => {
+                if (
+                  event.ctrlKey ||
+                  event.metaKey ||
+                  event.shiftKey ||
+                  event.altKey
+                )
+                  return;
+                event.preventDefault();
+                window.history.go(-window.history.state.taskDepth);
+              }}
+            >
+              <ArrowLeftOutlined aria-hidden="true" /> 返回任务中心
+            </a>
+          )}
+          {back ? (
+            <AppLink to={back.to} className="page-back" focusHeading>
+              <ArrowLeftOutlined aria-hidden="true" /> {back.label}
+            </AppLink>
+          ) : null}
+        </Flex>
+      )}
       <Flex justify="space-between" align="flex-start" gap={16} wrap>
         <div className="page-heading">
           <Flex align="center" gap={8} wrap>

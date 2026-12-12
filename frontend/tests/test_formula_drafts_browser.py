@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from threading import Event
 
@@ -14,12 +15,183 @@ from test_formula_library_browser import engine as engine
 from test_formula_library_browser import formula_sample_id as formula_sample_id
 from test_formula_library_browser import library as library
 
+from finance_quant.application import alpha_search_queue
+from finance_quant.application.monthly_weights_sample import SNAPSHOT_LEAF
+from finance_quant.data.managed import atomic_json
 from finance_quant.persistence.schema import formula_revision, research_run, research_task
 from support.formula_inference import MEAN_FORMULA, MEAN_IDEA, RETURN_FORMULA, RETURN_IDEA, ModelReply, inference_server
+from support.monthly_weights_fixture import create_fixture
 
 pytestmark = pytest.mark.skipif(os.environ.get("FINANCE_QUANT_TEST_POSTGRES") != "1", reason="isolated PostgreSQL")
 FORMULAS = "/api/v1/formulas"
 FROM_TEXT = "/factor-build/from-text"
+
+
+def test_independent_training_and_factor_research_have_separate_submissions(
+    engine, library, tmp_path, browser, monkeypatch
+):
+    client, *_ = library
+    data, _ = create_fixture(tmp_path / "independent-alpha")
+    monkeypatch.setattr(
+        alpha_search_queue,
+        "transformer_binding",
+        lambda device: {"device": device, "engine": "browser-test-model"} if device == "cpu" else None,
+    )
+    saved = client.post(
+        FORMULAS,
+        json={"name": "因子库种子", "expression": "lag(close, 2)"},
+        headers={"Idempotency-Key": "browser-independent-seed"},
+    )
+    assert saved.status_code == 201
+    with (
+        inference_server({MEAN_IDEA: ModelReply.draft("rolling_mean(close, 3)")}) as (inference, received),
+        serve(engine, tmp_path, data_root=data, formula_inference=inference) as origin,
+        browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True) as context,
+    ):
+        page = context.new_page()
+        page.goto(origin + "/factor-build/generate?mode=training")
+        expect(page).to_have_url(origin + "/factor-research/models/new")
+        expect(page.get_by_role("heading", name="新建 Transformer 训练")).to_be_visible()
+        expect(page.get_by_text("大模型生成种子")).to_have_count(0)
+        expect(page.get_by_role("combobox", name="行情数据集")).to_have_attribute(
+            "autocomplete", "off"
+        )
+        page.get_by_role("spinbutton", name="每批抽样公式数").fill("16")
+        page.get_by_role("spinbutton", name="每档每折更新次数").fill("2")
+        with page.expect_response(
+            lambda reply: reply.url.endswith(FORMULAS + "/alpha-models") and reply.request.method == "POST"
+        ) as independent:
+            button(page, "开始训练").click()
+        assert independent.value.status == 202, independent.value.text()
+        training_task = independent.value.json()
+        assert training_task["request"]["formula_action"] == "alpha_model_training"
+        assert training_task["request"]["parameters"]["seeds"] == []
+        expect(page).to_have_url(origin + "/factor-research/models/" + training_task["id"])
+        expect(page.get_by_text("训练任务", exact=True)).to_be_visible()
+
+        page.goto(origin + "/factor-build/generate?mode=mutation")
+        expect(page).to_have_url(origin + "/factor-research/new")
+        expect(page.get_by_role("heading", name="新建筛选")).to_be_visible()
+        library_search = page.get_by_role("combobox", name="从公式库挑选种子")
+        expect(library_search).to_have_attribute("autocomplete", "off")
+        expect(page.get_by_role("textbox", name="种子公式（每行一条）")).to_have_attribute("autocomplete", "off")
+        library_search.click()
+        page.get_by_text("因子库种子 · v1", exact=True).click()
+        button(page, "加入所选公式").click()
+        disclosure = page.locator("summary", has_text="大模型生成种子")
+        expect(disclosure.locator("svg")).to_be_visible()
+        idea = page.get_by_role("textbox", name="研究想法", exact=True)
+        expect(idea).not_to_be_visible()
+        disclosure.press("Enter")
+        expect(idea).to_be_visible()
+        expect(idea).to_have_attribute("autocomplete", "off")
+        idea.fill(MEAN_IDEA)
+        disclosure.press("Space")
+        expect(idea).not_to_be_visible()
+        disclosure.press("Enter")
+        expect(idea).to_have_value(MEAN_IDEA)
+        button(page, "生成草稿").click()
+        button(page, "将草稿加入种子").click()
+        assert len(received) == 1
+        with page.expect_response(
+            lambda reply: reply.url.endswith(FORMULAS + "/alpha-search") and reply.request.method == "POST"
+        ) as research:
+            button(page, "开始筛选").click()
+        assert research.value.status == 202, research.value.text()
+        body = research.value.request.post_data_json
+        assert body["mode"] == "mutation"
+        assert body["seeds"] == [saved.json()["expression"], "rolling_mean(close, 3)"]
+        assert "training" not in body
+        task_id = research.value.json()["id"]
+        url = origin + "/factor-research/runs/" + task_id
+        expect(page).to_have_url(url)
+        page.goto(origin + "/factor-build/generate?mode=mutation&task=" + task_id)
+        expect(page).to_have_url(url)
+        page.goto(origin + "/factor-research")
+        row = page.get_by_role("region", name="筛选任务列表").get_by_role("link", name="公式变异 · " + task_id[-8:])
+        expect(row).to_have_attribute("href", "/factor-research/runs/" + task_id)
+        expect(page.get_by_role("region", name="筛选任务列表").get_by_role("link")).to_have_count(1)
+
+
+@pytest.mark.parametrize("is_synthetic", (True, False), ids=("synthetic", "historical"))
+def test_transformer_submission_keeps_device_budget_and_both_seed_sources(
+    engine, library, tmp_path, browser, monkeypatch, is_synthetic
+):
+    client, *_ = library
+    data, _ = create_fixture(tmp_path / "alpha-market")
+    snapshot_id = "monthly-weights-fixture-baseline"
+    if not is_synthetic:
+        snapshot_id = "historical-a-share-fixture"
+        manifest_path = data / SNAPSHOT_LEAF / "manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest.update(id=snapshot_id, is_synthetic=False, source="third_party_tushare_compatible")
+        atomic_json(manifest_path, manifest)
+    # Make the form portable without replacing option discovery, validation, or task persistence.
+    monkeypatch.setattr(
+        alpha_search_queue, "transformer_binding", lambda device: {"device": device, "engine": "browser-test-model"}
+    )
+    saved = client.post(
+        FORMULAS,
+        json={"name": "库中滞后因子", "expression": ["lag", ["field", "close"], 2]},
+        headers={"Idempotency-Key": "browser-transformer-seed"},
+    )
+    assert saved.status_code == 201, saved.text
+    with (
+        inference_server({MEAN_IDEA: ModelReply.draft("rolling_mean(close, 3)", "lower")}) as (inference, received),
+        serve(engine, tmp_path, data_root=data, formula_inference=inference) as origin,
+        browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True) as context,
+    ):
+        page = context.new_page()
+        endpoint = FORMULAS + "/alpha-search"
+        page.goto(origin + "/factor-build/generate?mode=transformer")
+        batch = page.get_by_role("spinbutton", name="每批抽样公式数")
+        updates = page.get_by_role("spinbutton", name="每档每折更新次数")
+        expect(batch).to_have_value("1024")
+        expect(updates).to_have_value("400")
+        historic_notice = page.get_by_text("历史行情可用时点未认证", exact=True)
+        if is_synthetic:
+            expect(historic_notice).to_have_count(0)
+        else:
+            expect(historic_notice).to_be_visible()
+        expect(page.get_by_role("radio", name="CPU")).to_be_checked()
+        page.get_by_text("GPU", exact=True).click()
+        expect(page.get_by_role("radio", name="GPU")).to_be_checked()
+        batch.fill("32")
+        updates.fill("2")
+
+        page.get_by_role("combobox", name="从公式库挑选种子").click()
+        page.get_by_text("库中滞后因子 · v1", exact=True).click()
+        button(page, "加入所选公式").click()
+        page.get_by_text("大模型生成种子", exact=True).click()
+        page.get_by_role("textbox", name="研究想法", exact=True).fill(MEAN_IDEA)
+        button(page, "生成草稿").click()
+        button(page, "将草稿加入种子").click()
+        assert len(received) == 1
+        expect(page.get_by_text("种子 2 条", exact=False)).to_be_visible()
+
+        with page.expect_response(
+            lambda reply: reply.url.endswith(endpoint) and reply.request.method == "POST"
+        ) as sent:
+            button(page, "开始筛选").click()
+        assert sent.value.status == 202, sent.value.text()
+        body = sent.value.request.post_data_json
+        assert sent.value.request.header_value("idempotency-key")
+        assert body["mode"] == "transformer" and body["device"] == "cuda"
+        assert body["training"] == {"batch_size": 32, "updates_per_fold": 2}
+        assert body["seeds"] == [saved.json()["expression"], MEAN_FORMULA]
+        assert "close" in body["fields"] and body["snapshot_id"] == snapshot_id
+        task_id = sent.value.json()["id"]
+        persisted = client.get(f"{endpoint}/{task_id}")
+        assert persisted.status_code == 200, persisted.text
+        state = persisted.json()
+        assert state["task"]["status"] == "queued"
+        assert state["plan"] == body
+        assert state["bindings"]["seeds"] == body["seeds"]
+        assert state["bindings"]["certification"] == ("synthetic" if is_synthetic else "unverified")
+        assert state["bindings"]["model"]["device"] == "cuda"
+        assert state["bindings"]["training"] == body["training"]
+        page.get_by_text("冻结计划", exact=True).click()
+        expect(page.get_by_text("GPU · 每折 32 条／批 × 2 次")).to_be_visible()
 
 
 def storage_counts(engine):
@@ -269,6 +441,12 @@ def test_recheck_and_retry_are_explicit(engine, library, tmp_path, browser):
         assert storage_counts(engine) == (0, 0, 0)
 
 
+def hold_next_status(page, status_path):
+    waiting = []
+    page.route(f"**{status_path}", lambda route: waiting.append(route), times=1)
+    return waiting
+
+
 @pytest.mark.parametrize("width", (1440, 1366, 1024, 390, 320))
 def test_recheck_recovery_respects_current_focus(engine, tmp_path, browser, width):
     status_path = FORMULAS + "/draft/status"
@@ -285,8 +463,7 @@ def test_recheck_recovery_respects_current_focus(engine, tmp_path, browser, widt
                 description.fill(RETURN_IDEA)
                 recheck = button(page, "重新检查配置")
                 expect(recheck).to_be_enabled()
-                waiting = []
-                page.route(f"**{status_path}", lambda route: waiting.append(route), times=1)
+                waiting = hold_next_status(page, status_path)
                 with page.expect_request(lambda request: request.url.endswith(status_path)):
                     recheck.press("Enter")
                 generate = button(page, "生成草稿")

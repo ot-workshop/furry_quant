@@ -102,6 +102,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     <ThemeContext.Provider value={value}>
       <ConfigProvider
         locale={zhCN}
+        select={{ autoComplete: "off" }}
         theme={{
           cssVar: { key: "quant" },
           algorithm:

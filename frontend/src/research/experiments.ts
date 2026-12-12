@@ -27,12 +27,7 @@ export function buildReturnComparison(
   baseline: string,
   common: boolean,
 ) {
-  const advice = comparisonAdvice(
-    form,
-    options,
-    candidates,
-    common ? "common" : "independent",
-  );
+  const advice = comparisonAdvice(form, options, candidates);
   const errors = [...advice.errors];
   if (candidates.length < 2 || candidates.length > 8)
     errors.push("对照方案需为2–8个。");
@@ -115,7 +110,7 @@ export function buildExperiment(
   splits: { validation: string; test: string },
   selection?: SelectionReference,
 ) {
-  const advice = comparisonAdvice(form, options, candidates, "split");
+  const advice = comparisonAdvice(form, options, candidates);
   const errors = [...advice.errors];
   const periodIssues: string[] = [];
   const dates = tradingDates(form, options);

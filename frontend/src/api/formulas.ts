@@ -52,6 +52,15 @@ export interface FormulaSource {
   template_source?: SavedSearchSource;
 }
 
+export interface CandidateValidationSource {
+  kind: "candidate_validation";
+  model_id: string;
+  formula_id: string;
+  task_id?: string;
+}
+
+export type ArtifactFormulaSource = FormulaSource | CandidateValidationSource;
+
 export interface FormulaPreview {
   formula_id: string;
   data_version: string;
@@ -219,10 +228,14 @@ export const formulaApi = {
     request<SearchOptions>("/formulas/search/options", { signal }),
   startSearch: (sampleId: string, key: string) =>
     write<ResearchTask>("/formulas/search", { sample_id: sampleId }, key),
-  generateDraft: (description: string, signal: AbortSignal) =>
+  generateDraft: (
+    description: string,
+    signal: AbortSignal,
+    fields?: string[],
+  ) =>
     request<DraftResult>("/formulas/draft", {
       method: "POST",
-      body: { description },
+      body: { description, ...(fields ? { fields } : {}) },
       signal,
     }),
   validate: (expression: FormulaInput) =>

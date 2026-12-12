@@ -69,6 +69,10 @@ class ArtifactReader:
             if category == "backtests" and not isinstance(result.get("summary"), dict):
                 raise ValueError("Invalid backtest")
             target = "summary" if category == "backtests" else "metadata"
+            if category == "backtests":
+                stored_id = result["summary"].get("id")
+                if stored_id is not None and stored_id != identifier:
+                    raise HTTPException(409, "保存的回测编号与所选记录不一致，请重新运行该配置")
             result[target] = {**result[target], "id": identifier}
             return result
         except FileNotFoundError:

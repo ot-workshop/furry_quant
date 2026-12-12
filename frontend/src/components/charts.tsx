@@ -14,6 +14,7 @@ import {
 import { CanvasRenderer } from "echarts/renderers";
 import type { EChartsOption } from "echarts";
 import { useChartPalette, type ChartPalette } from "../app/theme";
+import { alignEquityByDate } from "../research/chart-options";
 import type {
   AnnualReturn,
   DynamicWeightComparison,
@@ -247,7 +248,7 @@ export function EquityChart({
       height={360}
       group={group}
       onDateClick={onDateClick}
-      ariaLabel={`策略净值与基准净值走势${range}，期初基准点仅作起点，点击区间内日期查看持仓`}
+      ariaLabel={`策略净值与基准净值走势${range}，期初基准点仅作起点${onDateClick ? "，点击区间内日期查看持仓" : ""}`}
       deps={[items, anchorDate]}
       build={(p, width) => ({
         ...base(p),
@@ -605,6 +606,9 @@ export function DynamicWeightEquityChart({
 }: {
   variants: DynamicWeightComparison["variants"];
 }) {
+  const { dates, values } = alignEquityByDate(
+    variants.map((variant) => variant.equity),
+  );
   return (
     <Chart
       height={295}
@@ -615,13 +619,9 @@ export function DynamicWeightEquityChart({
         color: [p.benchmark, p.accent, p.primary],
         grid: { left: 8, right: 20, top: 40, bottom: 24, containLabel: true },
         legend: { top: 0, textStyle: { color: p.muted } },
-        xAxis: dateAxis(
-          p,
-          variants[0]?.equity.map((row) => row.date) ?? [],
-          width,
-        ),
+        xAxis: dateAxis(p, dates, width),
         yAxis: valueAxis(p),
-        series: variants.map((variant) => ({
+        series: variants.map((variant, index) => ({
           name: variant.label,
           type: "line" as const,
           showSymbol: false,
@@ -634,7 +634,7 @@ export function DynamicWeightEquityChart({
                   ? "dashed"
                   : "solid",
           },
-          data: variant.equity.map((row) => row.equity),
+          data: values[index],
         })),
       })}
     />

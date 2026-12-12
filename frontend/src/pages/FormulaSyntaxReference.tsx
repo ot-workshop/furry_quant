@@ -1,3 +1,4 @@
+import { Disclosure } from "../components/Disclosure";
 import { Button, Flex } from "antd";
 import { formulaApi } from "../api/formulas";
 import { ErrorState } from "../components/ui";
@@ -17,8 +18,7 @@ export function FormulaSyntaxReference({
   const syntax = useApiResource(formulaApi.syntax, []);
 
   return (
-    <details className="formula-syntax-reference">
-      <summary>字段与函数速查</summary>
+    <Disclosure className="formula-syntax-reference" label="字段与函数速查">
       {syntax.error ? (
         <ErrorState message={syntax.error} onRetry={syntax.reload} />
       ) : syntax.data ? (
@@ -113,6 +113,6 @@ export function FormulaSyntaxReference({
           正在读取公式语法…
         </p>
       )}
-    </details>
+    </Disclosure>
   );
 }

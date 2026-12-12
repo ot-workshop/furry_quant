@@ -4,8 +4,26 @@ from __future__ import annotations
 
 from functools import partial
 
-from finance_quant.application.alpha_search import BUDGET_LIMITS, MODES, freeze_alpha_search, run_alpha_search
-from finance_quant.application.alpha_search_model import transformer_binding, transformer_proposer
+import pandas as pd
+
+from finance_quant.application.alpha_models import (
+    frozen_proposals,
+    model_receipt,
+    replay_training_scores,
+    selected_seed_overrides,
+    train_models,
+    verify_model,
+)
+from finance_quant.application.alpha_search import (
+    BUDGET_LIMITS,
+    DEFAULT_TRAINING,
+    MODES,
+    TRAINING_LIMITS,
+    _evidence_digest,
+    freeze_alpha_search,
+    run_alpha_search,
+)
+from finance_quant.application.alpha_search_model import DEVICES, transformer_binding, transformer_proposer
 from finance_quant.application.research_requests import (
     _fields,
     financial_summary,
@@ -15,13 +33,15 @@ from finance_quant.application.research_requests import (
 )
 from finance_quant.application.task_context import TaskContext, register_snapshot_dataset
 from finance_quant.configuration import BacktestConfig, DataConfig, ResearchConfig
+from finance_quant.data.execution_universe import validate_execution_universe
 from finance_quant.data.financials import FinancialBinding, financial_root
 from finance_quant.data.market import freeze_market_snapshot, load_frozen_snapshot
+from finance_quant.data.snapshot_sources import is_synthetic_snapshot, snapshot_source_metadata
 from finance_quant.data.validation_config import CrosscheckConfig
 from finance_quant.research.alpha_horizons import horizon_options
 from finance_quant.research.factor_expression import FIELDS, FINANCIAL_INPUTS
 from finance_quant.research.rolling_maturity import MIN_STOCKS, aware, signal_day
-from finance_quant.task_contracts import ALPHA_SEARCH_MODE, TaskConflict
+from finance_quant.task_contracts import ALPHA_MODEL_TRAINING, ALPHA_SEARCH_MODE, TaskConflict
 
 BUDGET_FIELDS = {
     "candidate_count": "candidates_per_fold",
@@ -32,8 +52,9 @@ REQUEST_FIELDS = ("mode", "snapshot_id", "codes", "fields", "seeds", "folds", "h
 MAX_STOCKS = 50
 
 
-def _days(calendar):
-    return calendar.loc[calendar.is_open, "date"].dt.strftime("%Y-%m-%d").tolist()
+def _days(calendar, manifest):
+    covered = calendar.date.between(pd.Timestamp(manifest["start"]), pd.Timestamp(manifest["end"]))
+    return calendar.loc[calendar.is_open & covered, "date"].dt.strftime("%Y-%m-%d").tolist()
 
 
 def _default_folds(days):
@@ -77,23 +98,21 @@ def _available_fields(market, financial):
 
 def alpha_search_options(service):
     financial = financial_summary(service.data_root)
-    model = transformer_binding()
+    devices = {device: transformer_binding(device) is not None for device in DEVICES}
     snapshots = []
     for identifier, (market, _, calendar, manifest) in snapshot_registry(service.data_root).items():
-        if (
-            manifest.get("is_synthetic") is not True
-            or manifest.get("universe_type", "fixed_user_selection") != "fixed_user_selection"
-        ):
+        if manifest.get("universe_type", "fixed_user_selection") != "fixed_user_selection":
             continue
-        days = _days(calendar)
+        days = _days(calendar, manifest)
         defaults = _default_folds(days)
         if len(manifest["codes"]) < MIN_STOCKS or not defaults:
             continue
+        source = snapshot_source_metadata(manifest)
         snapshots.append(
             {
                 "id": identifier,
-                "label": f"{manifest.get('label') or '合成行情'} · {identifier} · {len(manifest['codes'])} 只",
-                "source": manifest.get("source", "synthetic"),
+                "label": f"{source['source_label']} · {identifier} · {len(manifest['codes'])} 只",
+                **source,
                 "is_subset": "projection" in manifest,
                 "version": identifier,
                 "start": days[0],
@@ -105,20 +124,25 @@ def alpha_search_options(service):
                 "defaults": defaults,
             }
         )
-    snapshots.sort(key=lambda row: (row.get("is_subset", False), row["id"]))
+    snapshots.sort(key=lambda row: (row["is_subset"], row["is_synthetic"], row["id"]))
     return {
         "modes": [
             {
                 "id": mode,
-                "available": mode != "transformer" or model is not None,
-                "reason": "此实例尚未配置 CPU Transformer 运行环境"
-                if mode == "transformer" and model is None
+                "available": mode != "transformer" or any(devices.values()),
+                "reason": "此实例尚未配置 CPU 或 CUDA Transformer 运行环境"
+                if mode == "transformer" and not any(devices.values())
                 else None,
             }
             for mode in MODES
         ],
         "snapshots": snapshots,
         "horizons": horizon_options(),
+        "transformer": {
+            "devices": devices,
+            "defaults": DEFAULT_TRAINING,
+            "limits": {key: list(value) for key, value in TRAINING_LIMITS.items()},
+        },
         "limits": {
             "min_codes": MIN_STOCKS,
             "max_codes": MAX_STOCKS,
@@ -128,7 +152,12 @@ def alpha_search_options(service):
 
 
 def _request(search):
-    _fields(search, REQUEST_FIELDS, ("financial_version",), label="自动因子搜索")
+    _fields(
+        search,
+        REQUEST_FIELDS,
+        ("financial_version", "device", "training", "model_version", "model_seeds"),
+        label="自动因子搜索",
+    )
     return {"name": "自动因子搜索", "formula_action": ALPHA_SEARCH_MODE, "parameters": search}
 
 
@@ -145,9 +174,12 @@ def _config(frozen, runs_root, portfolio, financial):
     return ResearchConfig(data, portfolio, runs_root, financials=financial)
 
 
-def _synthetic_availability(frozen):
-    market = frozen.inputs[0]
-    times = {day: aware(f"{day}T15:00:00+08:00") for day in _days(frozen.inputs[2])}
+def _quote_availability(frozen):
+    market, _, calendar, manifest = frozen.inputs
+    # Fixed historical archives do not certify vendor release times or revisions.
+    # Use the daily research close for retrospective labels and keep the plan unverified.
+    clock = "15:00" if is_synthetic_snapshot(manifest) else "18:00"
+    times = {day: aware(f"{day}T{clock}:00+08:00") for day in _days(calendar, manifest)}
     return {
         (day.strftime("%Y-%m-%d"), instrument): times[day.strftime("%Y-%m-%d")]
         for day, instrument in market[["date", "instrument"]].itertuples(index=False, name=None)
@@ -176,9 +208,20 @@ def prepare_alpha_search(service, search):
         raise ValueError("请选择可计算字段")
     if search["mode"] not in MODES:
         raise ValueError("请选择搜索方式")
-    model = transformer_binding() if search["mode"] == "transformer" else None
-    if search["mode"] == "transformer" and model is None:
-        raise ValueError("此实例尚未配置 CPU Transformer 运行环境")
+    if search["mode"] == "transformer":
+        device = search.get("device", "cpu")
+        if device not in DEVICES:
+            raise ValueError("Transformer 设备须为 CPU 或 GPU")
+        model = transformer_binding(device)
+        if model is None:
+            raise ValueError(f"当前环境无法在 {'GPU（CUDA）' if device == 'cuda' else 'CPU'} 上运行 Transformer")
+        training = search.get("training", DEFAULT_TRAINING)
+        if training is None:
+            raise ValueError("请提供 Transformer 批次训练设置")
+    else:
+        if "device" in search or "training" in search:
+            raise ValueError("批次训练与设备选择仅适用于 Transformer")
+        model, training = None, None
     raw_folds = search["folds"]
     if not isinstance(raw_folds, list) or len(raw_folds) != 2:
         raise ValueError("请输入两折研究区间")
@@ -194,10 +237,11 @@ def prepare_alpha_search(service, search):
         folds.append(dates)
         cutoffs.append(signal_day(fold["observation_end"]))
     relative, manifest, digest = lookup_snapshot_meta(service.data_root, snapshot_id)
-    if manifest.get("is_synthetic") is not True:
-        raise ValueError("此行情缺少获准用于搜索的可用时点证据")
+    if manifest.get("universe_type", "fixed_user_selection") != "fixed_user_selection":
+        raise ValueError("AlphaGPT 搜索需要已发布的固定股票池")
     if not set(codes).issubset(manifest["codes"]):
         raise ValueError("股票不在所选快照中")
+    validate_execution_universe(codes)
     parent = load_frozen_snapshot(
         service.data_root,
         {
@@ -207,11 +251,13 @@ def prepare_alpha_search(service, search):
             "files": manifest["files"],
         },
     )
-    chosen = project_snapshot(parent.root, tuple(sorted(codes)), service.data_root, frozen_parent=parent)
-    frozen = parent if chosen == parent.root else freeze_market_snapshot(service.data_root, chosen)
-    days = _days(frozen.inputs[2])
+    days = _days(parent.inputs[2], parent.inputs[3])
+    if not days or any(start < days[0] or end > days[-1] for fold in folds for start, end in fold.values()):
+        raise ValueError("训练、验证和留出区间须在冻结行情的覆盖范围内")
     if any(cutoff < fold["test"][1] or cutoff > days[-1] for cutoff, fold in zip(cutoffs, folds, strict=True)):
         raise ValueError("观察截止须覆盖留出信号并位于行情范围内")
+    chosen = project_snapshot(parent.root, tuple(sorted(codes)), service.data_root, frozen_parent=parent)
+    frozen = parent if chosen == parent.root else freeze_market_snapshot(service.data_root, chosen)
     financial = None
     if set(FINANCIAL_INPUTS).intersection(names):
         version = search.get("financial_version")
@@ -226,7 +272,7 @@ def prepare_alpha_search(service, search):
     plan = freeze_alpha_search(
         config,
         frozen,
-        _synthetic_availability(frozen),
+        _quote_availability(frozen),
         horizon_ids=search["horizon_ids"],
         mode=search["mode"],
         folds=folds,
@@ -234,8 +280,25 @@ def prepare_alpha_search(service, search):
         budget={name: search[field] for field, name in BUDGET_FIELDS.items()},
         field_names=names,
         seeds=search["seeds"],
+        certification="synthetic" if is_synthetic_snapshot(manifest) else "unverified",
         model=model,
+        training=training,
+        model_version=search.get("model_version"),
     )
+    if "model_seeds" in search:
+        imported = search["model_seeds"]
+        _fields(imported, ("model_id", "segments"), label="训练候选")
+        if plan["mode"] != "mutation" or not isinstance(imported["model_id"], str):
+            raise ValueError("请选择因子研究使用的训练候选")
+        origin = model_receipt(service.store, imported["model_id"])
+        plan["seed_overrides"] = selected_seed_overrides(origin, imported["segments"], plan)
+    if plan.get("model_version"):
+        seed_slots = max(len(plan["seeds"]), *(len(rows) for rows in plan.get("seed_overrides", {}).values()), 0)
+        if plan["budget"]["candidates_per_fold"] - seed_slots < 2:
+            raise ValueError("请为已训练模型和公式变异各留至少一个验证名额")
+        receipt = model_receipt(service.store, plan["model_version"])
+        runtime = transformer_binding(receipt["runtime"]["device"]) or transformer_binding("cpu")
+        verify_model(receipt, plan, runtime)
     return request, {"mode": ALPHA_SEARCH_MODE, "plan": plan, "source_snapshot": parent.binding()}
 
 
@@ -248,6 +311,32 @@ def submit_alpha_search(connection, service, search, key):
     request, execution = prepare_alpha_search(service, search)
     with connection.begin():
         return service.store.create(request, execution, key, connection=connection)
+
+
+def submit_alpha_training(connection, service, document, key):
+    _fields(document, ("search",), ("parent_id",), label="Transformer 训练")
+    search = document["search"]
+    _request(search)
+    if search["mode"] != "transformer" or search["seeds"] or {"model_version", "model_seeds"} & search.keys():
+        raise ValueError("独立训练使用 Transformer 的基础词表")
+    request = {"name": "Transformer 模型训练", "formula_action": ALPHA_MODEL_TRAINING, "parameters": search}
+    parent_id = document.get("parent_id")
+    if parent_id is not None:
+        if not isinstance(parent_id, str):
+            raise ValueError("父模型版本无效")
+        request["parent_id"] = parent_id
+    with connection.begin():
+        replay = service.store.find_research_replay(request, key, connection=connection)
+    if replay is not None:
+        return replay
+    _, execution = prepare_alpha_search(service, search)
+    plan = execution["plan"]
+    if parent_id is not None:
+        verify_model(model_receipt(service.store, parent_id), plan, plan["model"])
+    with connection.begin():
+        return service.store.create(
+            request, {**execution, "mode": ALPHA_MODEL_TRAINING, "parent_id": parent_id}, key, connection=connection
+        )
 
 
 def read_alpha_search(service, identifier):
@@ -295,22 +384,71 @@ def sealed_alpha_candidate(connection, service, selection):
             "selection_sha256": report["selection_sha256"],
             "snapshot": plan["snapshot"],
             "financials": plan["financials"],
+            **({"model_version": plan["model_version"]} if plan.get("model_version") else {}),
         },
     )
 
 
+def _bound_inputs(data_root, runs_root, plan):
+    frozen = load_frozen_snapshot(data_root, plan["snapshot"])
+    financial = (
+        FinancialBinding.from_dict(financial_root(data_root), plan["financials"]) if plan["financials"] else None
+    )
+    return _config(frozen, runs_root, BacktestConfig(**plan["portfolio"]), financial), frozen
+
+
+def alpha_model_candidate_scores(service, identifier):
+    task = service.store.get(identifier, private=True)
+    execution = task["execution"]
+    if execution["mode"] != ALPHA_MODEL_TRAINING:
+        raise FileNotFoundError(identifier)
+    receipt = (task["result"] or {}).get("alpha_model") or {}
+    segments = receipt.get("segments", {})
+    scored, legacy = {}, {}
+    for key, segment in segments.items():
+        if "candidate_rank_ic" in segment:
+            scored[key] = {
+                "values": segment["candidate_rank_ic"],
+                "source": "recorded",
+                **(
+                    {"net_returns": segment["candidate_rewards"]}
+                    if segment.get("reward_metric") == "net_return"
+                    else {}
+                ),
+            }
+        elif segment.get("candidates"):
+            legacy[key] = segment
+    if legacy:
+        plan = execution["plan"]
+        config, frozen = _bound_inputs(service.data_root, service.runs_root, plan)
+        evidence = _quote_availability(frozen)
+        if _evidence_digest(evidence) != plan["availability_sha256"]:
+            raise ValueError("训练行情的可用时点与原计划不一致")
+        for key, values in replay_training_scores(plan, config, frozen, evidence, legacy).items():
+            scored[key] = {"values": values, "source": "replayed"}
+    return {"segments": scored}
+
+
+def _execution_inputs(context, plan):
+    context.stage("prepare", "核对冻结行情、财务和计算计划", 0)
+    config, frozen = _bound_inputs(context.data_root, context.runs_root, plan)
+    if plan["mode"] == "transformer" and transformer_binding(plan["model"].get("device", "cpu")) != plan["model"]:
+        raise ValueError("Transformer 设备或运行版本已变更，请重新提交")
+    return config, frozen
+
+
+def execute_alpha_training(context: TaskContext, execution: dict) -> dict:
+    plan = execution["plan"]
+    config, frozen = _execution_inputs(context, plan)
+    receipt = train_models(
+        context, plan, config, frozen, _quote_availability(frozen), parent_id=execution.get("parent_id")
+    )
+    return {"alpha_model": receipt}
+
+
 def execute_alpha_search(context: TaskContext, execution: dict, *, cancelled=None) -> dict:
     plan = execution["plan"]
-    context.stage("prepare", "核对冻结行情、财务和计算计划", 0)
-    frozen = load_frozen_snapshot(context.data_root, plan["snapshot"])
-    financial = (
-        FinancialBinding.from_dict(financial_root(context.data_root), plan["financials"])
-        if plan["financials"]
-        else None
-    )
-    config = _config(frozen, context.runs_root, BacktestConfig(**plan["portfolio"]), financial)
-    if plan["mode"] == "transformer" and transformer_binding() != plan["model"]:
-        raise ValueError("CPU Transformer 版本已变更，请重新提交")
+    config, frozen = _execution_inputs(context, plan)
     dataset = register_snapshot_dataset(
         frozen.root,
         {"data": execution.get("source_snapshot", plan["snapshot"])},
@@ -320,15 +458,20 @@ def execute_alpha_search(context: TaskContext, execution: dict, *, cancelled=Non
     store = context.result_store_factory(dataset["id"] if dataset else None)
     cancelled = cancelled or (lambda: False)
     factory = partial(transformer_proposer, cancelled=cancelled) if plan["mode"] == "transformer" else None
+    saved = None
+    if plan.get("model_version") and not execution.get("holdout_only"):
+        receipt = model_receipt(context.store, plan["model_version"])
+        saved = frozen_proposals(store, receipt, plan, cancelled)
 
     def progress(done, total, message):
-        context.stage("factors", message, min(3, done * 4 // total))
+        stage = "backtest" if message.startswith("留出回测 ") else "evaluation" if done == total else "factors"
+        context.stage(stage, message, min(3, done * 4 // total))
 
     result = run_alpha_search(
         plan,
         config=config,
         frozen=frozen,
-        evidence=_synthetic_availability(frozen),
+        evidence=_quote_availability(frozen),
         store=store,
         proposer_factory=factory,
         progress=progress,
@@ -337,5 +480,6 @@ def execute_alpha_search(context: TaskContext, execution: dict, *, cancelled=Non
         selection_only=execution.get("selection_only", False),
         holdout_only=execution.get("holdout_only", False),
         expected_selection_sha256=execution.get("expected_selection_sha256"),
+        saved_proposals=saved,
     )
     return {"alpha_search": {**result, "dataset_id": dataset["id"] if dataset else None}}

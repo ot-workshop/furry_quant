@@ -1,3 +1,4 @@
+import { Disclosure } from "../components/Disclosure";
 import { Button, DatePicker, Input, Select } from "antd";
 import dayjs from "dayjs";
 import {
@@ -381,10 +382,9 @@ export default function ForwardRegistrationNewPage() {
                         </span>
                       </span>
                     </label>
-                    <details>
-                      <summary>完整标识</summary>
+                    <Disclosure label="完整标识">
                       <code>{source.id}</code>
-                    </details>
+                    </Disclosure>
                   </li>
                 ))}
               </ul>

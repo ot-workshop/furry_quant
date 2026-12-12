@@ -128,35 +128,6 @@ test("a longer candidate window and invalid split days prevent submission", () =
   assert.match(invalid.errors.join(" "), /交易日/);
 });
 
-test("warehouse comparison uses reported budgets and distinguishes explicit, full and historical pools", () => {
-  const { config, state, candidates } = workspace("market_warehouse");
-  config.comparison_limits = {
-    max_stocks: 8,
-    max_calendar_days: 366,
-    max_sessions: 243,
-    max_plan_weight: 16,
-    max_weighted_sessions: 622080,
-    independent_passes: 3,
-    paired_or_split_passes: 5,
-  };
-  const advice = (form, mode = "split") =>
-    comparison.comparisonAdvice(form, config, candidates, mode);
-  assert.match(advice(state).stockIssues[0], /55 只，上限 8 只/);
-  assert.deepEqual(advice({ ...state, sourceMode: "index_warehouse" }).stockIssues, []);
-
-  const explicit = {
-    ...state,
-    sourceMode: "snapshot",
-    snapshotId: state.marketWarehouseId,
-    codes: config.market_universes[0].codes,
-  };
-  assert.deepEqual(advice(explicit).stockIssues, []);
-  assert.match(advice(explicit, "common").planIssues[0], /20，上限 16/);
-  assert.deepEqual(advice(explicit, "independent").planIssues, []);
-  config.comparison_limits.max_calendar_days = 90;
-  assert.match(advice(explicit, "independent").dateIssues[0], /120 个自然日，上限 90/);
-});
-
 test("warehouse recommendation uses eligible analysis dates and keeps manual code choices", () => {
   const { config, state, candidates } = workspace("market_warehouse");
   const pool = config.market_universes[0];
@@ -171,59 +142,38 @@ test("warehouse recommendation uses eligible analysis dates and keeps manual cod
   assert.equal(comparison.comparisonSuggestion({ ...manual, codes: ["601398.SH", "601939.SH"] }, config, candidates, "split"), null);
 });
 
-test("published long-range budget only applies to the eligible explicit return comparison", () => {
-  const { config, state } = workspace("market_warehouse");
+test("both comparison forms accept three years and twenty explicit warehouse stocks", () => {
+  const { config, state, candidates } = workspace("market_warehouse");
   const pool = config.market_universes[0];
-  pool.trading_dates = tradingDates("2023-01-02", "2025-06-30");
-  pool.data_start = "2023-01-02";
-  pool.start = "2023-02-01";
-  pool.codes = Array.from({ length: 9 }, (_, index) => `${600000 + index}.SH`);
+  pool.data_start = "2022-09-01";
+  pool.start = "2023-01-02";
+  pool.end = "2025-12-31";
+  pool.trading_dates = tradingDates(pool.data_start, pool.end);
+  pool.codes = Array.from({ length: 20 }, (_, index) => `${600800 + index}.SH`);
   pool.codes_count = pool.codes.length;
-  config.comparison_limits = {
-    max_stocks: 384,
-    max_calendar_days: 366,
-    max_sessions: 243,
-    max_plan_weight: 60,
-    max_weighted_sessions: 622080,
-    independent_passes: 3,
-    paired_or_split_passes: 5,
-    long_range: {
-      data_mode: "market_warehouse",
-      requires_explicit_codes: true,
-      comparison_kind: "return_comparison",
-      min_stocks: 2,
-      max_stocks: 8,
-      max_calendar_days: 2508,
-      max_sessions: 1684,
-      candidate_count: 2,
-      factors_per_candidate: 1,
-      factor_names: ["momentum", "volatility"],
-    },
-  };
   const explicit = {
     ...state,
     sourceMode: "snapshot",
     snapshotId: pool.id,
-    codes: pool.codes.slice(0, 8),
+    codes: pool.codes,
     start: pool.start,
+    end: pool.end,
   };
-  const candidates = ["momentum", "volatility"].map((name) => ({
-    id: name,
-    name,
-    factors: form.factorRows([{ name, weight: 1, window: 20 }], config.factor_definitions),
-  }));
-  const advice = (value, mode = "common", plans = candidates) =>
-    comparison.comparisonAdvice(value, config, plans, mode);
-  assert.equal(advice(explicit).dateLimit, 2508);
-  assert.deepEqual(advice(explicit).dateIssues, []);
-  assert.equal(advice(explicit, "independent").dateLimit, 2508);
-  assert.equal(advice(explicit, "split").dateLimit, 366);
-  assert.equal(advice({ ...explicit, codes: pool.codes }).dateLimit, 366);
-  assert.equal(advice({ ...explicit, sourceMode: "market_warehouse" }).dateLimit, 366);
-  assert.equal(advice({ ...explicit, sourceMode: "index_warehouse" }).dateLimit, 366);
-  assert.equal(advice(explicit, "common", [...candidates, candidates[0]]).dateLimit, 366);
-  config.comparison_limits.long_range.max_sessions = 300;
-  assert.match(advice(explicit).dateIssues[0], /含预热交易日，上限 300/);
+
+  const split = experiments.buildExperiment(explicit, config, candidates, {
+    validation: "2024-01-01",
+    test: "2025-01-01",
+  });
+  assert.ok(split.request, split.errors.join("\n"));
+  assert.deepEqual(split.request.data.codes, pool.codes);
+  assert.equal(split.request.plan.periods.test.end, pool.end);
+  for (const common of [true, false]) {
+    const result = experiments.buildReturnComparison(explicit, config, candidates, candidates[0].id, common);
+    assert.ok(result.request, result.errors.join("\n"));
+    assert.deepEqual(result.request.data.codes, pool.codes);
+    assert.deepEqual(result.request.plan.periods.analysis, { start: pool.start, end: pool.end });
+    assert.equal(result.request.plan.comparison.sample_mode, common ? "common" : "independent");
+  }
 });
 
 const palette = {
@@ -342,4 +292,15 @@ test("chart metrics use backend fields without connecting missing values or annu
   assert.equal(ir.series[1].connectNulls, false);
   assert.equal(daily.yAxis.min, -1);
   assert.equal(ir.yAxis.min, undefined);
+});
+
+test("comparison curves align dates and preserve gaps and genuine zero values", () => {
+  const dates = ["2025-01-02", "2025-01-03", "2025-01-06"];
+  assert.deepEqual(
+    charts.alignEquityByDate([
+      [{ date: dates[0], equity: 1 }, { date: dates[2], equity: 1.04 }],
+      [{ date: dates[1], equity: 0 }, { date: dates[2], equity: 0.98 }],
+    ]),
+    { dates, values: [[1, null, 1.04], [null, 0, 0.98]] },
+  );
 });

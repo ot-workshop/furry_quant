@@ -311,7 +311,7 @@ export default function BacktestDetailPage({
         }
       />
       {data.formula_source ? (
-        <FormulaArtifactSource source={data.formula_source} />
+        <FormulaArtifactSource source={data.formula_source} runId={id} />
       ) : null}
       {data.dynamic_weights && (
         <DynamicWeightResult runId={id} result={data.dynamic_weights} />

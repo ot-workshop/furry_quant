@@ -309,7 +309,12 @@ export interface ExperimentRequest {
 }
 
 export interface ResearchResult {
+  validation_runs?: Record<string, string>;
+  validation_failures?: Record<string, string>;
+  alpha_model?: { checkpoint_sha256?: string | null; id: string };
   alpha_search?: AlphaSearchResult;
+  alpha_lab_model?: string;
+  alpha_lab_portfolio?: string;
   formula_preview?: import("./formulas").FormulaPreview;
   formula_search?: import("./formulas").FormulaSearchResult;
   factor_as_of?: string;
@@ -350,6 +355,24 @@ export interface TaskErrorDetails {
 }
 
 export interface ResearchTask {
+  training_summary?: {
+    snapshot_id: string;
+    stock_count: number;
+    device: string;
+    batch_size: number;
+    updates: number;
+    train: string[];
+    validation: string[];
+    holdout: string[];
+    parent?: string | null;
+    vocabulary?: string;
+    completed?: number;
+    target?: number;
+    candidate_count?: number;
+    selected_count?: number;
+    checkpoint?: boolean;
+  };
+  portfolio_summary?: { dates: string[]; count: number; variants: string[] };
   id: string;
   kind?: TaskKind;
   name: string;
@@ -368,6 +391,16 @@ export interface ResearchTask {
     | ForwardTaskRequest
     | FormulaTaskRequest
     | AlphaSearchTaskRequest
+    | AlphaModelTaskRequest
+    | {
+        name: string;
+        formula_action:
+          | "conditioned_alpha_training"
+          | "conditioned_alpha_portfolio"
+          | "conditioned_alpha_validation";
+        model_id?: string;
+        candidate_ids?: string[];
+      }
     | { name: string; run_id: string };
   forward_stage?: "score" | "verify";
   forward_attempt_id?: string | null;
@@ -382,6 +415,13 @@ export interface AlphaSearchTaskRequest {
   formula_action: "alpha_search";
   parameters: AlphaSearchRequest;
   selection_task_id?: string;
+}
+
+export interface AlphaModelTaskRequest {
+  name: string;
+  formula_action: "alpha_model_training";
+  parameters: AlphaSearchRequest;
+  parent_id?: string;
 }
 
 export type AlphaSearchResearchTask = ResearchTask & {
@@ -405,32 +445,9 @@ export interface FormulaTaskRequest {
   };
 }
 
-export interface WarehouseComparisonLimits {
-  max_stocks: number;
-  max_calendar_days: number;
-  max_sessions: number;
-  max_plan_weight: number;
-  max_weighted_sessions: number;
-  independent_passes: number;
-  paired_or_split_passes: number;
-  long_range?: {
-    data_mode: "market_warehouse";
-    requires_explicit_codes: boolean;
-    comparison_kind: "return_comparison";
-    min_stocks: number;
-    max_stocks: number;
-    max_calendar_days: number;
-    max_sessions: number;
-    candidate_count: number;
-    factors_per_candidate: number;
-    factor_names: string[];
-  };
-}
-
 export interface ResearchOptions {
   monthly_weights?: MonthlyWeightOption;
   dynamic_weights?: { rules: DynamicWeightRules; holding_sessions: number };
-  comparison_limits?: WarehouseComparisonLimits;
   industry_data?: {
     id: string;
     source: string;
@@ -457,7 +474,9 @@ export interface ResearchOptions {
   limits: { max_codes: number; max_queued_tasks: number };
 }
 
+export type TaskFilter = "all" | "active" | "succeeded" | "paused" | "failed";
 export interface TaskList {
+  counts?: Record<TaskFilter, number>;
   items: ResearchTask[];
   total: number;
 }
@@ -467,6 +486,16 @@ const id = encodeURIComponent;
 export const researchApi = {
   options: (signal?: AbortSignal) =>
     request<ResearchOptions>("/research/options", { signal }),
+  taskPage: (
+    view: TaskFilter,
+    offset: number,
+    limit: number,
+    signal?: AbortSignal,
+  ) =>
+    request<TaskList>(
+      `/research/tasks?view=${view}&offset=${offset}&limit=${limit}`,
+      { signal },
+    ),
   tasks: (signal?: AbortSignal) =>
     request<TaskList>("/research/tasks", { signal }),
   task: (taskId: string, signal?: AbortSignal) =>

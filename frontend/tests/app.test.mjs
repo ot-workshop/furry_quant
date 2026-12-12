@@ -131,7 +131,10 @@ globalThis.fetch = async (url, init = {}) => {
     tasks = [task];
     return json(task, 202);
   }
-  if (path === "/research/tasks")
+  if (
+    path === "/research/tasks" ||
+    path === "/research/tasks?view=all&offset=0&limit=20"
+  )
     return json({ items: tasks, total: tasks.length });
   if (path === "/research/data-updates")
     return json({ jobs: [], schedule: null, market_versions: [] });
@@ -462,6 +465,12 @@ test("new research validates, submits once and lands on the task centre", async 
   window.localStorage.clear();
   const { container, root } = await mount("/research/new");
   await waitFor(() => assert.ok(button(container, "提交研究")));
+  const dropdownInputs = [
+    ...container.querySelectorAll('.ant-select input[role="combobox"]'),
+  ];
+  assert.ok(dropdownInputs.length > 0);
+  for (const input of dropdownInputs)
+    assert.equal(input.getAttribute("autocomplete"), "off");
   assert.doesNotMatch(container.textContent, /财务数据时间口径|首次观测/);
   // The default start leaves too little warm-up history: submission stays disabled with a reason.
   assert.match(container.textContent, /最早可从/);

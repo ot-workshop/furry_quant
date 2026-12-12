@@ -19,7 +19,7 @@ from finance_quant.task_contracts import TaskConflict, submission_fingerprint
 
 SESSION_VERSION = "alpha-session-v1"
 ROUND_VERSION = "alpha-round-v1"
-LIMITS = {"max_rounds": 20, "max_proposals": 6400, "max_model_calls": 6400, "max_search_seconds": 36000}
+LIMITS = {"max_rounds": 20, "max_proposals": 100_000_000, "max_model_calls": 100_000_000, "max_search_seconds": 36000}
 ACTIVE_TASK_STATES = {"queued", "running"}
 
 
@@ -66,11 +66,15 @@ def _check_replay(row, digest):
 
 
 def _reservation(plan):
-    proposals = len(plan["horizon_ids"]) * len(plan["folds"]) * plan["budget"]["candidates_per_fold"]
+    folds = len(plan["horizon_ids"]) * len(plan["folds"])
+    training = plan.get("training")
+    proposals = folds * (
+        training["batch_size"] * training["updates_per_fold"] if training else plan["budget"]["candidates_per_fold"]
+    )
     return {
         "max_rounds": 1,
         "max_proposals": proposals,
-        "max_model_calls": proposals if plan["mode"] == "transformer" else 0,
+        "max_model_calls": proposals if plan["mode"] == "transformer" or plan.get("model_version") else 0,
         "max_search_seconds": min(
             plan["budget"]["total_seconds"],
             len(plan["horizon_ids"]) * len(plan["folds"]) * plan["budget"]["seconds_per_fold"],
@@ -460,7 +464,8 @@ def _child_seeds(report, plan):
     allowed = set(plan["field_names"])
     transformer = plan["mode"] == "transformer"
     slots = plan["budget"]["candidates_per_fold"]
-    inherited_slots = max(1, slots - 1) if transformer else slots
+    reserved = 1 if transformer else 2 if plan.get("model_version") else 0
+    inherited_slots = max(0, slots - reserved)
     for entry in report.get("horizons", []):
         for fold in entry.get("folds", []):
             winner = fold.get("winner")

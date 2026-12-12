@@ -10,10 +10,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from filelock import FileLock
-from sqlalchemy import func, select, text, update
+from sqlalchemy import and_, case, func, select, text, update
 
+from finance_quant.alpha_lab.config import TRAIN
+from finance_quant.alpha_lab.task_info import add_plan_summary
 from finance_quant.paths import runs_root
 from finance_quant.task_contracts import (
+    ALPHA_MODEL_TRAINING,
     ALPHA_SEARCH_MODE,
     BACKTEST_PURGE_KIND,
     FORMULA_PREVIEW_MODE,
@@ -102,6 +105,8 @@ class PgTaskStore:
         )
         result["progress"] = {"completed": row["completed"], "total": row["total"]}
         mode = row["execution"].get("mode") if isinstance(row["execution"], dict) else None
+        if mode:
+            add_plan_summary(result, row["execution"])
         if mode == FORMULA_SEARCH_MODE:
             result["formula_search"] = {key: row["execution"][key] for key in ("sample", "budget")}
         if isinstance(mode, str) and mode in FORWARD_ATTEMPT_KINDS:
@@ -146,7 +151,7 @@ class PgTaskStore:
             result["execution"] = row["execution"]
         return result
 
-    def list(self, *, research_activity=False):
+    def list(self, *, research_activity=False, offset=0, limit=100, view=None):
         filters = (
             (
                 task.c.kind.in_(RESEARCH_ACTIVITY_KINDS),
@@ -155,14 +160,130 @@ class PgTaskStore:
             if research_activity
             else ()
         )
-        statement = select(task).where(*filters).order_by(task.c.created_at.desc(), task.c.id.desc()).limit(100)
+        selected = filters
+        counts = {}
         with self.engine.connect() as connection:
+            if view is not None:
+                bucket = case(
+                    (task.c.status.in_(("queued", "running")), "active"),
+                    (task.c.status == "succeeded", "succeeded"),
+                    (
+                        and_(
+                            task.c.status == "interrupted",
+                            task.c.request["formula_action"].astext == TRAIN,
+                            task.c.result["alpha_lab_model"].astext == task.c.id,
+                        ),
+                        "paused",
+                    ),
+                    else_="failed",
+                ).label("bucket")
+                counts = dict.fromkeys(("active", "succeeded", "paused", "failed"), 0)
+                counts.update(connection.execute(select(bucket, func.count()).where(*filters).group_by("bucket")).all())
+                counts["all"] = sum(counts.values())
+                count = counts[view]
+                if view != "all":
+                    selected = (*filters, bucket == view)
+            else:
+                count = connection.execute(select(func.count()).select_from(task).where(*filters)).scalar_one()
+            statement = (
+                select(task)
+                .where(*selected)
+                .order_by(task.c.created_at.desc(), task.c.id.desc())
+                .offset(offset)
+                .limit(limit)
+            )
             rows = connection.execute(statement).mappings().all()
-            count = connection.execute(select(func.count()).select_from(task).where(*filters)).scalar_one()
-            return {"items": self._public_with_attempts(connection, rows), "total": count}
+            result = {"items": self._public_with_attempts(connection, rows), "total": count}
+            if counts:
+                result["counts"] = counts
+            return result
 
     def create(self, request, execution, key, *, connection=None, submission=None):
         return self._create("research", request, execution, key, 4, connection=connection, submission=submission)
+
+    def conditioned_alpha_jobs(self):
+        from finance_quant.alpha_lab.config import PORTFOLIO  # noqa: PLC0415
+
+        statement = (
+            select(task)
+            .where(task.c.execution["mode"].astext.in_((TRAIN, PORTFOLIO)))
+            .order_by(task.c.created_at.desc(), task.c.id.desc())
+            .limit(100)
+        )
+        with self.engine.connect() as connection:
+            return self._public_with_attempts(connection, connection.execute(statement).mappings().all())
+
+    def alpha_model_jobs(self):
+        statement = (
+            select(task)
+            .where(task.c.execution["mode"].astext == ALPHA_MODEL_TRAINING)
+            .order_by(task.c.created_at.desc(), task.c.id.desc())
+            .limit(100)
+        )
+        with self.engine.connect() as connection:
+            return self._public_with_attempts(connection, connection.execute(statement).mappings().all())
+
+    def candidate_validation_jobs(self, model_id):
+        from finance_quant.alpha_lab.config import VALIDATION  # noqa: PLC0415
+
+        statement = (
+            select(task)
+            .where(task.c.execution["mode"].astext == VALIDATION, task.c.request["model_id"].astext == model_id)
+            .order_by(task.c.created_at.desc(), task.c.id.desc())
+            .limit(20)
+        )
+        with self.engine.connect() as connection:
+            return self._public_with_attempts(connection, connection.execute(statement).mappings().all())
+
+    def alpha_search_jobs(self, *, offset: int, limit: int, status: str | None):
+        filters = [task.c.execution["mode"].astext == ALPHA_SEARCH_MODE]
+        if status is not None:
+            filters.append(task.c.status == status)
+        report = task.c.result["alpha_search"]
+        statement = (
+            select(
+                task.c.id,
+                task.c.status,
+                task.c.message,
+                task.c.created_at,
+                task.c.request["parameters"].label("parameters"),
+                task.c.execution["plan"]["certification"].astext.label("certification"),
+                report["horizons"].label("horizons"),
+                report["holdout_state"].astext.label("holdout_state"),
+            )
+            .where(*filters)
+            .order_by(task.c.created_at.desc(), task.c.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+        with self.engine.connect() as connection:
+            rows = connection.execute(statement).mappings().all()
+            total = connection.scalar(select(func.count()).select_from(task).where(*filters))
+        items = []
+        for row in rows:
+            parameters = row["parameters"]
+            horizons = row["horizons"]
+            items.append(
+                {
+                    "id": row["id"],
+                    "status": row["status"],
+                    "message": row["message"],
+                    "created_at": row["created_at"],
+                    "mode": parameters["mode"],
+                    "snapshot_id": parameters["snapshot_id"],
+                    "certification": row["certification"],
+                    "stock_count": len(parameters["codes"]),
+                    "horizon_ids": parameters["horizon_ids"],
+                    "fold_count": len(parameters["folds"]),
+                    "backtested_folds": (
+                        None
+                        if horizons is None
+                        else sum(bool(fold.get("holdout")) for horizon in horizons for fold in horizon["folds"])
+                    ),
+                    "holdout_state": row["holdout_state"],
+                }
+            )
+        return {"items": items, "total": total}
 
     def find_research_replay(self, request, key, *, connection=None):
         """Resolve a research key before reading its mutable input catalog."""
@@ -312,12 +433,12 @@ class PgTaskStore:
                 raise conflict("只能取消仍在排队的任务")
         return self.get(identifier)
 
-    def stop_alpha_search(self, identifier, connection):
+    def stop_alpha_search(self, identifier, connection, *, mode=ALPHA_SEARCH_MODE):
         with connection.begin():
             row = (
                 connection.execute(
                     select(task)
-                    .where(task.c.id == identifier, task.c.execution["mode"].astext == ALPHA_SEARCH_MODE)
+                    .where(task.c.id == identifier, task.c.execution["mode"].astext == mode)
                     .with_for_update()
                 )
                 .mappings()

@@ -223,9 +223,38 @@ def consume(store, root, runs, data, stop, lock_connection):
                 if is_search:
                     search_started = time.monotonic()
                     command.extend(("--search-started", str(search_started)))
-                process = subprocess.Popen(
-                    command, stdout=output, stderr=subprocess.STDOUT, start_new_session=os.name == "posix"
-                )
+                try:
+                    process = subprocess.Popen(
+                        command,
+                        executable=sys.executable,
+                        stdout=output,
+                        stderr=subprocess.STDOUT,
+                        start_new_session=os.name == "posix",
+                    )
+                except OSError:
+                    log.exception("Could not launch task process for %s", identifier)
+                    summary = "无法启动任务进程，请检查后台 Python 环境后用原配置重试"
+                    result = (
+                        search_failure_result(runs, task, round(time.monotonic() - search_started, 3))
+                        if search_started is not None
+                        else None
+                    )
+                    _finish_or_log(
+                        store,
+                        identifier,
+                        "failed",
+                        result=result,
+                        error=summary,
+                        error_details={
+                            "kind": "runtime",
+                            "code": "task_process_start_failed",
+                            "job_id": identifier,
+                            "issues": [],
+                            "stage": "prepare",
+                            "summary": summary,
+                        },
+                    )
+                    continue
                 if search_started is not None:
 
                     def expire_search(child=process, expired=search_expired):

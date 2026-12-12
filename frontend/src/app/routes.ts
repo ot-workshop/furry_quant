@@ -7,6 +7,7 @@ export type Section =
   | "formula-help"
   | "formula-from-text"
   | "formula-generate"
+  | "factor-research"
   | "forward-registrations"
   | "tasks"
   | "backtests"
@@ -27,6 +28,7 @@ const SECTIONS: Record<string, Section> = {
   "": "dashboard",
   research: "research",
   formulas: "formulas",
+  "factor-research": "factor-research",
   "forward-registrations": "forward-registrations",
   tasks: "tasks",
   backtests: "backtests",
@@ -108,8 +110,50 @@ export function navigate(
       "",
     );
   }
+  const origin = window.history.state;
+  const inTasks = window.location.pathname === "/tasks";
+  const depth = inTasks && origin?.returnFocus ? 0 : origin?.taskDepth;
+  const keep =
+    typeof depth === "number" &&
+    /^\/(factor-research|backtests|evaluations|factors|experiments|research|formulas|forward-registrations)(\/|\?|$)/.test(
+      path,
+    );
+  // Keep scoped subpages only across tabs of this model, never across independent task entries.
+  const source = parseRoute(snapshot());
+  const destination = parseRoute(path);
+  const owner = source.params[1];
+  const sameModel =
+    owner &&
+    owner !== "new" &&
+    source.section === "factor-research" &&
+    destination.section === "factor-research" &&
+    owner === destination.params[1] &&
+    [source.params[0], destination.params[0]].every((key) =>
+      ["training", "candidates", "portfolios"].includes(key),
+    );
+  const tabs = sameModel ? { ...origin?.labTabs } : undefined;
+  if (tabs && source.params[0] !== destination.params[0]) {
+    if (source.params[0] === "portfolios" && source.search.has("run"))
+      tabs.portfolios = snapshot();
+    if (
+      source.params[0] === "candidates" &&
+      (source.search.has("validation") || source.search.has("run"))
+    )
+      tabs.candidates = snapshot();
+  }
+  const state = {
+    ...(replace ? origin : {}),
+    ...(tabs && Object.keys(tabs).length ? { labTabs: tabs } : {}),
+    ...(focusHeading ? { focusHeading: true } : {}),
+    ...(keep
+      ? {
+          taskDepth: depth + (replace ? 0 : 1),
+          taskOrigin: inTasks ? snapshot() : origin.taskOrigin,
+        }
+      : {}),
+  };
   window.history[replace ? "replaceState" : "pushState"](
-    focusHeading ? { focusHeading: true } : null,
+    Object.keys(state).length ? state : null,
     "",
     path,
   );
@@ -154,6 +198,7 @@ export function setSearch(changes: Record<string, string | null | undefined>) {
 }
 
 const encode = encodeURIComponent;
+const factorResearchHome = "/factor-research";
 
 export const paths = {
   dashboard: () => "/",
@@ -162,23 +207,48 @@ export const paths = {
   formulas: (id?: string, revision?: number) =>
     `/formulas${id ? `/${encode(id)}` : ""}${revision ? `?revision=${revision}` : ""}`,
   formulaHelp: () => "/formulas/help",
+  alphaWorkspace: () => factorResearchHome,
+  alphaLabTraining: (id?: string) =>
+    id ? `${factorResearchHome}/training/${encode(id)}` : factorResearchHome,
+  alphaCandidates: (
+    modelId: string,
+    formulaId?: string,
+    source?: { validation: string } | { run: string },
+  ) => {
+    const query = new URLSearchParams();
+    if (formulaId) query.set("candidate", formulaId);
+    if (source && "validation" in source)
+      query.set("validation", source.validation);
+    if (source && "run" in source) query.set("run", source.run);
+    return `/factor-research/candidates/${encode(modelId)}${query.size ? "?" + query : ""}`;
+  },
+  alphaPortfolio: (model: string, run?: string) =>
+    `/factor-research/portfolios/${encode(model)}${run ? "?run=" + encode(run) : ""}`,
+  reuseTraining: (id: string) =>
+    `/factor-research/training/new?from=${encode(id)}`,
   alphaSession: (id?: string) =>
-    `/factor-build/generate?session=${id ? encode(id) : "new"}`,
+    `/factor-research/sessions${id ? "/" + encode(id) : ""}`,
   formulaFromText: () => "/factor-build/from-text",
   formulaGenerate: (task?: string, preview?: string) => {
     const query = new URLSearchParams();
     if (task) query.set("task", task);
     if (preview) query.set("preview", preview);
-    return `/factor-build/generate${query.size ? `?${query}` : ""}`;
+    return `/factor-research/samples${query.size ? `?${query}` : ""}`;
   },
   alphaSearch: (
     mode: "template" | "mutation" | "transformer",
     task?: string,
+    model?: string,
+    seeds?: readonly string[],
   ) => {
-    const query = new URLSearchParams({ mode });
-    if (task) query.set("task", task);
-    return `/factor-build/generate?${query}`;
+    return task ? alphaRun(task) : alphaNew({ mode, model, seeds });
   },
+  alphaRun,
+  alphaNew,
+  alphaModels: (task?: string) =>
+    `/factor-research/models${task ? "/" + encode(task) : ""}`,
+  alphaTrain: (parent?: string) =>
+    `/factor-research/models/new${parent ? "?parent=" + encode(parent) : ""}`,
   forwardRegistrations: () => "/forward-registrations",
   newForwardRegistration: () => "/forward-registrations/new",
   forwardRegistration: (id: string) => `/forward-registrations/${encode(id)}`,
@@ -213,3 +283,26 @@ export const paths = {
   compare: () => "/compare",
   data: (tab?: string) => `/data${tab ? `?tab=${encode(tab)}` : ""}`,
 };
+
+function alphaRun(task: string) {
+  return "/factor-research/runs/" + encode(task);
+}
+
+function alphaNew({
+  mode,
+  model,
+  seeds,
+  from,
+}: {
+  mode?: "template" | "mutation" | "transformer";
+  model?: string;
+  seeds?: readonly string[];
+  from?: string;
+} = {}) {
+  const query = new URLSearchParams();
+  if (mode && mode !== "mutation") query.set("mode", mode);
+  if (model) query.set("model", model);
+  seeds?.forEach((seed) => query.append("seed", seed));
+  if (from) query.set("from", from);
+  return "/factor-research/new" + (query.size ? "?" + query : "");
+}

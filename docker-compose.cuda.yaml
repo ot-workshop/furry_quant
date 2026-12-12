@@ -1,0 +1,14 @@
+# Apply with docker-compose.yaml on a host with NVIDIA Container Toolkit.
+services:
+  api:
+    image: ${CUDA_APP_IMAGE:?Set CUDA_APP_IMAGE to the application-cuda build}
+    deploy: &gpu
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+  worker:
+    image: ${CUDA_APP_IMAGE:?Set CUDA_APP_IMAGE to the application-cuda build}
+    deploy: *gpu

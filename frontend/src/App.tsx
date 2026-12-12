@@ -7,7 +7,7 @@ const DashboardPage = lazy(() => import("./pages/DashboardPage"));
 const ResearchNewPage = lazy(() => import("./pages/ResearchNewPage"));
 const FormulaLibraryPage = lazy(() => import("./pages/FormulaLibraryPage"));
 const FormulaHelpPage = lazy(() => import("./pages/FormulaHelpPage"));
-const FormulaSearchPage = lazy(() => import("./pages/FormulaSearchPage"));
+const FactorResearchPage = lazy(() => import("./pages/FactorResearchPage"));
 const ForwardRegistrationNewPage = lazy(
   () => import("./pages/ForwardRegistrationNewPage"),
 );
@@ -70,14 +70,8 @@ function Page({
         <ForwardRegistrationsPage id={first} page={route.search.get("page")} />
       );
     case "formula-generate":
-      return (
-        <FormulaSearchPage
-          taskId={route.search.get("task")}
-          previewId={route.search.get("preview")}
-          sessionId={route.search.get("session")}
-          searchMode={route.search.get("mode")}
-        />
-      );
+    case "factor-research":
+      return <FactorResearchPage route={route} />;
     case "backtests":
       return first ? (
         <BacktestDetailPage key={first} id={first} tab={second ?? "overview"} />

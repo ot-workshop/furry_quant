@@ -1,4 +1,4 @@
-import { useId, useMemo, type ReactNode, type Ref } from "react";
+import { useId, useMemo, type ReactNode } from "react";
 import {
   Button,
   Card,
@@ -21,7 +21,6 @@ export function BacktestSection({
   update,
   earliest,
   comparison,
-  dateGuideRef,
   rangeAction,
   fixedBenchmark,
 }: {
@@ -30,7 +29,6 @@ export function BacktestSection({
   update: Update;
   earliest: string | null;
   comparison?: ReturnType<typeof comparisonAdvice>;
-  dateGuideRef?: Ref<HTMLHeadingElement>;
   rangeAction?: ReactNode;
   fixedBenchmark?: string;
 }) {
@@ -77,15 +75,6 @@ export function BacktestSection({
           help={
             comparison ? (
               <div id={`${rangeId}-hint`}>
-                {comparison.dateLimit !== undefined ? (
-                  <div>
-                    {comparison.mode === "split" ? "分段比较" : "当前配置"}最多{" "}
-                    {comparison.dateLimit} 个自然日。
-                  </div>
-                ) : null}
-                {comparison.mode === "split" && rangeAction ? (
-                  <div>符合条件的多年收益对比可在「收益来源对照」中运行。</div>
-                ) : null}
                 {comparison.sessions !== null ? (
                   <div>
                     已选 {comparison.sessions} 个交易日
@@ -99,7 +88,9 @@ export function BacktestSection({
                   <div role="status">{comparison.dateIssues.join(" ")}</div>
                 ) : null}
               </div>
-            ) : undefined
+            ) : (
+              rangeAction
+            )
           }
         >
           {(comparison || fixedBenchmark !== undefined) && narrow ? (
@@ -173,35 +164,6 @@ export function BacktestSection({
             </>
           )}
         </Form.Item>
-        {comparison?.longRange || rangeAction ? (
-          <div className="comparison-range-guide">
-            {comparison?.longRange ? (
-              <>
-                <h3 ref={dateGuideRef} tabIndex={-1}>
-                  多年区间
-                </h3>
-                {comparison.longRange.issues.length ? (
-                  <>
-                    <p>要使用多年区间，请先完成以下配置。</p>
-                    <ul>
-                      {comparison.longRange.issues.map((issue, index) => (
-                        <li key={index}>{issue}</li>
-                      ))}
-                    </ul>
-                  </>
-                ) : (
-                  <p>
-                    当前配置可使用多年区间，最多{" "}
-                    {comparison.longRange.maxCalendarDays} 个自然日、
-                    {comparison.longRange.maxSessions}{" "}
-                    个含预热交易日。后台会检查所选行情和有效样本。
-                  </p>
-                )}
-              </>
-            ) : null}
-            {rangeAction}
-          </div>
-        ) : null}
         <div className="grid-3">
           <Form.Item
             label="目标持股数量"

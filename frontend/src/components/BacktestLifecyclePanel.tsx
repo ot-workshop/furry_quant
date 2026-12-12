@@ -1,3 +1,4 @@
+import { Disclosure } from "./Disclosure";
 import {
   useCallback,
   useLayoutEffect,
@@ -267,8 +268,7 @@ export function BacktestLifecyclePanel({
           </div>
         ) : null}
         {history.length ? (
-          <details>
-            <summary>操作记录</summary>
+          <Disclosure label="操作记录">
             <ul>
               {history.map((entry) => (
                 <li key={entry.request_id}>
@@ -297,7 +297,7 @@ export function BacktestLifecyclePanel({
               </Button>
             ) : null}
             {auditError ? <Alert type="error" title={auditError} /> : null}
-          </details>
+          </Disclosure>
         ) : null}
       </Flex>
       <Modal

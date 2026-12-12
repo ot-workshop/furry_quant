@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
-from finance_quant.application.alpha_search_queue import alpha_search_options, read_alpha_search, submit_alpha_search
+from finance_quant.application.alpha_models import training_job
+from finance_quant.application.alpha_search_queue import (
+    alpha_model_candidate_scores,
+    alpha_search_options,
+    read_alpha_search,
+    submit_alpha_search,
+    submit_alpha_training,
+)
 from finance_quant.application.formula_drafts import MAX_DESCRIPTION, DraftError, FormulaDraftInference
 from finance_quant.application.formula_library import (
     PREVIEW,
@@ -23,7 +32,7 @@ from finance_quant.application.formula_library import (
 from finance_quant.application.formula_search import search_options, submit_search
 from finance_quant.application.research_requests import _fields
 from finance_quant.persistence.formula_library import active_formulas, formula_history, publish_revision
-from finance_quant.research.factor_expression import expression_syntax
+from finance_quant.research.factor_expression import FIELDS, expression_syntax
 from finance_quant.task_contracts import TaskConflict
 from finance_quant.web.client_connection import while_connected
 from finance_quant.web.write_requests import ResearchMaintenanceRejected, research_json, research_write_gate
@@ -41,16 +50,27 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
     async def generate_draft(request: Request):
         document = await research_json(request)
         try:
-            _fields(document, ("description",), label="研究想法")
+            _fields(document, ("description",), ("fields",), label="研究想法")
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
         description = document["description"]
+        fields = document.get("fields")
+        if "fields" in document and (
+            not isinstance(fields, list)
+            or not fields
+            or len(fields) > len(FIELDS)
+            or any(not isinstance(name, str) or name not in FIELDS for name in fields)
+            or len(set(fields)) != len(fields)
+        ):
+            raise HTTPException(422, "请选择该研究可用的公式字段")
         if not isinstance(description, str) or not description.strip() or len(description) > MAX_DESCRIPTION:
             raise HTTPException(422, f"请输入 1 至 {MAX_DESCRIPTION} 个字符的研究想法")
         if inference is None:
             raise HTTPException(503, "草稿生成尚未配置，可继续手写公式。")
         try:
-            draft = await while_connected(request.receive, inference.generate(description.strip()))
+            draft = await while_connected(
+                request.receive, inference.generate(description.strip(), **({"fields": fields} if fields else {}))
+            )
             return draft if draft is not None else Response(status_code=204)
         except DraftError as error:
             raise HTTPException(error.status, str(error)) from None
@@ -76,6 +96,44 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
     @router.get("/alpha-search/options")
     def alpha_options():
         return alpha_search_options(service)
+
+    @router.get("/alpha-search")
+    def alpha_search_jobs(
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=50)] = 15,
+        status: Literal["queued", "running", "succeeded", "cancelled", "failed", "interrupted"] | None = None,
+    ):
+        require_engine()
+        return service.store.alpha_search_jobs(offset=offset, limit=limit, status=status)
+
+    @router.get("/alpha-models")
+    def alpha_models():
+        require_engine()
+        return {"items": service.store.alpha_model_jobs()}
+
+    @router.get("/alpha-models/{identifier}")
+    def alpha_model_task(identifier: str):
+        try:
+            return training_job(service.store, identifier)
+        except FileNotFoundError:
+            raise HTTPException(404, "模型训练任务不存在") from None
+
+    @router.post("/alpha-models", status_code=202)
+    async def start_alpha_model(request: Request):
+        return await write(request, lambda connection, body, key: submit_alpha_training(connection, service, body, key))
+
+    @router.get("/alpha-models/{identifier}/candidate-scores")
+    def alpha_model_scores(identifier: str):
+        try:
+            return alpha_model_candidate_scores(service, identifier)
+        except FileNotFoundError:
+            try:
+                training_job(service.store, identifier)
+            except FileNotFoundError:
+                raise HTTPException(404, "模型训练任务不存在") from None
+            raise HTTPException(409, "冻结训练数据缺失，无法复算候选的 Rank IC") from None
+        except (ValueError, OSError):
+            raise HTTPException(409, "无法核对冻结训练数据，未能复算候选的 Rank IC") from None
 
     @router.get("/alpha-search/{identifier}")
     def alpha_detail(identifier: str):

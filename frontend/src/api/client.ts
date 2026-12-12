@@ -113,6 +113,11 @@ export const api = {
       `/backtests/${id(runId)}/trades${query({ ...params })}`,
       { signal },
     ),
+  orders: (runId: string, params: PageQuery, signal?: AbortSignal) =>
+    request<TradeResponse>(
+      `/backtests/${id(runId)}/orders${query({ ...params })}`,
+      { signal },
+    ),
   executionEvents: (runId: string, params: PageQuery, signal?: AbortSignal) =>
     request<ExecutionEventPage>(
       `/backtests/${id(runId)}/execution-events${query({ ...params })}`,

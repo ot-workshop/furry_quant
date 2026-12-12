@@ -128,7 +128,9 @@ def save_alpha_candidate(connection, service, document, key):
             {
                 "name": name,
                 "expression": candidate["expression"],
-                "source": "model" if plan["mode"] == "transformer" else "manual",
+                "source": "model"
+                if candidate.get("operator") in {"transformer", "saved_transformer"} or plan["mode"] == "transformer"
+                else "manual",
             }
         )
         return {**revision, "alpha_source": {**source, "preview_task_id": preview["id"]}}

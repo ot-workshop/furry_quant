@@ -10,7 +10,6 @@ from test_postgres_runtime import engine as engine
 from test_return_comparison import setup_comparison
 
 from finance_quant.api import create_app
-from finance_quant.application import warehouse_comparison_limits as limits
 from finance_quant.application.task_worker import run_task
 from finance_quant.application.tasks import TaskService
 from finance_quant.checksums import sha256_bytes
@@ -140,7 +139,6 @@ def test_paired_comparison_keeps_datasets_and_old_results_immutable(engine, tmp_
             assert metadata["source_label"] == expected
         assert store.get("factors", factor_id, hydrate=False)["metadata"]["name"] == legacy_name
     if mode == "market_warehouse":
-        monkeypatch.setattr(limits, "MAX_STOCKS", 1)
         replay = client.post(
             "/api/v1/research/experiments", json=document, headers={"Idempotency-Key": "pg-return-comparison-1"}
         )
@@ -149,13 +147,15 @@ def test_paired_comparison_keeps_datasets_and_old_results_immutable(engine, tmp_
         assert client.get(f"/api/v1/experiments/{saved['metadata']['id']}").json()["rows"] == saved["rows"]
 
 
-def test_warehouse_budget_failure_preserves_postgres_inventory_and_queue_row(engine, tmp_path, workspace, monkeypatch):
+def test_warehouse_checksum_failure_preserves_postgres_inventory_and_queue_row(
+    engine, tmp_path, workspace, monkeypatch
+):
     data, runs, document = setup_comparison(tmp_path, workspace, "market_warehouse", monkeypatch)
     queue = PgTaskStore(runs, engine=engine)
     service = TaskService(runs, data, task_store=queue)
     store = PgResultStore(runs, engine=engine, storage_root=tmp_path)
     client = TestClient(create_app(result_store=store, task_service=service), base_url="http://127.0.0.1")
-    key = {"Idempotency-Key": "pg-warehouse-budget"}
+    key = {"Idempotency-Key": "pg-warehouse-checksum"}
     worker_lock = (runs / "tasks" / "execution.lock").relative_to(tmp_path)
 
     def inventory():
@@ -169,8 +169,9 @@ def test_warehouse_budget_failure_preserves_postgres_inventory_and_queue_row(eng
     assert response.status_code == 202, response.text
     identifier = response.json()["id"]
     pending = queue.get(identifier, private=True)["execution"]
+    calendar = next(data.glob("shared-market/versions/*/market-view/reference/calendar.parquet"))
+    calendar.write_bytes(b"corrupt calendar")
     before = inventory()
-    monkeypatch.setattr(limits, "MAX_STOCKS", 5)
     assert queue.claim() == identifier
     run_task(
         runs,
@@ -185,7 +186,7 @@ def test_warehouse_budget_failure_preserves_postgres_inventory_and_queue_row(eng
     )
     task = queue.get(identifier)
     assert task["status"] == "failed" and task["result"] is None
-    assert task["error_details"]["stage"] == "prepare" and "展开后的股票数" in task["error"]
+    assert task["error_details"]["stage"] == "prepare" and "calendar.parquet 已变化" in task["error"]
     assert queue.get(identifier, private=True)["execution"] == pending
     assert inventory() == before
     assert client.post("/api/v1/research/experiments", json=document, headers=key).json()["id"] == identifier

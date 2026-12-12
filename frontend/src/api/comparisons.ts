@@ -1,4 +1,4 @@
-import { query, request } from "./http";
+import { ApiError, query, request } from "./http";
 
 export type EvidenceStatus = "same" | "different" | "unknown";
 
@@ -86,16 +86,24 @@ export interface BacktestComparison {
 }
 
 export const comparisons = {
-  compare: (
+  compare: async (
     baselineRunId: string,
     candidateRunId: string,
     signal?: AbortSignal,
-  ) =>
-    request<BacktestComparison>(
+  ) => {
+    const result = await request<BacktestComparison>(
       `/backtest-comparisons${query({
         baseline_run_id: baselineRunId,
         candidate_run_id: candidateRunId,
       })}`,
       { signal },
-    ),
+    );
+    if (
+      result?.baseline?.id !== baselineRunId ||
+      result?.candidate?.id !== candidateRunId
+    ) {
+      throw new ApiError("对照结果与所选回测不一致，请刷新重试", 409);
+    }
+    return result;
+  },
 };

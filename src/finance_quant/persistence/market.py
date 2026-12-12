@@ -312,10 +312,10 @@ class MarketRepository:
         self.register_dataset(record)
         return record
 
-    def freeze_market_projection(self, projection, storage_root, *, request, max_bytes):
+    def freeze_market_projection(self, projection, storage_root, *, request):
         """Publish the complete projected files. The worker commits the dataset and task together."""
         return {
-            **publish_market_projection(projection, Path(storage_root), max_bytes=max_bytes),
+            **publish_market_projection(projection, Path(storage_root)),
             "request": json_value(request),
         }
 

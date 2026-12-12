@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type Ref } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Alert,
   App,
@@ -47,15 +47,11 @@ export default function ReturnComparisonNew({
   research = null,
   active = true,
   sourceRefresh,
-  dateGuideRef,
-  returnToSplit,
 }: {
   options: ResearchOptions;
   research?: ResearchRequest | null;
   active?: boolean;
   sourceRefresh?: Pick<ApiState<unknown>, "reload" | "refreshing" | "error">;
-  dateGuideRef?: Ref<HTMLHeadingElement>;
-  returnToSplit?: () => void;
 }) {
   const { message } = App.useApp();
   const restored = useMemo(() => {
@@ -182,17 +178,6 @@ export default function ReturnComparisonNew({
             update={update}
             earliest={built.earliest}
             comparison={built.advice}
-            dateGuideRef={dateGuideRef}
-            rangeAction={
-              returnToSplit && submission.state.kind !== "waiting" ? (
-                <Button
-                  className="comparison-range-action"
-                  onClick={returnToSplit}
-                >
-                  返回分段比较
-                </Button>
-              ) : undefined
-            }
           />
           <Card title="对照设置">
             <Flex vertical gap={16}>
@@ -250,11 +235,6 @@ export default function ReturnComparisonNew({
             <Typography.Paragraph type="secondary">
               复制方案后增减因子、调整权重、切换行业中性化或缺失处理。因子权重需合计100%；同时修改多个设置时，结果包含这些变化的共同影响。
             </Typography.Paragraph>
-            {built.advice.planIssues.map((issue) => (
-              <Typography.Paragraph key={issue} type="danger" role="status">
-                {issue}
-              </Typography.Paragraph>
-            ))}
             <Flex vertical gap={16}>
               {candidates.map((candidate) => (
                 <CandidateEditor

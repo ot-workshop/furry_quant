@@ -15,7 +15,12 @@ from finance_quant.data.benchmarks import normalize_benchmark
 from finance_quant.data.execution_universe import validate_execution_universe
 from finance_quant.data.industries import load_industries
 from finance_quant.data.market import FrozenMarketSnapshot, load_market
-from finance_quant.data.snapshot_sources import is_synthetic_snapshot, snapshot_benchmark_name, snapshot_source
+from finance_quant.data.snapshot_sources import (
+    is_synthetic_snapshot,
+    snapshot_benchmark_name,
+    snapshot_source,
+    snapshot_source_label,
+)
 from finance_quant.data.symbols import to_qlib
 from finance_quant.integrations.qlib_runner import run_qlib
 from finance_quant.provenance import source_provenance
@@ -182,7 +187,7 @@ def _run_real_execution(
         limitations=[
             "合成行情只用于核对执行与记录"
             if is_synthetic
-            else "行情来自 Tushare（部分经 BaoStock 核验或补缺），未逐条对照交易所复核",
+            else f"行情来源标记为「{snapshot_source_label(manifest)}」，未逐条对照交易所复核",
             "用户固定股票池，不是历史指数成分或全市场；可能存在选择与幸存者偏差",
             "价格与成交量按累计复权因子相对首日转换，采用Qlib复权收益/等效持股口径",
             "现金分红对应复权收益，不单独记现金分红；策略与价格指数基准的分红口径不同",

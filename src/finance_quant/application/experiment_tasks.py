@@ -29,11 +29,9 @@ from finance_quant.application.selection_experiments import (
     verify_queued_selection,
 )
 from finance_quant.application.task_context import attach_outputs, prepare_snapshot, prepare_warehouse
-from finance_quant.application.warehouse_comparison_limits import (
-    MAX_WAREHOUSE_BYTES,
+from finance_quant.application.warehouse_comparison import (
     WAREHOUSE_SCHEMAS,
     check_market_projection,
-    check_submission,
     check_warehouse,
 )
 from finance_quant.checksums import file_sha256
@@ -169,8 +167,6 @@ def validate_experiment_submission_fields(document: dict, plan: ExperimentPlan) 
                 raise ValueError("目标持股不能超过所选股票数")
     if "filters" in data:
         parse_filters(data["filters"])
-    if mode in WAREHOUSE_SCHEMAS:
-        check_submission(data, plan)
 
 
 def validate_selection_reference(document: dict, plan: ExperimentPlan) -> None:
@@ -465,7 +461,7 @@ def run_experiment_task(context, request: dict, execution: dict) -> dict:
                 raise ValueError("准备阶段的股票池或仓库清单发生变化")
             repository = context.repository
             dataset_record = repository.freeze_market_projection(
-                projection, context.storage_root, request=request["data"], max_bytes=MAX_WAREHOUSE_BYTES
+                projection, context.storage_root, request=request["data"]
             )
             saved["frozen_dataset_id"] = dataset_record["id"]
             with repository.engine.begin() as connection:

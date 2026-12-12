@@ -207,6 +207,17 @@ def backtest_router(store, *, retention_days: int = 7) -> APIRouter:
     ):
         return page(artifacts.get("backtests", run_id)["trades"], offset, limit)
 
+    @router.get("/backtests/{run_id}/orders")
+    def orders(
+        run_id: str,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=500)] = 50,
+    ):
+        result = artifacts.get("backtests", run_id)
+        if not isinstance(result.get("orders"), list):
+            raise HTTPException(404, "该回测未归档委托记录")
+        return page(result["orders"], offset, limit)
+
     @router.get("/backtests/{run_id}/download")
     def download(run_id: str):
         result = read_backtest(run_id)

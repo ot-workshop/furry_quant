@@ -3,12 +3,14 @@
 import uuid
 from dataclasses import asdict
 from functools import partial
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from filelock import Timeout
 from starlette.concurrency import run_in_threadpool
 
+from finance_quant.alpha_lab.task_info import add_progress
 from finance_quant.application import backup_jobs, data_updates, financial_download, industry_download
 from finance_quant.application import market_download as downloads
 from finance_quant.application.factor_coverage import factor_coverage
@@ -52,10 +54,15 @@ def research_router(service, *, result_store=None):
             raise HTTPException(503, "当前数据版本暂不可读，请更新数据列表后重试") from None
 
     @router.get("/tasks")
-    def tasks():
-        """Research and experiment tasks; data downloads are reported by their own panels."""
-        items = service.store.list(research_activity=True)["items"]
-        return {"items": items, "total": len(items)}
+    def tasks(
+        offset: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=100),
+        view: Literal["all", "active", "succeeded", "paused", "failed"] | None = None,
+    ):
+        result = service.store.list(research_activity=True, offset=offset, limit=limit, view=view)
+        for item in result["items"]:
+            add_progress(item, service.runs_root)
+        return result
 
     @router.get("/market-download")
     def market_download_status():
@@ -207,7 +214,7 @@ def research_router(service, *, result_store=None):
     @router.get("/tasks/{identifier}")
     def task(identifier: str):
         try:
-            return service.store.get(identifier)
+            return add_progress(service.store.get(identifier), service.runs_root)
         except FileNotFoundError:
             raise HTTPException(404, "研究任务不存在") from None
 

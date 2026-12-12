@@ -20,6 +20,7 @@ import { api } from "../api/client";
 import { paths } from "../app/routes";
 import {
   AppLink,
+  EmptyState,
   ErrorState,
   Loading,
   Notes,
@@ -28,6 +29,7 @@ import {
 } from "../components/ui";
 import { Chart } from "../components/charts";
 import { useApiResource } from "../hooks/useApiResource";
+import { alignEquityByDate } from "../research/chart-options";
 import {
   factorLabel,
   formatDateTime,
@@ -52,13 +54,17 @@ export default function ReturnComparisonDetail({
   const points = useApiResource(
     async (signal) =>
       Promise.all(
-        rows.map(async (row) => ({
-          row,
-          points: (await api.equity(row.backtest_run_id, signal)).items,
-        })),
+        rows
+          .filter((row) => row.sample === sample)
+          .map(async (row) => ({
+            row,
+            points: (await api.equity(row.backtest_run_id, signal)).items,
+          })),
       ),
-    [result.metadata.id],
+    [result.metadata.id, sample],
   );
+  const runs = points.data ?? [];
+  const aligned = alignEquityByDate(runs.map((run) => run.points));
   const baselineCommon = rows.find(
     (row) =>
       row.candidate_id === plan.comparison.baseline_id &&
@@ -245,6 +251,8 @@ export default function ReturnComparisonDetail({
           <ErrorState message={points.error} onRetry={points.reload} />
         ) : !points.data ? (
           <Loading rows={3} />
+        ) : !aligned.dates.length ? (
+          <EmptyState title="这一组对照没有保存净值序列" />
         ) : (
           <Chart
             height={340}
@@ -258,10 +266,7 @@ export default function ReturnComparisonDetail({
               grid: { left: 60, right: 24, top: 48, bottom: 65 },
               xAxis: {
                 type: "category",
-                data:
-                  points
-                    .data!.find((item) => item.row.sample === sample)
-                    ?.points.map((point) => point.date) ?? [],
+                data: aligned.dates,
                 axisLabel: { color: p.muted },
               },
               yAxis: {
@@ -270,15 +275,13 @@ export default function ReturnComparisonDetail({
                 splitLine: { lineStyle: { color: p.split } },
               },
               dataZoom: [{ type: "inside" }, { type: "slider", bottom: 8 }],
-              series: points
-                .data!.filter((item) => item.row.sample === sample)
-                .map((item) => ({
-                  name: names[item.row.candidate_id],
-                  type: "line",
-                  showSymbol: false,
-                  connectNulls: false,
-                  data: item.points.map((point) => point.equity),
-                })),
+              series: runs.map((item, index) => ({
+                name: names[item.row.candidate_id],
+                type: "line",
+                showSymbol: false,
+                connectNulls: false,
+                data: aligned.values[index],
+              })),
             })}
           />
         )}

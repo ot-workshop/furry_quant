@@ -178,10 +178,13 @@ test("both task lists link completed alpha searches to the reported mode and tas
       const links = [...document.querySelectorAll(".task-search-result-link")];
       assert.deepEqual(
         links.map((link) => [link.textContent, link.getAttribute("href")]),
-        ["template", "mutation", "transformer"].map((mode) => [
-          "查看搜索结果",
-          `/factor-build/generate?mode=${mode}&task=task-${mode}`,
-        ]),
+        [
+          ...["template", "mutation", "transformer"].map((mode) => [
+            "查看搜索结果",
+            `/factor-research/runs/task-${mode}`,
+          ]),
+          ["查看筛选任务", "/factor-research/runs/task-queued"],
+        ],
       );
     }
   } finally {

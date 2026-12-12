@@ -10,7 +10,7 @@ import {
   icChartOption,
   type ICChartMetric,
 } from "../research/chart-options";
-import type { CorrelationCell, RollingICPoint } from "../types";
+import type { CorrelationCell } from "../types";
 
 echarts.use([HeatmapChart, ScatterChart, VisualMapComponent, AriaComponent]);
 
@@ -19,7 +19,7 @@ export function ICSeriesChart({
   metric,
   group,
 }: {
-  points: RollingICPoint[];
+  points: Parameters<typeof icChartOption>[0];
   metric: ICChartMetric;
   group: string;
 }) {

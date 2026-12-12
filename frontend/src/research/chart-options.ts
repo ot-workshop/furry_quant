@@ -1,8 +1,21 @@
 import type { EChartsOption } from "echarts";
 import type { ChartPalette } from "../app/theme";
-import type { CorrelationCell, RollingICPoint } from "../types";
+import type { CorrelationCell, EquityPoint, RollingICPoint } from "../types";
 
 export type ICChartMetric = "daily" | "mean" | "ir" | "cumulative";
+
+export function alignEquityByDate(
+  series: ReadonlyArray<ReadonlyArray<Pick<EquityPoint, "date" | "equity">>>,
+) {
+  const dates = [
+    ...new Set(series.flatMap((points) => points.map((point) => point.date))),
+  ].sort();
+  const values = series.map((points) => {
+    const byDate = new Map(points.map((point) => [point.date, point.equity]));
+    return dates.map((date) => byDate.get(date) ?? null);
+  });
+  return { dates, values };
+}
 
 export function icChartOption(
   points: Array<Pick<RollingICPoint, "date"> & Partial<RollingICPoint>>,

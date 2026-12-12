@@ -61,7 +61,7 @@ class MemoryTaskStore:
                 result["execution"] = copy.deepcopy(row["execution"])
             return result
 
-    def list(self, *, research_activity=False):
+    def list(self, *, research_activity=False, offset=0, limit=100, view=None):
         with self._lock:
             rows = self._rows.values()
             visible = (
@@ -74,7 +74,33 @@ class MemoryTaskStore:
                 )
             )
             recent = sorted(visible, key=lambda r: (r["created_at"], r["id"]), reverse=True)
-            return {"items": [self._public(row) for row in recent[:100]], "total": len(recent)}
+            counts = {}
+            if view:
+
+                def bucket(row):
+                    if row["status"] in ("queued", "running"):
+                        return "active"
+                    if row["status"] == "succeeded":
+                        return "succeeded"
+                    if (
+                        row["status"] == "interrupted"
+                        and row["request"].get("formula_action") == "conditioned_alpha_training"
+                        and (row["result"] or {}).get("alpha_lab_model") == row["id"]
+                    ):
+                        return "paused"
+                    return "failed"
+
+                counts = {
+                    key: sum(bucket(row) == key for row in recent)
+                    for key in ("active", "succeeded", "paused", "failed")
+                }
+                counts["all"] = len(recent)
+                if view != "all":
+                    recent = [row for row in recent if bucket(row) == view]
+            result = {"items": [self._public(row) for row in recent[offset : offset + limit]], "total": len(recent)}
+            if view:
+                result["counts"] = counts
+            return result
 
     def create(self, request, execution, key, *, connection=None):
         return self._create("research", request, execution, key, 4)

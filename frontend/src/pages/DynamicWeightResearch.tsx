@@ -1,3 +1,4 @@
+import { Disclosure } from "../components/Disclosure";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
@@ -540,8 +541,7 @@ export default function DynamicWeightResearch({
             首期按日历最多可用 {candidateCount}{" "}
             个成熟信号。实际共同有效样本由后台检查，证据不足时回退到静态先验。
           </Typography.Text>
-          <details>
-            <summary>训练、平滑与限幅</summary>
+          <Disclosure label="训练、平滑与限幅">
             <div className="monthly-weight-controls dynamic-weight-advanced">
               {RULE_FIELDS.map((field) => {
                 const isPercent = "percent" in field;
@@ -580,7 +580,7 @@ export default function DynamicWeightResearch({
                 );
               })}
             </div>
-          </details>
+          </Disclosure>
         </Flex>
       </Card>
       <Card title="冻结设置">

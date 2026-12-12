@@ -103,6 +103,46 @@ def test_worker_shutdown_pauses_the_running_download_instead_of_crashing(tmp_pat
     assert queue.list()["items"][0]["status"] == "interrupted"
 
 
+def test_worker_records_launch_failure_and_processes_the_next_task(tmp_path, monkeypatch):
+    store = MemoryTaskStore()
+    first = store.create({"name": "训练一"}, {"mode": "conditioned_alpha_training"}, "launch-failure-1")["id"]
+    second = store.create({"name": "训练二"}, {"mode": "conditioned_alpha_training"}, "launch-failure-2")["id"]
+    (tmp_path / "logs").mkdir()
+    stop = threading.Event()
+    launched = []
+
+    class Process:
+        def poll(self):
+            return 0
+
+    class Connection:
+        def execute(self, statement):
+            return None
+
+        def commit(self):
+            return None
+
+    def launch(command, *, executable, **kwargs):
+        assert executable == sys.executable
+        identifier = command[command.index("--task-id") + 1]
+        launched.append(identifier)
+        if identifier == first:
+            raise FileNotFoundError("worker executable unavailable")
+        store.finish(identifier, "succeeded")
+        stop.set()
+        return Process()
+
+    monkeypatch.setattr(server.subprocess, "Popen", launch)
+    server.consume(store, tmp_path, tmp_path / "runs", tmp_path / "data", stop, Connection())
+
+    failed = store.get(first)
+    assert failed["status"] == "failed"
+    assert failed["error_details"]["code"] == "task_process_start_failed"
+    assert failed["error_details"]["stage"] == "prepare"
+    assert store.get(second)["status"] == "succeeded"
+    assert launched == [first, second]
+
+
 def test_native_api_loads_development_env_and_passes_uvicorn_options(tmp_path, monkeypatch):
     env_file = tmp_path / ".env.development"
     env_file.write_text(

@@ -114,7 +114,7 @@ const side = (id, name, benchmark, excess, code) => ({
   performance_version: "daily-nav-performance-v3",
 });
 
-function comparison(baseline, candidate) {
+function comparison(baseline) {
   const forward = baseline === "benchmark-report";
   const first = forward
     ? side(
@@ -146,7 +146,10 @@ function comparison(baseline, candidate) {
         -0.24388944193816054,
         "H00300.CSI",
       );
-  const direction = forward ? 1 : -1;
+  const benchmarkDelta =
+    (second.metrics.benchmark_return - first.metrics.benchmark_return) * 100;
+  const excessDelta =
+    (second.metrics.excess_return - first.metrics.excess_return) * 100;
   return {
     baseline: first,
     candidate: second,
@@ -177,7 +180,7 @@ function comparison(baseline, candidate) {
         unit: "percent",
         baseline: first.metrics.benchmark_return,
         candidate: second.metrics.benchmark_return,
-        delta: direction * 4.942033994448147,
+        delta: benchmarkDelta,
         comparable: true,
       },
       {
@@ -186,7 +189,7 @@ function comparison(baseline, candidate) {
         unit: "percent",
         baseline: first.metrics.excess_return,
         candidate: second.metrics.excess_return,
-        delta: -direction * 4.942033994448147,
+        delta: excessDelta,
         comparable: true,
       },
     ],
@@ -230,12 +233,11 @@ function comparison(baseline, candidate) {
       evidence: [
         { label: "派生报告记录的执行来源", value: "market-qlib-source" },
       ],
-      explanation:
-        "两次结果来自同一执行结果，策略总收益完全相同；只有评价基准不同，已存基准收益差 +4.9420 个百分点，报表超额收益随之变化 -4.9420 个百分点。",
+      explanation: "两侧收益差互为相反数",
       derived_run_id: "benchmark-report",
       source_run_id: "market-qlib-source",
-      benchmark_delta_pp: direction * 4.942033994448147,
-      excess_delta_pp: -direction * 4.942033994448147,
+      benchmark_delta_pp: benchmarkDelta,
+      excess_delta_pp: excessDelta,
     },
     not_implemented: [
       "最早评分差异或最早成交差异的定位：首版不扫描全量净值与成交明细",
@@ -244,6 +246,7 @@ function comparison(baseline, candidate) {
 }
 
 const requested = [];
+let replayPreviousPair = false;
 globalThis.fetch = async (url) => {
   const parsed = new URL(String(url), "http://127.0.0.1:8000");
   const path = parsed.pathname.replace("/api/v1", "");
@@ -255,7 +258,8 @@ globalThis.fetch = async (url) => {
     const baseline = parsed.searchParams.get("baseline_run_id");
     const candidate = parsed.searchParams.get("candidate_run_id");
     requested.push({ baseline, candidate });
-    return new Response(JSON.stringify(comparison(baseline, candidate)), {
+    const response = comparison(replayPreviousPair ? candidate : baseline);
+    return new Response(JSON.stringify(response), {
       headers: { "Content-Type": "application/json" },
     });
   }
@@ -278,6 +282,14 @@ async function waitFor(check) {
       await act(() => new Promise((resolve) => setTimeout(resolve, 25)));
     }
   }
+}
+
+function metricBlock(label) {
+  const block = [...document.querySelectorAll(".cmp-block")].find(
+    (element) => element.querySelector("strong")?.textContent === label,
+  );
+  assert.ok(block, `metric ${label} exists`);
+  return block.textContent;
 }
 
 async function choose(selectIndex, optionText) {
@@ -356,12 +368,9 @@ test("the comparison page shows the evidence, keeps unknown apart from equal and
       { baseline: "benchmark-report", candidate: "market-qlib-source" },
     ]);
     const text = document.body.textContent;
-    assert.ok(
-      text.includes("+4.942 pp"),
-      "benchmark delta is in percentage points with a sign",
-    );
-    assert.ok(text.includes("-4.942 pp"), "excess delta points the other way");
-    assert.ok(text.includes("0.000 pp"), "total return delta is exactly zero");
+    assert.match(metricBlock("基准收益"), /-4\.942 pp/);
+    assert.match(metricBlock("收益差（超额收益）"), /\+4\.942 pp/);
+    assert.match(metricBlock("策略总收益"), /0\.000 pp/);
     // Unknown evidence shows an em dash for the missing side, never a zero.
     assert.ok(text.includes("序列版本"));
     assert.ok(text.includes("未知"));
@@ -393,6 +402,7 @@ test("the comparison page shows the evidence, keeps unknown apart from equal and
       node.textContent.includes("交换 A/B"),
     );
     assert.ok(swap);
+    replayPreviousPair = true;
     await act(async () =>
       swap.dispatchEvent(new MouseEvent("click", { bubbles: true })),
     );
@@ -403,12 +413,31 @@ test("the comparison page shows the evidence, keeps unknown apart from equal and
       }),
     );
     await waitFor(() =>
-      assert.ok(document.body.textContent.includes("-4.942 pp")),
+      assert.ok(document.body.textContent.includes("对照结果与所选回测不一致")),
+    );
+    assert.ok(!document.body.textContent.includes("核心结果"));
+
+    replayPreviousPair = false;
+    await act(async () =>
+      startAgain.dispatchEvent(new MouseEvent("click", { bubbles: true })),
     );
     await waitFor(() =>
       assert.ok(document.body.textContent.includes("当前结果：A 原始执行")),
     );
+    assert.equal(requested.length, 4);
+    assert.match(metricBlock("基准收益"), /\+4\.942 pp/);
+    assert.match(metricBlock("收益差（超额收益）"), /-4\.942 pp/);
+
+    replayPreviousPair = true;
+    await act(async () =>
+      startAgain.dispatchEvent(new MouseEvent("click", { bubbles: true })),
+    );
+    await waitFor(() =>
+      assert.ok(document.body.textContent.includes("对照结果与所选回测不一致")),
+    );
+    assert.ok(!document.body.textContent.includes("核心结果"));
   } finally {
+    replayPreviousPair = false;
     await act(async () => root.unmount());
   }
 });

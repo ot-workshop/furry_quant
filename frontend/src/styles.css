@@ -55,15 +55,45 @@ body {
   display: block;
 }
 
-.formula-search-evidence {
+.disclosure {
   overflow-wrap: anywhere;
 }
 
-.formula-search-evidence summary {
-  width: fit-content;
+.disclosure > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   min-height: 44px;
-  align-content: center;
+  list-style: none;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.disclosure > summary::marker {
+  content: "";
+}
+
+.disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.disclosure > summary:focus-visible {
+  outline: 2px solid var(--ant-color-primary);
+  outline-offset: 2px;
+}
+
+.disclosure > summary:active {
+  background: var(--ant-color-fill-quaternary);
+}
+
+.disclosure-icon {
+  flex: none;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.disclosure[open] > summary > .disclosure-icon {
+  transform: rotate(90deg);
 }
 
 @media (max-width: 767px) {
@@ -669,6 +699,32 @@ body {
   min-width: 0;
 }
 
+.task-short-id {
+  font-variant-numeric: tabular-nums;
+  color: var(--ant-color-text-secondary);
+  background: var(--ant-color-fill-quaternary);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.task-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 0;
+  margin: 4px 0;
+  color: var(--ant-color-text-secondary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.task-facts span:not(:last-child)::after {
+  content: "·";
+  margin: 0 8px;
+  color: var(--ant-color-text-tertiary);
+}
+.task-row-detail .ant-descriptions-item-content {
+  overflow-wrap: anywhere;
+}
 .task-row-interactive {
   cursor: pointer;
 }
@@ -1614,43 +1670,5 @@ body {
 
   .result-list-short-range {
     display: inline;
-  }
-}
-
-.comparison-range-guide {
-  display: grid;
-  justify-items: start;
-  gap: 8px;
-  min-inline-size: 0;
-  margin-block-end: 16px;
-  overflow-wrap: anywhere;
-}
-
-.comparison-range-guide :is(h3, p, ul) {
-  margin: 0;
-}
-
-.comparison-range-guide h3 {
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.comparison-range-guide h3:focus-visible {
-  outline: 2px solid var(--ant-color-primary);
-  outline-offset: 3px;
-}
-
-.comparison-range-guide ul {
-  padding-inline-start: 1.25rem;
-}
-
-.comparison-range-guide .comparison-range-action {
-  max-inline-size: 100%;
-  white-space: normal;
-}
-
-@media (max-width: 767px) {
-  .comparison-range-guide .comparison-range-action {
-    min-block-size: 44px;
   }
 }

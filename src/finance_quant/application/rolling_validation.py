@@ -427,6 +427,21 @@ def _select(folds, market, sessions, instruments, versions, evidence, journal=No
     return {"folds": selection}
 
 
+def formula_period_backtest(config, frozen, sessions, signal, cutoff, version, *, store=None, formula_source=None):
+    """Run the configured single-formula portfolio on the next sessions of a research window."""
+    first, last = (sessions[signal[key] + 1].strftime("%Y-%m-%d") for key in ("start_index", "end_index"))
+    if cutoff is not None:
+        last = min(last, aware(cutoff).strftime("%Y-%m-%d"))
+    configured = replace(
+        config,
+        backtest=replace(config.backtest, start=first, end=last),
+        factors=formula_config(version),
+        neutralization=PRICE_ONLY,
+    )
+    options = {"formula_source": formula_source} if formula_source is not None else {}
+    return run_configured(configured, result_store=store, frozen_snapshot=frozen, **options)
+
+
 def _test_fold(
     identifier,
     index,
@@ -446,17 +461,9 @@ def _test_fold(
 ):
     test = fold["test"]
     market = frozen.inputs[0]
-    first, last = (sessions[test[key] + 1].strftime("%Y-%m-%d") for key in ("start_index", "end_index"))
-    if horizon_id is not None:
-        cutoff_day = aware(plan["report_cutoff"]).strftime("%Y-%m-%d")
-        last = min(last, cutoff_day)
-    configured = replace(
-        config,
-        backtest=replace(config.backtest, start=first, end=last),
-        factors=formula_config(version),
-        neutralization=PRICE_ONLY,
+    result = formula_period_backtest(
+        config, frozen, sessions, test, plan["report_cutoff"] if horizon_id is not None else None, version, store=store
     )
-    result = run_configured(configured, result_store=store, frozen_snapshot=frozen)
     labels = labels_for_pool(market, sessions, instruments, horizon_id=horizon_id)
     args = (market, sessions, instruments, test["days"][-1], version)
     scores = causal_scores(*args, financials=financials) if horizon_id is not None else causal_scores(*args)

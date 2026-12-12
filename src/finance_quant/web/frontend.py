@@ -13,6 +13,7 @@ FRONTEND_ROUTES = {
     "",
     "research",
     "formulas",
+    "factor-research",
     "forward-registrations",
     "tasks",
     "factors",

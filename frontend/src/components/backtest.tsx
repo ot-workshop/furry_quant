@@ -301,22 +301,29 @@ export function costSummaryRows(
 export function TradesPanel({
   runId,
   costMode,
+  kind = "trades",
 }: {
   runId: string;
   costMode?: "legacy" | "itemized";
+  kind?: "trades" | "orders";
 }) {
   const [page, setPage] = useState(1);
   const trades = useApiResource(
     (signal) =>
-      api.trades(runId, { offset: (page - 1) * PAGE, limit: PAGE }, signal),
-    [runId, page],
+      api[kind](runId, { offset: (page - 1) * PAGE, limit: PAGE }, signal),
+    [runId, page, kind],
   );
   return (
-    <Section title="成交记录" description="T 日收盘后评分，T+1 开盘成交">
+    <Section
+      title={kind === "orders" ? "委托记录" : "成交记录"}
+      description="T 日收盘后评分，T+1 开盘成交"
+    >
       <Resource
         state={trades}
         empty={(data) =>
-          data.items.length ? null : <EmptyState title="没有成交" />
+          data.items.length ? null : (
+            <EmptyState title={kind === "orders" ? "没有委托" : "没有成交"} />
+          )
         }
       >
         {(data) => (
@@ -373,8 +380,18 @@ export function TradesPanel({
                   </Tag>
                 ),
               },
+              ...(kind === "orders"
+                ? [
+                    {
+                      title: "委托数量",
+                      align: "right" as const,
+                      render: (_: unknown, row: Trade) =>
+                        formatNumber(row.requested_amount ?? null, 0),
+                    },
+                  ]
+                : []),
               {
-                title: "数量",
+                title: kind === "orders" ? "成交数量" : "数量",
                 align: "right",
                 render: (_, row) => formatNumber(row.amount, 0),
               },

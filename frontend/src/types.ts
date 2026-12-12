@@ -215,7 +215,7 @@ export interface BacktestDetail {
   source_label?: string;
   monthly_weights?: MonthlyWeightResult;
   dynamic_weights?: DynamicWeightComparison;
-  formula_source?: import("./api/formulas").FormulaSource;
+  formula_source?: import("./api/formulas").ArtifactFormulaSource;
   universe_kind?: "market" | "index" | "custom";
   universe_label?: string;
   st_policy?: string;
@@ -377,6 +377,7 @@ export interface Trade {
   name?: string | null;
   side: string;
   amount: number | null;
+  requested_amount?: number | null;
   price: number | null;
   value: number | null;
   cost: number | null;
