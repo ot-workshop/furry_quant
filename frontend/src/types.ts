@@ -212,6 +212,26 @@ export interface BacktestList {
 }
 
 export interface BacktestDetail {
+  allocation?: {
+    labels?: Record<string, string>;
+    initial_weights: Record<string, number>;
+    policy: import("./api/research").Allocation;
+    periods: {
+      signal_date: string;
+      first_execution: string;
+      last_execution: string;
+      training_evidence_cutoff_at: string;
+      valid_signal_days: number;
+      fallback_reason: string | null;
+      weights: Record<string, number>;
+      previous_weights: Record<string, number>;
+      due: string[];
+      statistics: Record<
+        string,
+        { icir: number | null; mean_rank_ic: number | null }
+      >;
+    }[];
+  };
   source_label?: string;
   monthly_weights?: MonthlyWeightResult;
   dynamic_weights?: DynamicWeightComparison;

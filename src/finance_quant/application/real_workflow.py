@@ -9,7 +9,7 @@ from pathlib import Path
 import pandas as pd
 
 from finance_quant.application.benchmark_workflow import publish_benchmark_view
-from finance_quant.application.factor_workflow import load_configured_snapshot, publish_factor_run
+from finance_quant.application.factor_workflow import allocation_binding, load_configured_snapshot, publish_factor_run
 from finance_quant.checksums import sha256_text
 from finance_quant.data.benchmarks import normalize_benchmark
 from finance_quant.data.execution_universe import validate_execution_universe
@@ -78,6 +78,7 @@ def _run_real_execution(
     transfer_fee_rate: float,
     impact_cost: float,
     factor_config: FactorConfig | None = None,
+    allocation=None,
     neutralization=None,
     result_store=None,
     financials=None,
@@ -108,6 +109,8 @@ def _run_real_execution(
         neutralization,
         result_store=result_store,
         financials=financials,
+        allocation=allocation,
+        sessions=sessions,
         frozen_snapshot=frozen_snapshot,
     )
     if not any(row["date"] == initial_date for row in factors["history"]):
@@ -202,6 +205,8 @@ def _run_real_execution(
             financial_limitation(factors["metadata"]),
         ],
     )
+    if allocation:
+        result["metadata"]["allocation"] = factors["metadata"]["allocation"]
     if formula_source is not None:
         result["metadata"]["formula_source"] = formula_source
     if manifest.get("cross_validation"):
@@ -288,6 +293,7 @@ def run_configured(
         config.runs_dir,
         **asdict(config.backtest),
         factor_config=config.factors,
+        allocation=allocation_binding(config),
         neutralization=config.neutralization,
         result_store=result_store,
         financials=config.financials,

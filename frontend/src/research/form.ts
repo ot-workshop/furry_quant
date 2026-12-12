@@ -4,6 +4,7 @@
  * to give immediate, specific feedback.
  */
 import type {
+  Allocation,
   FactorDefinition,
   HistoricalIndexOption,
   IndustryLevel,
@@ -47,7 +48,26 @@ export interface FactorRow {
   savedFormula?: SavedResearchFormula;
 }
 
+export const frequencyLabel = {
+  daily: "每日",
+  weekly: "每周",
+  monthly: "每月",
+};
+export function allocationFrequency(
+  policy: Allocation,
+  keys = Object.keys(policy.limits),
+) {
+  const clocks = new Set(
+    keys.map((key) => policy.limits[key]?.frequency ?? policy.frequency),
+  );
+  return clocks.size > 1
+    ? "混合周期"
+    : frequencyLabel[policy.limits[keys[0]]?.frequency ?? policy.frequency];
+}
+
 export interface FormState {
+  dynamic?: boolean;
+  allocation?: Allocation;
   name: string;
   sourceMode: SourceMode;
   snapshotId: string;
@@ -397,6 +417,8 @@ export function defaultForm(options: ResearchOptions): FormState {
         return !definition || !requiresFinancialVersion(definition);
       });
   const form: FormState = {
+    dynamic: false,
+    allocation: options.allocation,
     name: defaults.name ?? "我的研究",
     sourceMode: snapshot
       ? "snapshot"
@@ -464,6 +486,8 @@ export function formFromRequest(
     filtersEnabled: Boolean(request.data.filters),
     universeFilters: { ...defaultUniverseFilters(), ...request.data.filters },
     name: request.name,
+    dynamic: Boolean(request.allocation),
+    allocation: request.allocation ?? base.allocation,
     factors: factorRows(request.factors, options.factor_definitions),
     neutralization: request.neutralization?.mode ?? "off",
     industryVersion:
@@ -887,8 +911,6 @@ export function buildData(
   if (codes.some((code) => !available.has(code)))
     errors.push("部分自选股票不在所选数据集的覆盖范围内。");
   if (codes.length < 2) errors.push("股票池至少需要 2 只股票。");
-  if (snapshot && codes.length > options.limits.max_codes)
-    errors.push(`股票池最多 ${options.limits.max_codes} 只。`);
   const unsupported = codes.filter(
     (code) =>
       !(
@@ -1030,9 +1052,60 @@ export function buildRequest(
     if (!levels || !levels[form.industryLevel])
       errors.push(`历史行业数据不包含${label}行业，请重新下载或切换级别。`);
   }
+  let allocation: Allocation | undefined;
+  if (form.dynamic) {
+    const config = form.allocation;
+    if (!config) errors.push("动态权重配置不可用，请刷新页面。");
+    else {
+      const { rules, holding_sessions, holdout_start } = config;
+      if (factors.length < 2) errors.push("动态权重至少需要两个因子。");
+      if (
+        rules.minimum_common_days + holding_sessions + 1 >
+        rules.window_sessions
+      )
+        errors.push("训练窗口过短，需覆盖有效天数、持有期和成交间隔。");
+      if (
+        holdout_start &&
+        (holdout_start < form.start ||
+          holdout_start > form.end ||
+          !tradingDates(form, options).includes(holdout_start))
+      )
+        errors.push("留出起点须为回测区间内的交易日。");
+      const limits: Allocation["limits"] = {};
+      for (const factor of factors) {
+        const key = factor.id ?? factor.name;
+        const item = config.limits[key] ?? {};
+        const minimum = item.minimum ?? 0;
+        const maximum = item.maximum ?? 1;
+        if (
+          !(
+            minimum >= 0 &&
+            minimum <= factor.weight &&
+            factor.weight <= maximum &&
+            maximum <= 1
+          )
+        ) {
+          const name =
+            factor.saved_formula?.name ??
+            options.factor_definitions.find((row) => row.name === factor.name)
+              ?.label ??
+            key;
+          errors.push(name + "的初始权重须位于上下限内。");
+        }
+        limits[key] = { ...item, minimum, maximum };
+      }
+      allocation = { ...config, limits };
+    }
+  }
   if (errors.length || !data) return { request: null, errors };
   return {
     request: {
+      ...(allocation
+        ? {
+            allocation,
+            financial_version: options.financial_data?.version ?? null,
+          }
+        : {}),
       name,
       data,
       factors,
@@ -1095,6 +1168,8 @@ export function mergeDraft(
     if (value !== undefined && typeof value === typeof base[key])
       (merged as unknown as Record<string, unknown>)[key] = value;
   }
+  if (!merged.allocation?.rules || !merged.allocation?.limits)
+    merged.allocation = base.allocation;
   if (Array.isArray(draft.factors)) {
     const known = new Set(options.factor_definitions.map((d) => d.name));
     merged.factors = draft.factors.filter(

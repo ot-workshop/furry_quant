@@ -13,6 +13,7 @@ from finance_quant.application.task_context import project_bound_snapshot, regis
 from finance_quant.data.execution_universe import validate_execution_universe
 from finance_quant.data.financials import FinancialBinding, financial_root
 from finance_quant.data.market import snapshot_market_columns
+from finance_quant.research.allocation import execution_market as execution_market
 from finance_quant.research.factor_expression import FIELDS, FINANCIAL_INPUTS
 from finance_quant.research.fundamentals import load_fundamentals
 from finance_quant.research.manual_formula import ExpressionVersion
@@ -66,18 +67,6 @@ def load_data(data_root, root, plan, snapshot):
     )
     portfolio = plan.backtest.configured(sessions[0].date(), sessions[-1].date())
     return frozen, sessions, instruments, binding, _config(frozen, Path(root), portfolio, binding)
-
-
-def execution_market(market, manifest):
-    """Use the same retrospective close clock for Qlib validation and portfolio signals."""
-    if manifest.get("is_synthetic", False):
-        return market
-    availability = ("open_available_at", "close_available_at", "adjustment_available_at")
-    missing = [name for name in availability if name not in market]
-    if not missing:
-        return market
-    times = market.date.dt.strftime("%Y-%m-%dT18:00:00+08:00")
-    return market.assign(**dict.fromkeys(missing, times))
 
 
 def snapshot_result_store(context, frozen, plan):

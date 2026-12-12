@@ -28,12 +28,13 @@ ENTRY = "2025-03-10"
 FORMULA = {"name": "开盘动量", "expression": "open / lag(open, 1) - 1"}
 
 
-def publish_four_stocks(root):
+def publish_four_stocks(root, *, codes=CODES, identifier="mixed-four"):
     base, benchmark = sample_market()
     sessions = pd.bdate_range("2025-03-03", "2025-03-21")
     template = base.iloc[[0] * len(sessions)].reset_index(drop=True)
     market = []
-    for index, code in enumerate(CODES):
+    for offset, code in enumerate(codes):
+        index = offset % 4
         frame = template.copy()
         frame["date"] = sessions
         frame["instrument"] = to_qlib(code)
@@ -49,17 +50,17 @@ def publish_four_stocks(root):
         market.append(frame)
     baseline = benchmark.iloc[[0] * len(sessions)].reset_index(drop=True)
     baseline["date"] = sessions
-    leaf = root / "research" / "subsets" / "mixed-four"
+    leaf = root / "research" / "subsets" / identifier
     leaf.mkdir(parents=True)
     manifest = {
         "schema_version": "market-v2",
-        "id": "mixed-four",
+        "id": identifier,
         "universe_type": "fixed_user_selection",
         "source": "synthetic-mixed-research",
         "is_synthetic": True,
         "start": "20250303",
         "end": "20250321",
-        "codes": CODES,
+        "codes": codes,
         "benchmark": "000300.SH",
         "trading_days": len(sessions),
         "files": write_market_snapshot_files(
@@ -204,3 +205,47 @@ def test_mixed_public_request_rejects_unsupported_or_invalid_inputs(mixed, case)
     if case == "field":
         assert "amount" in reply.json()["detail"]
     assert queue.list()["total"] == 0
+
+
+def test_dynamic_saved_formula_pins_limits_and_one_native_account(mixed):
+    client, _, store, execute, _, source, request = mixed
+    key = "saved_formula_" + source["id"].removeprefix("saved-formula-")
+    request["allocation"] = {
+        "frequency": "daily",
+        "limits": {
+            "momentum": {"minimum": 0.4, "maximum": 0.7},
+            key: {"minimum": 0.3, "maximum": 0.6, "frequency": "weekly"},
+        },
+        "rules": {"window_sessions": 8, "minimum_common_days": 2, "minimum_common_stocks": 3},
+    }
+    created = ready(submit(client, request), 202)
+    task = execute(created["id"])
+    assert task["status"] == "succeeded", (task.get("error"), task.get("failure"))
+    result = task["result"]
+    account = store.get("backtests", result["backtest_run_id"])
+    detail = ready(client.get("/api/v1/backtests/" + result["backtest_run_id"]))
+    periods = detail["allocation"]["periods"]
+    assert periods[0]["weights"] == {"momentum": 0.55, key: 0.45}
+    assert periods[1]["due"] == ["momentum"]
+    assert periods[1]["weights"] == periods[0]["weights"]
+    assert account["trades"][0]["instrument"] == "SH600519"
+    assert "dynamic_weight_variants" not in account
+    assert store.get("evaluations", result["evaluation_run_id"])["metadata"]["factor_run_id"] == result["factor_run_id"]
+    assert ready(submit(client, request), 202) == task
+
+
+def test_published_snapshot_bounds_the_single_account_pool(mixed, tmp_path):
+    client, _, store, execute, _, _, request = mixed
+    codes = [f"{600000 + i}.SH" for i in range(100)]
+    publish_four_stocks(tmp_path / "data", codes=codes, identifier="mixed-hundred")
+    request["data"].update(snapshot_id="mixed-hundred", codes=codes)
+    request["allocation"] = {"frequency": "weekly", "rules": {"window_sessions": 8, "minimum_common_days": 2}}
+    outside = deepcopy(request)
+    outside["data"]["codes"][-1] = "600999.SH"
+    assert submit(client, outside, "outside-pool").status_code == 422
+    created = ready(submit(client, request, "hundred-formula-research"), 202)
+    assert created["request"]["data"]["codes"] == codes
+    task = execute(created["id"])
+    assert task["status"] == "succeeded", task.get("error")
+    history = store.get("factors", task["result"]["factor_run_id"])["history"]
+    assert {r["instrument"] for r in history if r["date"] == SIGNAL} == {to_qlib(c) for c in codes}

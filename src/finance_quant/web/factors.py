@@ -78,6 +78,16 @@ def factor_router(store) -> APIRouter:
             "coverage": result["metadata"].get("availability_by_date", {}).get(selected_date),
             "batch_as_of": result["metadata"]["as_of"],
         }
+        if allocation := result["metadata"].get("allocation"):
+            # A factor date is a signal date, one exchange day before execution.
+            metadata["weights"] = next(
+                (
+                    period["weights"]
+                    for period in reversed(allocation["periods"])
+                    if period["signal_date"] <= selected_date
+                ),
+                allocation["initial_weights"],
+            )
         return {**page(rows, offset, limit), "diagnostics": excluded, "metadata": metadata}
 
     @router.get("/factor-runs/{run_id}/industries")

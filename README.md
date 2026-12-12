@@ -394,7 +394,7 @@ CI 的 `full-tests.yml` 配置 PR、`master` push 与手动触发；`docker.yml`
 - [Tushare 与 BaoStock 数据核验](docs/joint-data-validation.md)
 - [未来函数审计](docs/lookahead-audit.md)
 - [本地三档资金容量试验](docs/capacity-experiment.md)
-- [本地月度因子权重试验](docs/monthly-weights.md)
+- [动态权重与旧月度试验](docs/monthly-weights.md)
 - [Tushare 适配器契约](docs/tushare-adapter-contract.md)
 
 ## 安全边界

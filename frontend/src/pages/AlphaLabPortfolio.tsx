@@ -25,6 +25,7 @@ import {
 import { describeError, newIdempotencyKey, query } from "../api/http";
 import { focusNavigationHeading, navigate, paths } from "../app/routes";
 import { Chart } from "../components/charts";
+import { FactorLimits } from "../research/sections/AllocationSection";
 import { Disclosure } from "../components/Disclosure";
 import {
   AppLink,
@@ -52,7 +53,8 @@ import {
 } from "./AlphaLabTraining";
 
 const frequencies: Record<Frequency, string> = {
-  fixed: "固定等权",
+  fixed: "固定权重",
+  daily: "按日调权",
   monthly: "按月调权",
   weekly: "按周调权",
 };
@@ -417,7 +419,7 @@ function PortfolioConfig({
     evidence_policy: "pre_holdout",
     weight_start: model.weight_start ?? model.plan.periods.validation[0],
     backtest: model.plan.backtest,
-    variants: ["fixed", "monthly", "weekly"],
+    variants: ["weekly"],
     rules: {
       ...(archive?.rules ?? defaultRules),
       maximum_weight:
@@ -439,6 +441,11 @@ function PortfolioConfig({
         ? values.weights
         : {},
     };
+    if (values.limits && Object.keys(values.limits).length) {
+      plan.limits = Object.fromEntries(
+        ids.map((id) => [id, values.limits?.[id] ?? {}]),
+      );
+    }
     const body = JSON.stringify(plan);
     const key =
       request.current?.body === body
@@ -476,7 +483,7 @@ function PortfolioConfig({
           <Col xs={24} lg={8}>
             <Form.Item
               name="variants"
-              label="比较方式"
+              label="权重方案（可多选比较）"
               rules={[{ required: true }]}
             >
               <Checkbox.Group
@@ -523,6 +530,28 @@ function PortfolioConfig({
               0.01,
             ])}
           />
+        </Disclosure>
+        <Disclosure label="因子权重上下限与调权周期">
+          <Form.Item noStyle shouldUpdate>
+            {({ getFieldValue }) => (
+              <Form.Item
+                name="limits"
+                extra="指定单独周期时请选择一种动态方案，可同时勾选固定权重。"
+              >
+                <FactorLimits
+                  rows={ids.map((id, i) => ({
+                    key: id,
+                    label: "因子 " + (i + 1) + " · " + id.slice(-6),
+                    initial: getFieldValue(["weights", id]) ?? 1 / ids.length,
+                  }))}
+                  cap={
+                    getFieldValue(["rules", "maximum_weight"]) ??
+                    initial.rules.maximum_weight
+                  }
+                />
+              </Form.Item>
+            )}
+          </Form.Item>
         </Disclosure>
         {error && <Alert type="error" title={error} showIcon />}
         <Button

@@ -220,7 +220,13 @@ export function BacktestSection({
         </div>
         <div className="grid-3">
           <Form.Item
-            label={fixedBenchmark !== undefined ? "持仓调仓" : "调仓频率"}
+            label={
+              form.dynamic
+                ? "股票调仓"
+                : fixedBenchmark !== undefined
+                  ? "持仓调仓"
+                  : "调仓频率"
+            }
             tooltip="调仓日使用前一交易日收盘后的评分，次日开盘成交"
           >
             <Segmented

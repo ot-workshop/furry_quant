@@ -8,7 +8,8 @@ from sqlalchemy import func, select
 from test_postgres_runtime import engine as engine
 
 from finance_quant.api import create_app
-from finance_quant.application.monthly_weights_sample import EVIDENCE_FILE, SAMPLE_ID, install_sample
+from finance_quant.application.monthly_weight_tasks import submit_monthly_weights
+from finance_quant.application.monthly_weights_sample import EVIDENCE_FILE, SAMPLE_ID, install_sample, sample_option
 from finance_quant.application.task_worker import run_task
 from finance_quant.application.tasks import TaskService
 from finance_quant.checksums import canonical_json_sha256
@@ -22,16 +23,16 @@ URL = "/api/v1/research/tasks"
 REQUEST = {"weight_mode": "monthly", "sample_id": SAMPLE_ID}
 
 
-@pytest.fixture
-def research(engine, tmp_path):
+def _research(engine, tmp_path):
     data, runs = tmp_path / "data", tmp_path / "runs"
     queue = PgTaskStore(runs, engine=engine)
 
     def store(dataset_id=None):
         return PgResultStore(runs, engine=engine, storage_root=tmp_path, dataset_id=dataset_id)
 
+    service = TaskService(runs, data, task_store=queue)
     client = TestClient(
-        create_app(task_service=TaskService(runs, data, task_store=queue), result_store=store()),
+        create_app(task_service=service, result_store=store()),
         base_url="http://127.0.0.1",
     )
 
@@ -48,19 +49,30 @@ def research(engine, tmp_path):
         )
         return queue.get(identifier)
 
-    return client, data, execute
+    return client, data, execute, service
+
+
+@pytest.fixture
+def legacy_research(engine, tmp_path):
+    return _research(engine, tmp_path)
+
+
+@pytest.fixture
+def research(engine, tmp_path):
+    return _research(engine, tmp_path)[:3]
 
 
 @pytest.mark.parametrize("scenario", ("baseline", "fallback"))
-def test_sample_publishes_one_continuous_monthly_account(research, scenario):
-    client, data, execute = research
+def test_sample_publishes_one_continuous_monthly_account(legacy_research, scenario):
+    client, data, execute, service = legacy_research
     install_sample(data, scenario=scenario)
-    option = client.get("/api/v1/research/options").json()["monthly_weights"]["sample"]
+    option = sample_option(data)["sample"]
     assert option["id"] == SAMPLE_ID and option["trading_days"] == 39 and option["stock_count"] == 12
     headers = {"Idempotency-Key": "monthly-integration-key"}
     submitted = client.post(URL, json=REQUEST, headers=headers)
-    assert submitted.status_code == 202, submitted.text
-    identifier = submitted.json()["id"]
+    assert submitted.status_code == 422, submitted.text
+    assert "monthly_weights" not in client.get("/api/v1/research/options").json()
+    identifier = submit_monthly_weights(service, REQUEST, headers["Idempotency-Key"])["id"]
     terminal = execute(identifier)
     assert terminal["status"] == "succeeded", terminal
     result = terminal["result"]
@@ -95,24 +107,25 @@ def test_sample_publishes_one_continuous_monthly_account(research, scenario):
         assert document["monthly_weight_plan"]["signal_sha256"]["static"] == monthly["signal_sha256"]
     assert client.post(URL, json=REQUEST, headers=headers).json()["id"] == identifier
     replay = client.post(URL, json=REQUEST, headers={"Idempotency-Key": "monthly-integration-new"})
-    second_task = execute(replay.json()["id"])
+    assert replay.status_code == 422
+    second_task = execute(submit_monthly_weights(service, REQUEST, "monthly-integration-new")["id"])
     assert second_task["result"] == {**result, "backtest_reused": True}
 
 
-def test_missing_or_changed_sample_cannot_publish(engine, research):
-    client, data, execute = research
+def test_missing_or_changed_sample_cannot_publish(engine, legacy_research):
+    client, data, execute, service = legacy_research
     headers = {"Idempotency-Key": "monthly-bad-fixture"}
-    unavailable = client.get("/api/v1/research/options").json()["monthly_weights"]
+    unavailable = sample_option(data)
     assert unavailable["sample"] is None and "时点证据" in unavailable["reason"]
     assert client.post(URL, json=REQUEST, headers=headers).status_code == 422
     sample = install_sample(data)
     changed = client.post(URL, json={**REQUEST, "backtest": {"start": "2025-02-07"}}, headers=headers)
     assert changed.status_code == 422
     submission = client.post(URL, json=REQUEST, headers=headers)
-    assert submission.status_code == 202
-    identifier = submission.json()["id"]
+    assert submission.status_code == 422
+    identifier = submit_monthly_weights(service, REQUEST, headers["Idempotency-Key"])["id"]
     (sample / "data" / EVIDENCE_FILE).unlink()
-    assert client.get("/api/v1/research/options").json()["monthly_weights"]["sample"] is None
+    assert sample_option(data)["sample"] is None
     assert client.post(URL, json=REQUEST, headers=headers).json()["id"] == identifier
     failed = execute(identifier)
     assert failed["status"] == "failed" and failed["result"] is None

@@ -33,7 +33,7 @@ from finance_quant.application.dynamic_weight_tasks import run_dynamic_weight_ta
 from finance_quant.application.evaluation_workflow import evaluate_configured
 from finance_quant.application.experiment_inputs import FixedPoolMissingScores
 from finance_quant.application.experiment_tasks import run_experiment_task
-from finance_quant.application.factor_workflow import publish_factor_run
+from finance_quant.application.factor_workflow import allocation_binding, publish_factor_run
 from finance_quant.application.formula_library import FORMULA_MODES, execute_formula_task
 from finance_quant.application.formula_search import execute_search, search_failure_result
 from finance_quant.application.forward_score import run_forward_score
@@ -318,6 +318,8 @@ def _run_snapshot(context: TaskContext, request: dict, execution: dict) -> dict:
         config.neutralization,
         result_store=result_store,
         financials=config.financials,
+        allocation=allocation_binding(config),
+        sessions=calendar.loc[calendar.is_open, "date"],
         frozen_snapshot=frozen,
     )
     context.stage("backtest", "Qlib 正在模拟交易、费用和账户净值", 2)

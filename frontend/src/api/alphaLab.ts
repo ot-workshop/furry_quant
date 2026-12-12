@@ -1,7 +1,7 @@
 import { newIdempotencyKey, query, request } from "./http";
 
 export type LabGoal = "sharpe" | "volatility" | "drawdown";
-export type Frequency = "fixed" | "monthly" | "weekly";
+export type Frequency = "daily" | "fixed" | "monthly" | "weekly";
 export type LabLayer = {
   heads: number;
   neurons: number;
@@ -263,6 +263,7 @@ export type PortfolioRequest = {
   dates: LabDates;
   weight_start?: string;
   variants: Frequency[];
+  limits?: Record<string, import("./research").FactorLimit>;
   rules: Record<string, number>;
   weights: Record<string, number>;
 };

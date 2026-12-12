@@ -34,6 +34,7 @@ import {
   formatDuration,
   REBALANCE_LABELS,
 } from "../utils/format";
+import { allocationFrequency } from "../research/form";
 import { describeTaskFailure } from "../utils/taskFailure";
 import { AppLink, EmptyState, StatusTag } from "./ui";
 
@@ -494,12 +495,19 @@ function RequestSummary({ task }: { task: ResearchTask }) {
           children: `${request.backtest.start} ~ ${request.backtest.end}`,
         },
         {
+          key: "allocation",
+          label: "权重方式",
+          children: request.allocation
+            ? "动态权重 · " + allocationFrequency(request.allocation) + "调权"
+            : "固定权重",
+        },
+        {
           key: "factors",
-          label: "因子",
+          label: request.allocation ? "初始权重" : "因子",
           children: request.factors
             .map(
               (f) =>
-                `${factorLabel(f.name)}${f.window ? `(${f.window}日)` : ""} ${(f.weight * 100).toFixed(0)}%`,
+                `${f.saved_formula?.name ?? factorLabel(f.name)}${f.window ? `(${f.window}日)` : ""} ${(f.weight * 100).toFixed(0)}%`,
             )
             .join("，"),
         },
@@ -1029,6 +1037,7 @@ export function TaskTable({
                     {task.kind !== "backtest_purge" &&
                     !isExperimentTask(task) &&
                     !isForwardTask(task) &&
+                    !("weight_mode" in task.request) &&
                     !("formula_action" in task.request) ? (
                       <Button
                         type="link"

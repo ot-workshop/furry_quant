@@ -492,9 +492,19 @@ test("new research validates, submits once and lands on the task centre", async 
 
 test("dynamic research refresh restores focus only from the refresh action", async () => {
   const originalFetch = globalThis.fetch;
+  window.localStorage.clear();
   const fixture = options();
-  fixture.snapshots[0].is_synthetic = true;
-  fixture.dynamic_weights = {
+  fixture.snapshots[0].is_synthetic = false;
+  fixture.snapshots[0].codes = Array.from({ length: 100 }, (_, i) => ({
+    code: 600000 + i + ".SH",
+    name: "股票" + i,
+  }));
+  fixture.defaults.data.codes = fixture.snapshots[0].codes.map(
+    (row) => row.code,
+  );
+  fixture.allocation = {
+    frequency: "weekly",
+    limits: {},
     holding_sessions: 1,
     rules: {
       window_sessions: 60,
@@ -515,6 +525,10 @@ test("dynamic research refresh restores focus only from the refresh action", asy
       return new Promise((resolve) => (pendingRefresh = resolve));
     }
     if (url === "/api/v1/research/tasks" && init?.method === "POST") {
+      const submitted = JSON.parse(init.body);
+      assert.equal(submitted.data.codes.length, 100);
+      assert.equal(submitted.allocation.frequency, "weekly");
+      assert.equal("weight_mode" in submitted, false);
       submissions++;
       return Promise.resolve(
         Response.json({ code: "financial_version_changed" }, { status: 409 }),
@@ -523,7 +537,7 @@ test("dynamic research refresh restores focus only from the refresh action", asy
     return originalFetch(url, init);
   };
   const { container, root } = await mount("/research/new");
-  const submit = () => button(container, "运行三组对照");
+  const submit = () => button(container, "提交研究");
   const refresh = () => button(container, "刷新财务版本");
   async function startRefresh() {
     await act(async () => {
@@ -534,7 +548,7 @@ test("dynamic research refresh restores focus only from the refresh action", asy
   }
   try {
     const mode = await waitFor(() => {
-      const input = container.querySelector('input[value="dynamic_weights"]');
+      const input = container.querySelector('input[value="dynamic"]');
       assert.ok(input);
       return input;
     });

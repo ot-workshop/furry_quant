@@ -10,6 +10,7 @@ from filelock import FileLock, Timeout
 from finance_quant.data.financials import FinancialBinding
 from finance_quant.data.market import FrozenMarketSnapshot, load_market
 from finance_quant.provenance import fingerprint, source_provenance
+from finance_quant.research.allocation import SectionAllocation
 from finance_quant.research.fundamentals import financial_provenance, fundamentals_for
 from finance_quant.research.manual_formula import MANUAL_FORMULA
 from finance_quant.research.market_factors import market_factors
@@ -38,6 +39,12 @@ def load_configured_snapshot(config, *, frozen_snapshot: FrozenMarketSnapshot | 
     return snapshot
 
 
+def allocation_binding(config):
+    if not config.allocation:
+        return None
+    return {"start": config.backtest.start, "end": config.backtest.end, "policy": config.allocation}
+
+
 def publish_factor_run(
     market,
     manifest: dict,
@@ -46,6 +53,8 @@ def publish_factor_run(
     neutralization=None,
     *,
     result_store=None,
+    allocation=None,
+    sessions=None,
     financials: FinancialBinding | None = None,
     frozen_snapshot: FrozenMarketSnapshot | None = None,
 ) -> dict:
@@ -60,6 +69,7 @@ def publish_factor_run(
         "data_version": manifest["id"],
         "factors": config.as_list(),
         "neutralization": neutralization.as_dict(),
+        **({"allocation": allocation} if allocation else {}),
         **financial_provenance(financials, config),
     }
     if industry:
@@ -82,6 +92,7 @@ def publish_factor_run(
                 manifest["id"],
                 config,
                 neutralization=neutralization,
+                allocation=SectionAllocation(market, sessions, config, allocation, manifest) if allocation else None,
                 industry_history=industry,
                 financials=fundamentals_for(financials, config, market),
                 exchange_calendar=(

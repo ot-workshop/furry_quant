@@ -19,7 +19,9 @@
 | 正式回测 | [`run_configured`](../src/finance_quant/application/real_workflow.py)、[`run_historical_research`](../src/finance_quant/application/historical_workflow.py)、[`execute_weight_variants`](../src/finance_quant/application/monthly_weights.py) | 只有这三个模块可以直接导入 [`run_qlib`](../src/finance_quant/integrations/qlib_runner.py) 所在模块。单公式周期研究使用 [`formula_period_backtest`](../src/finance_quant/application/rolling_validation.py)。 |
 | 组合回测进度 | [`score_history`](../src/finance_quant/research/dynamic_weights.py) | 研究计算通过可选回调提供已完成的公式数和交易日数。应用层按现有任务阶段限频上报，任务中心与报告页共用记录。 |
 | 调权日期与证据 | [`weight_schedule`](../src/finance_quant/research/dynamic_weights.py)、[`fit_weight_schedule`](../src/finance_quant/research/dynamic_weights.py) | 以执行日为边界，信号日前截止。严格留出再按留出前最后交易日封顶。滚动回放单独标注。 |
-| 动态组合 | [`WeightRules`](../src/finance_quant/research/dynamic_weights.py)、[`estimate_month`](../src/finance_quant/research/dynamic_weights.py)、[`run_dynamic_weight_task`](../src/finance_quant/application/dynamic_weight_tasks.py) | 复用现有组合工作流和账户。只用调权时可见的已兑现收益估计权重。 |
+| 研究中的动态权重 | [`allocation_config`](../src/finance_quant/research/allocation.py)、[`SectionAllocation`](../src/finance_quant/research/allocation.py)、[`signal_history_start`](../src/finance_quant/data/pool_inputs.py) | 新建研究沿用普通研究任务和单一 Qlib 账户。按当日入选截面将各期权重应用于评分、贡献和排名，预热不延长回测。 |
+| 因子权重约束 | [`parse_limits`](../src/finance_quant/research/dynamic_weights.py)、[`project_weights`](../src/finance_quant/research/dynamic_weights.py)、[`signal_visibility`](../src/finance_quant/research/dynamic_weights.py) | 普通研究与 AlphaGPT 组合共享可见时点、因子级日周月周期、未到期锁定、上下限和单次变动限制。 |
+| 动态组合 | [`WeightRules`](../src/finance_quant/research/dynamic_weights.py)、[`estimate_month`](../src/finance_quant/research/dynamic_weights.py)、[`run_dynamic_weight_task`](../src/finance_quant/application/dynamic_weight_tasks.py) | 只用调权时可见的已兑现收益估计权重。旧对照执行器只处理已入队的存量任务。 |
 
 ## 从任务到结果
 

@@ -48,6 +48,7 @@ from finance_quant.data.shared_market import validation_counts
 from finance_quant.data.snapshot_sources import snapshot_source, snapshot_source_label
 from finance_quant.data.symbols import to_qlib
 from finance_quant.data.validation_config import CrosscheckConfig
+from finance_quant.research.allocation import allocation_config
 from finance_quant.research.factor_expression import VALUATION_INPUTS
 from finance_quant.research.factor_library import FACTOR_LIBRARY, requires_financials, uses_financials
 from finance_quant.research.fundamentals import fundamentals_for
@@ -295,7 +296,7 @@ def research_options(
                 "label": f"{source_label} · {len(codes)}只 · {_iso(manifest['start'])} 至 {_iso(manifest['end'])}",
                 "start": _iso(manifest["start"]),
                 "end": _iso(manifest["end"]),
-                "trading_days": manifest["trading_days"],
+                "trading_days": manifest.get("trading_days", int(calendar.is_open.sum())),
                 "trading_dates": calendar.loc[
                     calendar.is_open
                     & calendar.date.between(pd.Timestamp(manifest["start"]), pd.Timestamp(manifest["end"])),
@@ -474,7 +475,7 @@ def validate_request(
     _fields(
         document,
         ("name", "data", "backtest", "factors", "evaluation"),
-        ("neutralization", "financial_policy"),
+        ("neutralization", "financial_policy", "allocation", "financial_version"),
         label="研究",
     )
     neutralization = parse_neutralization(document.get("neutralization"))
@@ -505,7 +506,12 @@ def validate_request(
     if not isinstance(factor_list, list):
         raise ValueError("请选择因子并设置权重")
     factors = bound_factors or FactorConfig(tuple(builtin_factor(item) for item in factor_list))
-    binding = financials if financials is not None or references_frozen else pin_financials(factors, data_root)
+    if "financial_version" in document and not references_frozen and financials is None:
+        binding = pin_displayed_financials(factors, data_root, document["financial_version"])
+        if not uses_financials(factors):
+            binding = None
+    else:
+        binding = financials if financials is not None or references_frozen else pin_financials(factors, data_root)
     if any(spec.name == "gross_margin_ttm" for spec in factors.specs) and not neutralization.industry_version:
         industry = industry_context(neutralization)
         if industry:
@@ -514,6 +520,10 @@ def validate_request(
             }
             neutralization = replace(neutralization, industry_version=industry.manifest["id"])
     financial_extra = {"financials": binding.as_dict()} if binding else {}
+    if "allocation" in document:
+        financial_extra["allocation"] = allocation_config(
+            document["allocation"], factors.weights, backtest.start, backtest.end
+        )
     obj = document["data"]
     if not isinstance(obj, dict) or obj.get("mode") not in {"snapshot", "index_warehouse", "market_warehouse"}:
         raise ValueError("请选择数据集：固定股票池快照或沪深300历史成分仓库")
@@ -613,8 +623,8 @@ def validate_request(
         **({"financials": binding.as_dict()} if binding else {}),
     }
     normalized_data = {"mode": "snapshot", "snapshot_id": identifier, "codes": sorted(data.codes)}
-    if len(data.codes) > MAX_CODES:
-        raise ValueError(f"单次研究最多选择{MAX_CODES}只股票")
+    # A single account is bounded by its verified snapshot. Multi-account
+    # experiments and forward registrations enforce their own limits.
     validate_execution_universe(data.codes)
     if backtest.initial_cash > 1e12:
         raise ValueError("初始资金不能超过一万亿元")
@@ -729,6 +739,7 @@ def request_config(
         EvaluationConfig(**request["evaluation"]),
         replace(parse_neutralization(request.get("neutralization")), allow_latest=not references_frozen),
         binding,
+        request.get("allocation"),
     )
 
 

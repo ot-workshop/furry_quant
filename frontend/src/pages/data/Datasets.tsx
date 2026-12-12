@@ -34,7 +34,7 @@ export default function Datasets({
   );
   const eligible = new Set(
     research.data?.snapshots
-      .filter((row) => row.is_synthetic && row.codes.length >= 2)
+      .filter((row) => row.codes.length >= 2)
       .map((row) => row.id),
   );
   return (
@@ -57,7 +57,7 @@ export default function Datasets({
             返回动态权重表单
           </AppLink>
           <Typography.Text>
-            动态权重使用含交易日历、基准和已知可用时点的合成固定股票池。
+            选择股票池后返回新建研究，使用该快照的行情和交易日历。
           </Typography.Text>
           {research.error ? (
             <Alert
@@ -70,7 +70,7 @@ export default function Datasets({
             <Alert
               type="info"
               title="当前没有可用于动态权重的快照"
-              description="请发布已核验的合成固定股池。官方行情须具备当时可用的原值及修订证据。"
+              description="请先下载至少包含两只股票的行情快照。"
             />
           ) : null}
         </Flex>

@@ -81,7 +81,18 @@ def filter_input(inputs, root, manifest, filters, start, end, *, industry=None, 
     )
 
 
-def load_snapshot_input(root, start, end, lookback, *, filters, industry=None, codes=None, frozen_snapshot=None):
+def signal_history_start(sessions, start, window, required, data_start, earliest):
+    """Preload historical signal sections without extending the Qlib account."""
+    first = max(
+        sessions.searchsorted(pd.Timestamp(earliest)), sessions.searchsorted(pd.Timestamp(data_start)) + required
+    )
+    position = int(sessions.get_loc(pd.Timestamp(start)))
+    return sessions[min(position, max(first, position - window))].strftime("%Y-%m-%d")
+
+
+def load_snapshot_input(
+    root, start, end, lookback, *, filters, industry=None, codes=None, frozen_snapshot=None, weight_history=0
+):
     if frozen_snapshot is None:
         market, benchmark, calendar, manifest = load_market(Path(root))
         manifest_sha256 = sha256_bytes((Path(root) / "manifest.json").read_bytes())
@@ -103,6 +114,8 @@ def load_snapshot_input(root, start, end, lookback, *, filters, industry=None, c
     market["eligible_history"] = market.groupby("instrument").cumcount().ge(lookback)
     sessions = pd.DatetimeIndex(calendar.loc[calendar.is_open, "date"])
     required = max(lookback, filters.amount_window - 1 if filters.min_avg_amount is not None else 0) + 1
+    if weight_history:
+        start = signal_history_start(sessions, start, weight_history, required, market.date.min(), manifest["start"])
     position = sessions.get_loc(pd.Timestamp(start))
     if position < required or sessions[position - required] < market.date.min():
         raise ValueError("股票池筛选和因子计算的历史预热不足，请延后回测起点")

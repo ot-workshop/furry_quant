@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   App,
@@ -19,8 +19,6 @@ import { ApiError, describeError, newIdempotencyKey } from "../api/http";
 import { formulaApi } from "../api/formulas";
 import {
   researchApi,
-  type DynamicWeightRequest,
-  type MonthlyWeightRequest,
   type ResearchOptions,
   type ResearchRequest,
 } from "../api/research";
@@ -35,6 +33,8 @@ import {
 } from "../research/sections";
 import {
   buildRequest,
+  allocationFrequency,
+  frequencyLabel,
   clearDraft,
   dataRange,
   defaultForm,
@@ -57,12 +57,7 @@ import {
   PageHeader,
 } from "../components/ui";
 import { useApiResource } from "../hooks/useApiResource";
-import DynamicWeightResearch, {
-  DYNAMIC_WEIGHT_LABEL,
-} from "./DynamicWeightResearch";
-import MonthlyWeightResearch, {
-  MONTHLY_WEIGHT_LABEL,
-} from "./MonthlyWeightResearch";
+import { AllocationSection } from "../research/sections/AllocationSection";
 
 export default function ResearchNewPage({
   fromTask,
@@ -92,7 +87,7 @@ export default function ResearchNewPage({
 }
 
 function ResearchForm({
-  options,
+  options: initialOptions,
   fromTask,
   marketVersion,
   dynamicSnapshot,
@@ -103,6 +98,7 @@ function ResearchForm({
   dynamicSnapshot: string | null;
 }) {
   const { message } = App.useApp();
+  const [options, setOptions] = useState(initialOptions);
   const formulaCatalog = useApiResource(formulaApi.list, []);
   const [form, setForm] = useState<FormState>(() => {
     const draft = fromTask || marketVersion ? null : readDraft();
@@ -130,22 +126,36 @@ function ResearchForm({
             : initial.end,
       };
     }
+    if (dynamicSnapshot) {
+      initial.dynamic = true;
+      const snapshot = options.snapshots.find(
+        (item) => item.id === dynamicSnapshot,
+      );
+      if (snapshot) {
+        initial = {
+          ...initial,
+          sourceMode: "snapshot",
+          snapshotId: snapshot.id,
+          codes: snapshot.codes.map((item) => item.code),
+          filtersEnabled: false,
+          end: snapshot.end,
+        };
+        initial.start = earliestStart(initial, options) ?? snapshot.start;
+      }
+    }
     return pruneFactors(initial, options);
   });
   const [notice, setNotice] = useState<string[]>([]);
-  const [weightMode, setWeightMode] = useState<
-    "fixed" | "monthly" | "dynamic_weights"
-  >(dynamicSnapshot ? "dynamic_weights" : "fixed");
-  const [dynamicSeed, setDynamicSeed] = useState<DynamicWeightRequest>();
-  const [dynamicOptions, setDynamicOptions] = useState<ResearchOptions>();
   const [financialVersionChanged, setFinancialVersionChanged] = useState(false);
   const [refreshingFinancials, setRefreshingFinancials] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
-  const [monthly, setMonthly] = useState<
-    Pick<MonthlyWeightRequest, "name" | "backtest">
-  >({
-    name: MONTHLY_WEIGHT_LABEL,
-  });
+  const submitButton = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
+  const restoreFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (financialVersionChanged || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    if (document.activeElement === document.body) submitButton.current?.focus();
+  }, [financialVersionChanged]);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const idempotency = useRef<{ fingerprint: string; key: string } | null>(null);
@@ -162,28 +172,15 @@ function ResearchForm({
           "formula_action" in task.request
         )
           return;
-        if (
-          "weight_mode" in task.request &&
-          task.request.weight_mode === "dynamic_weights"
-        ) {
-          setDynamicSeed(task.request);
-          setWeightMode("dynamic_weights");
-          return;
-        }
         if ("weight_mode" in task.request) {
-          setWeightMode("monthly");
-          setMonthly({
-            name: task.request.name,
-            backtest: task.request.backtest,
-          });
-          setNotice(["已载入月度动态权重的任务配置，可修改后重新提交。"]);
+          setNotice(["旧版调权任务仅支持查看，未载入旧配置。"]);
           return;
         }
         const restored = formFromRequest(
           task.request as ResearchRequest,
-          options,
+          initialOptions,
         );
-        setForm(pruneFactors(restored.form, options));
+        setForm(pruneFactors(restored.form, initialOptions));
         setNotice([
           `已载入任务「${task.name}」的配置，可修改后重新提交。`,
           ...restored.warnings,
@@ -194,7 +191,7 @@ function ResearchForm({
           setNotice([`无法载入任务配置：${describeError(error)}`]);
       });
     return () => controller.abort();
-  }, [fromTask, options]);
+  }, [fromTask, initialOptions]);
 
   useEffect(() => saveDraft(form), [form]);
 
@@ -207,14 +204,9 @@ function ResearchForm({
     setForm((current) => pruneFactors({ ...current, ...patch }, options));
   };
 
-  async function submit(
-    request:
-      | ResearchRequest
-      | MonthlyWeightRequest
-      | DynamicWeightRequest
-      | null = built.request,
-  ) {
-    if (!request || submitting) return;
+  async function submit() {
+    const request = built.request;
+    if (!request || submitting || financialVersionChanged) return;
     const fingerprint = JSON.stringify(request);
     if (idempotency.current?.fingerprint !== fingerprint)
       idempotency.current = { fingerprint, key: newIdempotencyKey("research") };
@@ -246,13 +238,13 @@ function ResearchForm({
     }
   }
 
-  async function refreshFinancialVersion(beforeRefreshCommit: () => void) {
+  async function refreshFinancialVersion(trigger: HTMLElement) {
     setRefreshingFinancials(true);
     setRefreshError(null);
     try {
       const refreshed = await researchApi.options();
-      beforeRefreshCommit();
-      setDynamicOptions(refreshed);
+      restoreFocus.current = document.activeElement === trigger;
+      setOptions(refreshed);
       setFinancialVersionChanged(false);
     } catch (error) {
       setRefreshError(describeError(error));
@@ -261,73 +253,21 @@ function ResearchForm({
     }
   }
 
-  const modePicker =
-    options.monthly_weights || options.dynamic_weights ? (
-      <Radio.Group
-        aria-label="因子权重模式"
-        value={weightMode}
-        onChange={(event) => {
-          setWeightMode(event.target.value);
-          setSubmitError(null);
-          setNotice([]);
-        }}
-        options={[
-          { label: "固定权重", value: "fixed" },
-          ...(options.dynamic_weights
-            ? [{ label: DYNAMIC_WEIGHT_LABEL, value: "dynamic_weights" }]
-            : []),
-          ...(options.monthly_weights
-            ? [{ label: MONTHLY_WEIGHT_LABEL, value: "monthly" }]
-            : []),
-        ]}
-      />
-    ) : null;
-  if (weightMode === "dynamic_weights")
-    return (
-      <>
-        <PageHeader title={DYNAMIC_WEIGHT_LABEL} />
-        <Flex vertical gap={16}>
-          {modePicker}
-          <DynamicWeightResearch
-            options={dynamicOptions ?? options}
-            seed={dynamicSeed}
-            chosenSnapshot={dynamicSnapshot}
-            financialVersionChanged={financialVersionChanged}
-            refreshingFinancials={refreshingFinancials}
-            refreshError={refreshError}
-            onRefreshFinancialVersion={(beforeRefreshCommit) =>
-              void refreshFinancialVersion(beforeRefreshCommit)
-            }
-            onSubmit={(request) => void submit(request)}
-            submitting={submitting}
-            error={submitError}
-          />
-        </Flex>
-      </>
-    );
-  if (weightMode === "monthly")
-    return (
-      <>
-        <PageHeader title="新建研究" />
-        <Flex vertical gap={16}>
-          {modePicker}
-          {notice.map((text) => (
-            <Alert key={text} type="info" showIcon title={text} />
-          ))}
-          <MonthlyWeightResearch
-            option={options.monthly_weights}
-            request={monthly}
-            onChange={(request) => {
-              setMonthly(request);
-              setSubmitError(null);
-            }}
-            onSubmit={(request) => void submit(request)}
-            submitting={submitting}
-            error={submitError}
-          />
-        </Flex>
-      </>
-    );
+  const modePicker = options.allocation ? (
+    <Radio.Group
+      aria-label="因子权重模式"
+      optionType="button"
+      buttonStyle="solid"
+      value={form.dynamic ? "dynamic" : "fixed"}
+      onChange={(event) =>
+        update({ dynamic: event.target.value === "dynamic" })
+      }
+      options={[
+        { label: "固定权重", value: "fixed" },
+        { label: "动态权重", value: "dynamic" },
+      ]}
+    />
+  ) : null;
 
   if (
     !options.snapshots.length &&
@@ -340,7 +280,6 @@ function ResearchForm({
           title="新建研究"
           extra={<AppLink to={paths.formulas()}>使用已保存公式</AppLink>}
         />
-        {modePicker}
         <Card>
           <EmptyState
             title="还没有可用于研究的数据集"
@@ -382,7 +321,6 @@ function ResearchForm({
           </>
         }
       />
-      {modePicker}
       {notice.map((text) => (
         <Alert key={text} type="info" showIcon closable title={text} />
       ))}
@@ -390,6 +328,17 @@ function ResearchForm({
         <Flex vertical gap={16}>
           <DataSection form={form} options={options} update={update} />
           <UniverseFilters form={form} options={options} update={update} />
+          <Card size="small">
+            <Flex wrap gap={12} align="center">
+              <Typography.Text strong>因子权重</Typography.Text>
+              {modePicker}
+              <Typography.Text type="secondary">
+                {form.dynamic
+                  ? "按已兑现的 Rank ICIR 调整因子权重，股票调仓另设。"
+                  : "回测全程使用下方设置的因子权重。"}
+              </Typography.Text>
+            </Flex>
+          </Card>
           <FactorSection
             form={form}
             options={options}
@@ -397,6 +346,14 @@ function ResearchForm({
             setForm={setForm}
             formulaCatalog={formulaCatalog}
           />
+          {form.dynamic && form.allocation && (
+            <AllocationSection
+              form={form}
+              config={form.allocation}
+              options={options}
+              update={update}
+            />
+          )}
           <BacktestSection
             form={form}
             options={options}
@@ -445,6 +402,24 @@ function ResearchForm({
                   </Typography.Text>
                 }
               />
+              <Summary
+                label="权重方式"
+                value={
+                  form.dynamic && form.allocation
+                    ? "动态 · " +
+                      allocationFrequency(
+                        form.allocation,
+                        form.factors
+                          .filter((row) => row.enabled)
+                          .map((row) => row.key),
+                      )
+                    : "固定权重"
+                }
+              />
+              <Summary
+                label="股票调仓"
+                value={frequencyLabel[form.rebalanceFrequency]}
+              />
               <Summary label="目标持股" value={`${form.topk} 只`} />
             </Flex>
             <Divider style={{ margin: "16px 0" }} />
@@ -467,6 +442,26 @@ function ResearchForm({
                 <CheckCircleFilled /> 配置检查通过，可以提交
               </Typography.Text>
             )}
+            {financialVersionChanged && (
+              <Alert
+                type="warning"
+                showIcon
+                title="财务版本已更新"
+                description={
+                  <>
+                    {refreshError ?? "刷新并确认财务版本后再提交。"}
+                    <Button
+                      loading={refreshingFinancials}
+                      onClick={(event) =>
+                        void refreshFinancialVersion(event.currentTarget)
+                      }
+                    >
+                      刷新财务版本
+                    </Button>
+                  </>
+                }
+              />
+            )}
             {submitError ? (
               <Alert
                 type="error"
@@ -482,7 +477,8 @@ function ResearchForm({
               size="large"
               icon={<RocketOutlined />}
               style={{ marginTop: 16 }}
-              disabled={!built.request}
+              ref={submitButton}
+              disabled={!built.request || financialVersionChanged}
               loading={submitting}
               onClick={() => void submit()}
             >

@@ -146,6 +146,7 @@ def market_factors(
     financials=None,
     scoring_universe=None,
     allow_empty_scores: bool = False,
+    allocation=None,
 ) -> dict:
     """Score a market frame.
 
@@ -181,6 +182,8 @@ def market_factors(
     available_dates = []
     for date, section in frame.groupby("date", sort=True):
         day = date.strftime("%Y-%m-%d")
+        if allocation and day > allocation.metadata["end"]:
+            break
         if row_sink is not None:
             history, diagnostics = [], []
         if dynamic_context is not None:
@@ -192,6 +195,8 @@ def market_factors(
             members = scoring_universe.get(day, ())
             section = section.loc[section.instrument.isin(members)].copy()
             universe = len(members)
+        if allocation:
+            section = section.loc[section.instrument.map(lambda code, day=day: (day, code) in allocation.visible)]
         eligible, assigned, daily_availability, industry_coverage = section_eligibility(
             section,
             date,
@@ -228,7 +233,17 @@ def market_factors(
                 if "not_applicable_scored" in status:
                     status["not_applicable_scored"] = 0
             continue
-        ranked = rank_section(section, date, specs, assigned=assigned, neutralization=neutralization)
+        # Fixed and adaptive composites share the exact same vector arithmetic and tie handling.
+        if allocation:
+            allocation.advance(day)
+        ranked = rank_section(
+            section,
+            date,
+            specs,
+            assigned=assigned,
+            neutralization=neutralization,
+            weights=allocation.weights if allocation else None,
+        )
         if neutralization.mode == "industry":
             industry_days[day].update(ranked.industry)
         if ranked.excluded:
@@ -244,6 +259,8 @@ def market_factors(
             else:
                 row_sink("diagnostics", ranked.excluded)
             continue
+        if allocation:
+            allocation.record(day, ranked.rows)
         history.extend(ranked.rows)
         coverage[day] = {"eligible": len(section), "universe": universe}
         history_count += len(section)
@@ -310,6 +327,22 @@ def market_factors(
         "history": history if row_sink is None else [],
         "diagnostics": diagnostics if row_sink is None else [],
     }
+    if allocation:
+        allocation.advance(allocation.metadata["end"])
+        result["metadata"]["allocation"] = {
+            **allocation.metadata,
+            "labels": {
+                key: (
+                    spec.saved_formula["name"]
+                    if spec.saved_formula
+                    else descriptors[key]["label"] + (f" · {spec.window}日" if spec.window else "")
+                )
+                + (f" ({key})" if spec.id and not spec.saved_formula else "")
+                for key, spec in specs.items()
+            },
+        }
+        result["metadata"]["notes"][-1] = "行业仅作展示"
+        result["metadata"]["notes"].append("动态权重基于已兑现收益的滚动 Rank ICIR；初始权重与每期生效权重分别记录")
     if fundamental and financials is not None:
         result["metadata"]["financial_data"] = financials.metadata(frame.instrument.unique())
         result["metadata"]["notes"].append(
@@ -335,7 +368,7 @@ def market_factors(
             "L3": "三级",
         }[neutralization.industry_level]
         result["metadata"]["industry_coverage_by_date"] = industry_days
-        result["metadata"]["notes"][-1] = (
+        result["metadata"]["notes"][2] = (
             f"历史行业按保存版本的{result['metadata']['industry_data']['level_label']}行业与信号日区间匹配；"
             "实际公告时点未认证。"
         )

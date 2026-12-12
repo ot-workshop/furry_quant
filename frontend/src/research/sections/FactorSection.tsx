@@ -309,7 +309,7 @@ export function FactorSection({
 
   return (
     <Card
-      title="2. 因子与权重"
+      title={form.dynamic ? "2. 因子与初始权重" : "2. 因子与权重"}
       extra={
         <Space>
           <Typography.Text

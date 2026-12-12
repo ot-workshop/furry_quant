@@ -211,7 +211,22 @@ export interface Neutralization {
   industry_level?: IndustryLevel;
 }
 
+export type WeightFrequency = "daily" | "weekly" | "monthly";
+export interface FactorLimit {
+  minimum?: number;
+  maximum?: number;
+  frequency?: WeightFrequency;
+}
+export interface Allocation {
+  frequency: WeightFrequency;
+  holding_sessions: number;
+  holdout_start?: string;
+  rules: DynamicWeightRules;
+  limits: Record<string, FactorLimit>;
+}
 export interface ResearchRequest {
+  allocation?: Allocation;
+  financial_version?: string | null;
   financials?: {
     version: string;
     availability_policy?: string;
@@ -252,27 +267,6 @@ export interface DynamicWeightRequest {
   holding_sessions: number;
   holdout_start?: string;
   rules: DynamicWeightRules;
-}
-
-export interface MonthlyWeightOption {
-  sample: {
-    id: string;
-    start: string;
-    end: string;
-    history_start: string;
-    history_end: string;
-    trading_days: number;
-    stock_count: number;
-    rule_version: string;
-    backtest: {
-      initial_cash: number;
-      topk: number;
-      n_drop: number;
-      rebalance_frequency: "daily" | "monthly";
-      cost_mode: "itemized";
-    };
-  } | null;
-  reason: string | null;
 }
 
 export interface ExperimentCandidateInput {
@@ -447,8 +441,7 @@ export interface FormulaTaskRequest {
 }
 
 export interface ResearchOptions {
-  monthly_weights?: MonthlyWeightOption;
-  dynamic_weights?: { rules: DynamicWeightRules; holding_sessions: number };
+  allocation?: Allocation;
   industry_data?: {
     id: string;
     source: string;
@@ -501,33 +494,26 @@ export const researchApi = {
     request<TaskList>("/research/tasks", { signal }),
   task: (taskId: string, signal?: AbortSignal) =>
     request<ResearchTask>(`/research/tasks/${id(taskId)}`, { signal }),
-  submit: (
-    body: ResearchRequest | MonthlyWeightRequest | DynamicWeightRequest,
-    key: string,
-  ) =>
+  submit: (body: ResearchRequest, key: string) =>
     request<ResearchTask>("/research/tasks", {
       method: "POST",
-      body:
-        "factors" in body
-          ? {
-              ...body,
-              factors: body.factors.map(({ saved_formula, ...factor }) =>
-                saved_formula
-                  ? {
-                      saved_formula: {
-                        id: saved_formula.id,
-                        revision: saved_formula.revision,
-                        ...("weight_mode" in body &&
-                        body.weight_mode === "dynamic_weights"
-                          ? { formula_id: saved_formula.formula_id }
-                          : {}),
-                      },
-                      weight: factor.weight,
-                    }
-                  : factor,
-              ),
-            }
-          : body,
+      body: {
+        ...body,
+        factors: body.factors.map(({ saved_formula, ...factor }) =>
+          saved_formula
+            ? {
+                saved_formula: {
+                  id: saved_formula.id,
+                  revision: saved_formula.revision,
+                  ...(body.allocation
+                    ? { formula_id: saved_formula.formula_id }
+                    : {}),
+                },
+                weight: factor.weight,
+              }
+            : factor,
+        ),
+      },
       headers: { "Idempotency-Key": key },
     }),
   submitExperiment: (
@@ -567,6 +553,8 @@ export function comparisonPrefill(
   | { request: ResearchRequest; reason?: never }
   | { request?: never; reason: string } {
   const { kind, request } = task;
+  if ("allocation" in request && request.allocation)
+    return { reason: "收益来源对照暂不支持动态权重，避免丢失调权配置。" };
   if ("weight_mode" in request)
     return {
       reason:

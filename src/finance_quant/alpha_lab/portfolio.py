@@ -20,6 +20,7 @@ from finance_quant.research.dynamic_weights import (
     WeightRules,
     fit_weight_schedule,
     market_evidence,
+    parse_limits,
     score_history,
     weight_schedule,
 )
@@ -31,9 +32,17 @@ from finance_quant.research.performance import apply_reporting_rate
 from finance_quant.research.registry import FactorConfig, FactorSpec
 
 
-def periods(sessions, left, right, frequency, window, *, holdout_index=None):
+def periods(sessions, left, right, frequency, window, *, holdout_index=None, limits=None):
     # AlphaLab left is the signal date. The shared schedule starts on execution.
-    yield from weight_schedule(sessions, left + 1, right, window, frequency=frequency, holdout_index=holdout_index)
+    yield from weight_schedule(
+        sessions,
+        left + 1,
+        right,
+        window,
+        frequency="monthly" if frequency == "fixed" else frequency,
+        holdout_index=holdout_index,
+        limits=limits,
+    )
 
 
 def _receipt(row, aliases):
@@ -52,6 +61,7 @@ def _receipt(row, aliases):
             )
         },
         "valid_days": row["valid_signal_days"],
+        "due": [key for key, alias in aliases.items() if alias in row.get("due", ())],
         "weights": {formula: row["weights"][alias] for formula, alias in aliases.items()},
     }
 
@@ -100,6 +110,9 @@ def execute_portfolio(context, execution):
         )
     )
     rules = WeightRules.parse(requested.rules, factors.weights)
+    limits = parse_limits(
+        {aliases[key]: value for key, value in requested.limits.items()}, factors.weights, rules.maximum_weight
+    )
     context.stage("prepare", f"核对行情可见时间和交易状态 · {len(instruments)} 只股票", 0)
     evidence, statuses = market_evidence(market)
     context.stage("factors", f"计算历史因子值 · {len(candidates)} 条公式", 1)
@@ -125,7 +138,7 @@ def execute_portfolio(context, execution):
     store = snapshot_result_store(context, frozen, plan)
     accounts = {}
     with TemporaryDirectory(prefix="qlib-", dir=root, ignore_cleanup_errors=True) as temporary:
-        names = {"fixed": "固定权重", "monthly": "按月调权", "weekly": "按周调权"}
+        names = {"daily": "按日调权", "fixed": "固定权重", "monthly": "按月调权", "weekly": "按周调权"}
         for index, frequency in enumerate(requested.variants, 1):
             label = f"方案 {index}/{len(requested.variants)} · {names[frequency]}"
             context.stage("backtest", f"{label} · 构建调权日历", 2)
@@ -137,13 +150,23 @@ def execute_portfolio(context, execution):
                     frequency,
                     rules.window_sessions,
                     holdout_index=holdout,
+                    limits=limits if frequency != "fixed" else None,
                 )
             )
             progress = _counter(context, "backtest", f"{label} · 估计权重（含预热）", 2)
             total = len(schedule)
             if frequency != "fixed":
                 schedule = fit_weight_schedule(
-                    schedule, labels, history, exclusions, evidence, statuses, factors, rules
+                    schedule,
+                    labels,
+                    history,
+                    exclusions,
+                    evidence,
+                    statuses,
+                    factors,
+                    rules,
+                    limits=limits,
+                    compact=True,
                 )
             active, warmup, receipts = [], [], []
             for number, fitted in enumerate(schedule, 1):
@@ -266,6 +289,7 @@ def execute_portfolio(context, execution):
             "accounts": accounts,
             "candidate_ids": requested.candidate_ids,
             "rules": asdict(rules),
+            "limits": {key: limits[alias] for key, alias in aliases.items()},
             "backtest": requested.backtest.model_dump(),
         },
     )

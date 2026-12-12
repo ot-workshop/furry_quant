@@ -257,6 +257,7 @@ class ResearchConfig:
     neutralization: NeutralizationConfig = field(default_factory=NeutralizationConfig)
     # Pinned financial statements; required when any selected factor is fundamental.
     financials: FinancialBinding | None = None
+    allocation: dict | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.data, DataConfig):

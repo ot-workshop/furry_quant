@@ -8,12 +8,14 @@ import pytest
 
 from finance_quant.application.research_requests import pin_displayed_financials
 from finance_quant.data.financials import FinancialStore
+from finance_quant.research.allocation import SectionAllocation, allocation_config
 from finance_quant.research.dynamic_weights import (
     WeightRules,
     month_schedule,
     project_weights,
     rank_ics,
     train_schedule,
+    weight_schedule,
     weighted_statistics,
 )
 from finance_quant.research.registry import FactorConfig, FactorSpec
@@ -155,3 +157,77 @@ def test_missing_version_cannot_submit_a_required_financial_factor(tmp_path):
     factors = FactorConfig((FactorSpec("momentum", 0.5, 10), FactorSpec("value", 0.5, missing_policy="exclude")))
     with pytest.raises(ValueError, match="需要财务数据"):
         pin_displayed_financials(factors, tmp_path, None)
+
+
+def test_mixed_clocks_follow_first_exchange_session_and_lock_other_factors():
+    dates = pd.DatetimeIndex(
+        ["2025-01-22", "2025-01-23", "2025-01-24", "2025-01-27", "2025-02-05", "2025-02-06", "2025-02-10"]
+    )
+    static = {"a": 0.3, "b": 0.4, "c": 0.3}
+    limits = {"a": {"frequency": "daily", "maximum": 0.36}, "b": {"minimum": 0.32}, "c": {"frequency": "monthly"}}
+    config = allocation_config({"limits": limits}, static, "2025-01-24", "2025-02-10")
+    periods = weight_schedule(dates, 2, 6, 30, frequency="weekly", limits=config["limits"])
+    assert [p["due"] for p in periods] == [list(static), ["a", "b"], list(static), ["a"], ["a", "b"]]
+    for row in periods:
+        result = project_weights(
+            {"a": 1.0, "b": 0.0, "c": 0.0}, static, 1.0, 0.1, limits=config["limits"], due=row["due"]
+        )
+        assert sum(result.values()) == pytest.approx(1)
+        assert result["a"] <= 0.36 and result["b"] >= 0.32
+        for key in static.keys() - set(row["due"]):
+            assert result[key] == static[key]
+        if len(row["due"]) == 1:
+            assert result == static
+    assert result == pytest.approx({"a": 0.36, "b": 0.34, "c": 0.30})
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"frequency": "quarterly"},
+        {"frequency": "2d"},
+        {"limits": {"a": {}}},
+        {"limits": {"a": {"minimum": 0.6}, "b": {}}},
+        {"limits": {"a": {}, "b": {"maximum": 0.4}}},
+        {"limits": {"a": {}, "b": {"frequency": "quarterly"}}},
+        {"limits": {"a": {}, "b": {"maximum": True}}},
+        {"holding_sessions": 70},
+        {"rules": {"maximum_change": -1}},
+    ],
+)
+def test_reject_unknown_infeasible_or_stale_factor_constraints(bad):
+    with pytest.raises(ValueError):
+        allocation_config(bad, {"a": 0.5, "b": 0.5}, "2024-01-01", "2024-12-31")
+
+
+def test_streamed_daily_weights_ignore_holdout_quotes_and_match_full_estimator(training_market):
+    sessions, market = training_market
+    factors = FactorConfig((FactorSpec("momentum", 0.5, 10), FactorSpec("volatility", 0.5, 8)))
+    start, end, holdout = "2023-11-01", "2024-01-31", "2023-12-01"
+    policy = allocation_config(
+        {"frequency": "daily", "rules": {"window_sessions": 30, "minimum_common_days": 10}, "holdout_start": holdout},
+        factors.weights,
+        start,
+        end,
+    )
+    binding = {"policy": policy, "start": start, "end": end}
+
+    def run(quotes):
+        stream = SectionAllocation(quotes, sessions, factors, binding, {"is_synthetic": True})
+        history, _, batch = train_schedule(
+            quotes, sessions, factors, None, stream.schedule, 1, WeightRules(**policy["rules"])
+        )
+        for d in sessions.strftime("%Y-%m-%d"):
+            stream.advance(d)
+            stream.record(d, [history[d, i] for i in quotes.instrument.unique() if (d, i) in history])
+        assert len(stream.receipts) == len(batch)
+        for actual, expected in zip(stream.receipts, batch, strict=True):
+            assert actual["weights"] == pytest.approx(expected["weights"])
+            assert actual["valid_signal_days"] == expected["valid_signal_days"]
+            assert actual["training_evidence_cutoff_at"][:10] < holdout
+        return stream.receipts
+
+    changed = market.copy()
+    mask = changed.date.ge(holdout)
+    changed.loc[mask, "open"] *= np.random.default_rng(62).uniform(0.5, 1.5, mask.sum())
+    assert run(market) == run(changed)

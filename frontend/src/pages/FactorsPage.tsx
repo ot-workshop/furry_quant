@@ -561,7 +561,7 @@ function FactorBreakdown({
               title: "权重",
               align: "right",
               render: (_, { key }) =>
-                formatPercent(metadata?.weights?.[key], 0),
+                formatPercent(metadata?.weights?.[key], 2),
             },
             {
               title: "贡献",

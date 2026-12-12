@@ -1,10 +1,16 @@
 """Create the deterministic local monthly factor weights fixture."""
 
 import argparse
+import json
 from pathlib import Path
 
-from finance_quant.application.monthly_weights_sample import SCENARIOS
+import pandas as pd
+
+from finance_quant.application.monthly_weights_sample import SCENARIOS, SNAPSHOT_LEAF
 from finance_quant.application.monthly_weights_sample import create_fixture as create_fixture
+from finance_quant.data.managed import atomic_json, coverage_report
+from finance_quant.data.market import write_market_snapshot_files
+from finance_quant.data.shared_market import validation_counts
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -13,3 +19,48 @@ if __name__ == "__main__":
     args = parser.parse_args()
     data, request = create_fixture(args.directory, args.scenario)
     print(f"data root: {data}\nplan request: {request}")
+
+
+def published_fixed_pool(tmp_path, data):
+    fixture_root, _ = create_fixture(tmp_path / "fixed-pool-fixture")
+    # The prices are deterministic test inputs. Use the published historical
+    # snapshot contract to exercise the real-data branch without a vendor call.
+    destination = data / "research" / "downloads" / "archive" / "snapshots" / "a-share-history"
+    destination.parent.mkdir(parents=True)
+    (fixture_root / SNAPSHOT_LEAF).rename(destination)
+    manifest_path = destination / "manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    market = pd.read_parquet(destination / "market.parquet")
+    benchmark = pd.read_parquet(destination / "benchmark.parquet")
+    calendar = pd.read_parquet(destination / "calendar.parquet")
+    # The monthly-weight fixture has one intentionally unknown suspension status.
+    market["is_suspended"] = False
+    market["pre_close"] = market.groupby("instrument").close.shift().fillna(market.close)
+    market["change"] = market.close / market.pre_close - 1
+    market["pe_ttm"] = float("nan")
+    for field in ("price", "adjustment", "valuation", "limit"):
+        market[f"{field}_source"] = "tushare"
+    market["validation_level"] = "single_source_passed"
+    market["reviewed_unbounded_session"] = False
+    coverage = coverage_report(
+        market,
+        benchmark,
+        pd.DatetimeIndex(calendar.date),
+        manifest["codes"],
+        manifest["benchmark"],
+        validated_shared=True,
+    )
+    assert coverage["status"] == "complete"
+    manifest.update(
+        id="a-share-history",
+        schema_version="market-v4-shared",
+        source="official_tushare_shared",
+        is_synthetic=False,
+        trading_days=len(calendar),
+        coverage=coverage,
+        validation_counts=validation_counts(market),
+        files=write_market_snapshot_files(destination, market, benchmark, calendar),
+    )
+    atomic_json(manifest_path, manifest)
+
+    return manifest_path, manifest

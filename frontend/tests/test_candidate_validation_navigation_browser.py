@@ -29,7 +29,7 @@ from finance_quant.application.task_worker import run_task  # noqa: E402
 from finance_quant.data.market import freeze_market_snapshot  # noqa: E402
 from finance_quant.persistence.results import PgResultStore  # noqa: E402
 from finance_quant.persistence.tasks import PgTaskStore  # noqa: E402
-from support.monthly_weights_fixture import create_fixture  # noqa: E402
+from support.monthly_weights_fixture import create_fixture, published_fixed_pool  # noqa: E402
 
 pytest_plugins = ("test_forward_registration_browser", "test_postgres_runtime")
 pytestmark = pytest.mark.skipif(os.environ.get("FINANCE_QUANT_TEST_POSTGRES") != "1", reason="isolated PostgreSQL")
@@ -475,4 +475,72 @@ def test_reselect_from_candidates_tracks_new_job_and_preserves_source(engine, br
         expect(page).to_have_url(f"{origin}/factor-research/candidates/{identifier}")
         assert read(folder(runs, identifier) / "model.json")["selected_ids"] == [formula_id]
         assert read(folder(runs, model_id) / "model.json")["selected_ids"] == []
+        assert not errors
+
+
+def test_ordinary_allocation_form_submission_receipts_and_reuse(engine, browser, tmp_path):
+    data, runs = tmp_path / "data", tmp_path / "runs"
+    published_fixed_pool(tmp_path, data)
+    queue = PgTaskStore(runs, engine=engine)
+    store = PgResultStore(runs, engine=engine, storage_root=tmp_path)
+    with (
+        serve(engine, tmp_path, data_root=data) as origin,
+        browser.new_context(viewport={"width": 1520, "height": 1080}) as context,
+    ):
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(f"{origin}/research/new")
+        expect(page.get_by_text("固定权重", exact=True).first).to_be_visible()
+        expect(page.get_by_text("动态权重对照", exact=True)).to_have_count(0)
+        expect(page.get_by_text("月度动态权重（合成试验）", exact=True)).to_have_count(0)
+        page.get_by_text("动态权重", exact=True).first.click()
+        expect(page.get_by_text("单次最大变动", exact=True)).to_be_visible()
+        lower = page.locator('input[aria-label$="下限"]').first
+        lower.fill("95")
+        lower.press("Tab")
+        submit = page.get_by_role("button", name="提交研究")
+        expect(submit).to_be_disabled()
+        lower.fill("15")
+        lower.press("Tab")
+        step = page.get_by_label("单次最大变动", exact=True)
+        step.fill("5")
+        step.press("Tab")
+        page.locator('[aria-label="统一调权周期"]').get_by_text("每日", exact=True).click()
+        page.locator('[aria-label$="调权周期"]').last.get_by_text("每月", exact=True).click()
+        expect(submit).to_be_enabled()
+        step.evaluate("element=>element.scrollIntoView({block:'center'})")
+        page.screenshot(path=tmp_path / "allocation-config.png", animations="disabled")
+        with page.expect_response(
+            lambda r: r.request.method == "POST" and r.url.endswith("/research/tasks")
+        ) as response:
+            submit.click()
+        created = response.value
+        assert created.status == 202, created.text()
+        task_id = created.json()["id"]
+        policy = created.json()["request"]["allocation"]
+        assert policy["frequency"] == "daily" and policy["rules"]["maximum_change"] == 0.05
+        assert any(limit.get("frequency") == "monthly" for limit in policy["limits"].values())
+        assert any(limit["minimum"] == 0.15 for limit in policy["limits"].values())
+        assert queue.claim(worker_id="allocation-browser-test") == task_id
+        run_task(runs, data, task_id, task_store=queue, result_store_factory=lambda *_: store, storage_root=tmp_path)
+        task = queue.get(task_id)
+        assert task["status"] == "succeeded", task.get("error")
+        account_id = task["result"]["backtest_run_id"]
+        account = store.get("backtests", account_id)
+        periods = account["metadata"]["allocation"]["periods"]
+        assert account["trades"] and len(periods) > 8
+        page.goto(f"{origin}/backtests/{account_id}")
+        expect(page.get_by_role("img", name="各期因子权重")).to_be_visible()
+        expect(page.get_by_role("cell", name=periods[0]["first_execution"], exact=True).first).to_be_visible()
+        page.locator(".ant-table-row-expand-icon").first.click()
+        expect(page.get_by_text("Rank IC 均值", exact=True).first).to_be_visible()
+        page.screenshot(path=tmp_path / "allocation-result.png", animations="disabled")
+        page.goto(f"{origin}/research/new?from={task_id}")
+        expect(page.get_by_text("已载入任务", exact=False).first).to_be_visible()
+        expect(step).to_have_value("5.00")
+        expect(lower).to_have_value("15.00")
+        page.get_by_text("固定权重", exact=True).first.click()
+        expect(step).to_have_count(0)
+        expect(submit).to_be_enabled()
         assert not errors

@@ -102,6 +102,7 @@ def factor_metadata(result: dict) -> dict:
     if metadata.get("source_label") and isinstance(name := metadata.get("name"), str):
         metadata["name"] = factor_source_name(name, metadata)
     metadata.pop("industry_coverage_by_date", None)
+    metadata.pop("allocation", None)
     if result.get("tables"):
         for key in [
             "membership_by_execution_date",

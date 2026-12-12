@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from filelock import FileLock, Timeout
 
 from finance_quant.application.factor_workflow import (
+    allocation_binding,
     fingerprint,
     load_configured_snapshot,
     publish_factor_run,
@@ -29,6 +30,8 @@ def evaluate_configured(config, *, result_store=None, frozen_snapshot=None, repl
         config.neutralization,
         result_store=result_store,
         financials=config.financials,
+        allocation=allocation_binding(config),
+        sessions=calendar.loc[calendar.is_open, "date"],
         frozen_snapshot=frozen_snapshot,
     )
     provenance = {

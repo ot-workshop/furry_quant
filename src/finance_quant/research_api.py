@@ -15,7 +15,6 @@ from finance_quant.application import backup_jobs, data_updates, financial_downl
 from finance_quant.application import market_download as downloads
 from finance_quant.application.factor_coverage import factor_coverage
 from finance_quant.application.market_download import shared_root, status
-from finance_quant.application.monthly_weights_sample import sample_option
 from finance_quant.application.research_requests import research_options
 from finance_quant.data.financials import financial_root
 from finance_quant.data.industries import industry_root
@@ -37,8 +36,12 @@ def research_router(service, *, result_store=None):
         result = research_options(service.data_root, service.runs_root)
         return {
             **result,
-            "monthly_weights": sample_option(service.data_root),
-            "dynamic_weights": {"rules": asdict(WeightRules()), "holding_sessions": 1},
+            "allocation": {
+                "frequency": "weekly",
+                "rules": asdict(WeightRules(maximum_weight=1.0)),
+                "holding_sessions": 1,
+                "limits": {},
+            },
         }
 
     @router.post("/factor-coverage")
