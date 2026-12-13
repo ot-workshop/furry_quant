@@ -13,10 +13,12 @@ from playwright.sync_api import expect
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "tests" / "integration")]
 
-from test_formula_library_postgres import ORIGINAL, URL  # noqa: E402
+from test_dynamic_experiments import pool  # noqa: E402
+from test_formula_library_postgres import ORIGINAL, URL, post, ready  # noqa: E402
 from test_formula_library_postgres import library as library  # noqa: E402
 from test_forward_registration_browser import activate, screen, serve  # noqa: E402
 from test_forward_registration_browser import browser as browser  # noqa: E402
+from test_mixed_research_postgres import mixed as mixed  # noqa: E402
 from test_postgres_runtime import engine as engine  # noqa: E402
 
 from finance_quant.persistence.maintenance import write_gate  # noqa: E402
@@ -390,3 +392,46 @@ def test_formula_library_read_only_view(engine, library, tmp_path, browser):
             expect(button(page, label)).to_be_disabled()
         expect(button(page, "校验表达式")).to_be_enabled()
         screen(page, "read-only-390")
+
+
+@pytest.mark.parametrize(
+    "mode, label, width", [("index_warehouse", "沪深300历史成分", 1440), ("market_warehouse", "全市场", 390)]
+)
+def test_saved_formula_enters_warehouse_research(engine, mixed, tmp_path, browser, mode, label, width):
+    client, _, store, execute, _, source, _ = mixed
+    data, _, document = pool(tmp_path, mode, 7)
+    with (
+        serve(engine, tmp_path, data_root=data) as origin,
+        browser.new_context(viewport={"width": width, "height": 900}, reduced_motion="reduce") as context,
+    ):
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.set_default_timeout(8500)
+        page.goto(origin + "/formulas/" + source["id"])
+        page.get_by_text("用此公式新建研究", exact=True).click()
+        handoff = origin + "/research/new?formula=" + source["id"] + ".1"
+        expect(page).to_have_url(handoff)
+        page.get_by_text(label, exact=True).first.click()
+        expect(page.get_by_text(source["name"] + " · 第 1 版", exact=True).first).to_be_visible()
+        expect(page.locator(".saved-factor-select")).to_be_visible()
+        submit = page.get_by_role("button", name="提交研究")
+        expect(submit).to_be_enabled()
+        screen(page, mode + "-saved-formula")
+        task_id = queued(page, submit.click, "/research/tasks")
+        task = execute(task_id)
+        assert task["status"] == "succeeded", task.get("error")
+        assert task["request"]["data"]["mode"] == mode
+        assert task["request"]["data"]["warehouse_id"] == document["data"]["warehouse_id"]
+        (factor,) = task["request"]["factors"]
+        assert factor["saved_formula"]["formula_id"] == source["formula_id"] and factor["weight"] == 1
+        assert store.get("backtests", task["result"]["backtest_run_id"])["trades"]
+        page.goto(origin + "/backtests/" + task["result"]["backtest_run_id"])
+        page.get_by_text("用此配置新建研究", exact=True).click()
+        expect(page.get_by_text(source["name"] + " · 第 1 版", exact=True).first).to_be_visible()
+        expect(page.get_by_role("radio", name=label, exact=True)).to_be_checked()
+        ready(post(client, f"/{source['id']}/remove", {"revision": 1}, "retire-before-handoff"))
+        page.goto(handoff)
+        expect(page.get_by_text("所选公式已更新或删除", exact=False)).to_be_visible()
+        expect(page.get_by_role("button", name="提交研究")).to_have_count(0)
+        assert not errors

@@ -25,6 +25,7 @@
 | 公式入库与发现来源 | [`require_variable_expression`](../src/finance_quant/research/factor_expression.py)、[`revision_document`](../src/finance_quant/application/formula_library.py)、[`publish_revision`](../src/finance_quant/persistence/formula_library.py)、[`formula_history`](../src/finance_quant/persistence/formula_library.py) | 已有表达式复用活动版本。发现来源单独登记。训练候选由服务端读取并核对冻结身份，未入选者只能作为探索候选导入。 |
 | 研究可用范围 | [`pool_capabilities`](../src/finance_quant/application/research_requests.py)、[`validate_allocation_scope`](../src/finance_quant/application/research_requests.py)、[`validate_expression_fields`](../src/finance_quant/application/research_requests.py) | 公式混选与提前调权分别判断。研究和方案比较共用交易、评估和参考版本检查。 |
 | 从回测恢复配置 | [`research_sources`](../src/finance_quant/application/mixed_research.py)、[表单还原](../frontend/src/research/form.ts)、[候选转研究](../frontend/src/research/trainingDraft.ts) | 按当前回测编号找原任务和实际方案分段。多条来源由用户选择。单因子验证从冻结名单带入。 |
+| 公式用于历史股票池 | [公式库入口](../frontend/src/pages/FormulaLibraryPage.tsx)、[研究表单](../frontend/src/pages/ResearchNewPage.tsx)、[`submit_mixed_research`](../src/finance_quant/application/mixed_research.py)、[`read_bound_factors`](../src/finance_quant/application/mixed_research.py)、[`prepare_warehouse`](../src/finance_quant/application/task_context.py)、[`load_research_input`](../src/finance_quant/application/historical_workflow.py) | 提交时核对公式和数据版本，执行时核对公开引用和私有表达式。三个研究入口共用历史行情、预热、调入调出及正式账户。 |
 | 方案的公式绑定 | [`submit_formula_experiment`](../src/finance_quant/application/mixed_research.py)、[`bound_candidates_for_task`](../src/finance_quant/application/mixed_research.py)、[`public_factors`](../src/finance_quant/application/mixed_research.py) | 复用单账户的公式版本校验、提交锁和幂等协议。执行只从入队时的私有记录还原，不信任页面传入的表达式。 |
 | 研究中的动态权重 | [`allocation_config`](../src/finance_quant/research/allocation.py)、[`SectionAllocation`](../src/finance_quant/research/allocation.py)、[`account_allocation`](../src/finance_quant/research/allocation.py)、[`signal_history_start`](../src/finance_quant/data/pool_inputs.py) | 新建研究沿用普通研究任务和单一 Qlib 账户。按当日入选截面将各期权重应用于评分、贡献和排名，预热不延长回测。 |
 | 因子权重约束 | [`parse_limits`](../src/finance_quant/research/dynamic_weights.py)、[`project_weights`](../src/finance_quant/research/dynamic_weights.py)、[`signal_visibility`](../src/finance_quant/research/dynamic_weights.py) | 普通研究与方案比较共享可见时点、因子级日周月周期、未到期锁定、上下限和单次变动限制。 |
@@ -57,6 +58,7 @@
 ## 如何验收
 
 - 改动公式或交易口径时运行[快速与标准账户对照](../tests/test_alpha_lab_account_parity.py)和[训练回归](../tests/test_conditioned_alpha.py)。当前对照仅证明所测样例，历史复杂公式仍需单独复核。
+- 改动股票池与已保存公式时运行[仓库公式对照](../tests/integration/test_warehouse_formulas_postgres.py)和[公式库跨页测试](../frontend/tests/test_formula_library_browser.py)。核对成分变化、停牌退出、财报可见时点、共同样本、固定与动态权重及扣费净值。
 - 改动训练到公式入库的任一步时运行[跨模块集成](../tests/integration/test_alpha_lab_workflow.py)。它使用隔离 PostgreSQL、CPU 小批训练和真实 Qlib，测试数据为合成行情。
 - 改动导航时运行[任务动作测试](../frontend/tests/task-actions.test.mjs)和[候选详情与回测浏览器测试](../frontend/tests/test_candidate_validation_navigation_browser.py)。具体环境见[测试指南](testing.md)。
 - 直接依赖由 [import-linter 合约](../pyproject.toml)约束。四条规则均无豁免。研究评估通过 [Qlib 适配器](../src/finance_quant/integrations/qlib_metrics.py) 计算 IC。不同名称实现相同算法或间接绕路仍需评审和对照测试。

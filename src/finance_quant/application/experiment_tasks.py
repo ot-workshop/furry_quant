@@ -413,7 +413,9 @@ def run_experiment_task(context, request: dict, execution: dict) -> dict:
         and data.get("mode") == "market_warehouse"
         and data.get("codes") is not None
     ):
-        projection = check_market_projection(context.data_root, data, validate_experiment_document(request))
+        projection = check_market_projection(
+            context.data_root, data, validate_experiment_document(request, bound_factors=bindings)
+        )
     request, execution = validate_experiment_inputs(
         request,
         context.data_root,
@@ -509,7 +511,11 @@ def run_experiment_task(context, request: dict, execution: dict) -> dict:
         comparison_sample=comparison_sample,
         frozen_snapshot=projected,
         comparison_source=comparison_source,
-        frozen_dataset_id=execution.get("frozen_dataset_id"),
+        frozen_dataset_id=(
+            dataset_record["id"]
+            if bindings and execution["mode"] != "snapshot" and dataset_record
+            else execution.get("frozen_dataset_id")
+        ),
     )
     result = {
         "experiment_run_id": completed["run_id"],

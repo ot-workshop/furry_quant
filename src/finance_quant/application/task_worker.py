@@ -34,7 +34,7 @@ from finance_quant.application.formula_library import FORMULA_MODES, execute_for
 from finance_quant.application.formula_search import execute_search, search_failure_result
 from finance_quant.application.forward_score import run_forward_score
 from finance_quant.application.forward_verification import run_forward_verification
-from finance_quant.application.mixed_research import BOUND_FACTORS, read_bound_factors
+from finance_quant.application.mixed_research import read_bound_factors
 from finance_quant.application.real_workflow import run_configured
 from finance_quant.application.research_requests import request_config, validate_research_data
 from finance_quant.application.task_context import (
@@ -233,6 +233,7 @@ def run_task(
 
 
 def _run_historical(context: TaskContext, request: dict, execution: dict) -> dict:
+    bound_factors = read_bound_factors(request, execution)
     root, dataset_record = prepare_warehouse(context, request, execution)
     binding = financial_binding(execution, context.data_root)
     result_store = context.result_store_factory(dataset_record["id"] if dataset_record else None)
@@ -241,6 +242,9 @@ def _run_historical(context: TaskContext, request: dict, execution: dict) -> dic
         root,
         context.runs_root,
         expected_sha=execution["manifest_sha256"],
+        bound_factors=bound_factors,
+        references_frozen=bound_factors is not None,
+        frozen_dataset_id=dataset_record["id"] if bound_factors and dataset_record else None,
         stage=context.stage,
         result_store=result_store,
         financials=binding,
@@ -253,9 +257,9 @@ def _run_historical(context: TaskContext, request: dict, execution: dict) -> dic
 
 def _run_snapshot(context: TaskContext, request: dict, execution: dict) -> dict:
     context.stage("prepare", "准备所选股票池并检查预热数据", 0)
-    frozen = bound_factors = None
-    if BOUND_FACTORS in execution:
-        bound_factors = read_bound_factors(execution)
+    frozen = None
+    bound_factors = read_bound_factors(request, execution)
+    if bound_factors is not None:
         frozen, data, dataset_record = prepare_bound_snapshot(context, request, execution)
         market, _, calendar, manifest = frozen.inputs
     else:

@@ -44,6 +44,7 @@ function Page({
         <ResearchNewPage
           fromTask={route.search.get("from")}
           backtestId={route.search.get("backtest")}
+          formulaRef={route.search.get("formula")}
           marketVersion={route.search.get("market")}
           dynamicSnapshot={route.search.get("dynamic_snapshot")}
         />

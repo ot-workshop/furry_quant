@@ -32,7 +32,7 @@ export const DRAFT_KEY = "finance-quant.research-draft.v2";
 export const INDUSTRY_LEVELS: IndustryLevel[] = ["L1", "L2", "L3"];
 const SUPPORTED_CODE = /^(60\d{4}\.SH|(00|30)\d{4}\.SZ)$/;
 export const SAVED_FORMULA_SCOPE =
-  "已保存公式可用于受管固定股票池快照，支持逐日筛选。";
+  "请选择受管固定快照、沪深300历史成分或全市场行情仓库后再添加公式。";
 
 export interface FactorRow {
   /** Instance key: the factor name, or ``name_N`` for an additional window. */
@@ -294,6 +294,19 @@ export function poolCapabilities(form: FormState, options: ResearchOptions) {
       ? snapshotOf(options, form.snapshotId)
       : undefined;
   const fixed = Boolean(snapshot && snapshot.fixed_pool !== false);
+  const warehouse =
+    form.sourceMode === "index_warehouse"
+      ? options.historical_indices?.some((item) => item.id === form.warehouseId)
+      : form.sourceMode === "market_warehouse"
+        ? marketOption(options, form.marketWarehouseId)
+        : !snapshot &&
+          form.snapshotId &&
+          marketOption(options, form.snapshotId);
+  if (!fixed && !warehouse)
+    return {
+      saved_formulas: SAVED_FORMULA_SCOPE,
+      early_allocation: "提前调权或提前冻结证据需要未筛选的固定股票池",
+    };
   const kind = !fixed
     ? "warehouse"
     : form.filtersEnabled
@@ -301,7 +314,7 @@ export function poolCapabilities(form: FormState, options: ResearchOptions) {
       : "snapshot";
   return (
     options.capabilities?.[kind] ?? {
-      saved_formulas: fixed ? null : SAVED_FORMULA_SCOPE,
+      saved_formulas: null,
       early_allocation:
         kind === "snapshot"
           ? null
@@ -332,13 +345,27 @@ export function financialCoverage(
       historicalOption(options, form.warehouseId)?.financial_coverage ?? null
     );
   }
-  return (
-    snapshotOf(options, form.snapshotId)?.financial_coverage ??
-    (form.snapshotId
-      ? marketOption(options, form.snapshotId)?.financial_coverage
-      : null) ??
-    null
-  );
+  const source =
+    snapshotOf(options, form.snapshotId) ??
+    (form.snapshotId ? marketOption(options, form.snapshotId) : undefined);
+  const coverage = source?.financial_coverage;
+  if (!coverage) return null;
+  const selected = new Set(form.codes);
+  if (coverage.covered_codes) {
+    return {
+      covered: coverage.covered_codes.filter((code) => selected.has(code))
+        .length,
+      total: selected.size,
+    };
+  }
+  // Full and empty datasets do not need a per-stock list. Older partial summaries
+  // cannot identify which stocks are missing and retain the original dataset count.
+  if (coverage.covered === 0 || coverage.covered === coverage.total)
+    return {
+      covered: coverage.covered ? selected.size : 0,
+      total: selected.size,
+    };
+  return coverage;
 }
 
 export const FINANCIAL_VERSION_REQUIRED =
@@ -1032,6 +1059,7 @@ export function buildRequest(
     factor.saved_formula ? [factor.saved_formula] : [],
   );
   const capabilities = poolCapabilities(form, options);
+  const coverage = financialCoverage(form, options);
   if (saved.length) {
     if (capabilities.saved_formulas) errors.push(capabilities.saved_formulas);
     else if (!currentFormulas) errors.push("请先加载已保存公式列表。");
@@ -1049,16 +1077,18 @@ export function buildRequest(
       errors.push("请选择当前有效的已保存公式版本后再提交。");
     if (new Set(saved.map((item) => item.formula_id)).size !== saved.length)
       errors.push("同一表达式不能重复加入同一方案。");
-    const snapshot = snapshotOf(options, form.snapshotId);
+    const snapshot =
+      data?.mode === "snapshot" && data.snapshot_id
+        ? snapshotOf(options, data.snapshot_id)
+        : undefined;
     for (const item of saved) {
       const current = currentFormulas?.find(
         (f) => f.id === item.id && f.revision === item.revision,
       );
-      if (!current || !snapshot) continue;
+      if (!current) continue;
       if (
         current.financial_fields?.length &&
-        (!options.financial_data?.version ||
-          (financialCoverage(form, options)?.covered ?? 0) < 2)
+        (!options.financial_data?.version || (coverage?.covered ?? 0) < 2)
       )
         errors.push(
           item.name +
@@ -1069,14 +1099,13 @@ export function buildRequest(
       const missing = current.fields?.filter(
         (name) =>
           !current.financial_fields?.includes(name) &&
-          snapshot.market_fields &&
+          snapshot?.market_fields &&
           !snapshot.market_fields.includes(name),
       );
       if (missing?.length)
         errors.push(item.name + " 缺少行情字段 " + missing.join("、"));
     }
   }
-  const coverage = financialCoverage(form, options);
   const hasFinancialVersion = Boolean(options.financial_data?.version);
   if (
     hasFinancialVersion &&

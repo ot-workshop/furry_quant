@@ -274,10 +274,14 @@ def snapshot_registry(data_root: Path) -> dict:
 
 
 def pool_capabilities(mode, *, filtered=False, fixed=True):
-    """A null reason means supported. A filtered snapshot still supports bound expressions."""
+    """A null reason means supported. Only a plain fixed pool supports early evidence."""
     snapshot = mode == "snapshot" and fixed
     return {
-        "saved_formulas": None if snapshot else "已保存公式仅支持受管固定股票池快照",
+        "saved_formulas": (
+            None
+            if snapshot or mode in ("index_warehouse", "market_warehouse")
+            else "已保存公式需要受管固定快照、沪深300历史成分或全市场行情仓库"
+        ),
         "early_allocation": None if snapshot and not filtered else "提前调权或提前冻结证据需要未筛选的固定股票池",
     }
 
@@ -395,7 +399,7 @@ def research_options(
         "capabilities": {
             "snapshot": pool_capabilities("snapshot"),
             "filtered": pool_capabilities("snapshot", filtered=True),
-            "warehouse": pool_capabilities("warehouse"),
+            "warehouse": pool_capabilities("market_warehouse"),
             "financial_fields": None if financial else "当前没有已发布的财务版本",
             "industry": None if industry else "历史行业数据尚未准备，暂不能开启行业中性化。",
             "allocation": None,
@@ -482,7 +486,14 @@ def coverage_row(financial: dict | None, codes, data_root: Path) -> dict | None:
         manifest = FinancialStore(financial_root(data_root)).version(financial["version"])
     except (OSError, ValueError, KeyError):
         return {"covered": 0, "total": len(set(codes))}
-    return {"covered": len(covered_codes(manifest, codes)), "total": len(set(codes))}
+    covered = covered_codes(manifest, codes)
+    total = len(set(codes))
+    # A partially covered dataset needs per-stock membership for the custom stock selector.
+    return {
+        "covered": len(covered),
+        "total": total,
+        **({"covered_codes": covered} if 0 < len(covered) < total else {}),
+    }
 
 
 def builtin_factor(item) -> FactorSpec:
@@ -557,7 +568,7 @@ def validate_request(
         )
     obj = document["data"]
     if not isinstance(obj, dict) or obj.get("mode") not in {"snapshot", "index_warehouse", "market_warehouse"}:
-        raise ValueError("请选择数据集：固定股票池快照或沪深300历史成分仓库")
+        raise ValueError("请选择数据集：固定股票池快照、沪深300历史成分或全市场行情仓库")
     policy = financial_extra.get("allocation", {})
     validate_allocation_scope(obj, policy, backtest.start)
     if obj["mode"] == "market_warehouse":

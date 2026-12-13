@@ -62,8 +62,13 @@ def run_experiment(
     """
     # Round-trip even for in-process callers; dataclass construction cannot bypass validation.
     bound = {c.id: c.factors for c in plan.candidates if any(s.saved_formula for s in c.factors.specs)}
-    if bound and frozen_snapshot is None:
-        raise ValueError("已保存公式比较需要经过验证的冻结快照")
+    if bound:
+        mode = dynamic_request["data"]["mode"] if dynamic_request else "snapshot"
+        if mode in ("index_warehouse", "market_warehouse"):
+            if not expected_sha or not frozen_dataset_id or Path(config.data.root).name != frozen_dataset_id:
+                raise ValueError("已保存公式比较需要经过验证的冻结行情仓库")
+        elif frozen_snapshot is None:
+            raise ValueError("已保存公式比较需要经过验证的冻结快照")
     plan = ExperimentPlan.from_dict(plan.as_dict(), bound_factors=bound)
     if config.allocation:
         raise ValueError("请逐个候选方案配置动态权重，不可用账户配置覆盖比较计划")

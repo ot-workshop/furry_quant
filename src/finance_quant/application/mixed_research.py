@@ -1,4 +1,4 @@
-"""Bind saved expressions to ordinary fixed-pool research submissions."""
+"""Bind saved expressions to snapshot and warehouse research submissions."""
 
 from __future__ import annotations
 
@@ -92,6 +92,27 @@ def _require_formula_pool(data, *, fixed=True):
         raise ValueError(reason)
 
 
+def _formula_snapshot(data_root, data):
+    """Only fixed snapshots need eager file binding. Warehouse requests pin their manifest in validate_request."""
+    _require_formula_pool(data)
+    if data["mode"] != "snapshot":
+        return None
+    identifier = data.get("snapshot_id")
+    if not isinstance(identifier, str):
+        raise ValueError("请选择受管固定股票池快照")
+    path, manifest, digest = lookup_snapshot_meta(data_root, identifier)
+    _require_formula_pool(data, fixed=is_fixed_snapshot(manifest))
+    return load_frozen_snapshot(
+        data_root,
+        {
+            "snapshot_dir": path.as_posix(),
+            "data_version": identifier,
+            "manifest_sha256": digest,
+            "files": manifest["files"],
+        },
+    )
+
+
 def _submit(connection, service, document, key):
     store = service.store
     with connection.begin():
@@ -100,22 +121,7 @@ def _submit(connection, service, document, key):
             return replay
         factors, references = _bind_factors(connection, document["factors"])
 
-    data = document.get("data")
-    _require_formula_pool(data)
-    identifier = data.get("snapshot_id")
-    if not isinstance(identifier, str):
-        raise ValueError("请选择受管固定股票池快照")
-    path, manifest, digest = lookup_snapshot_meta(service.data_root, identifier)
-    _require_formula_pool(data, fixed=is_fixed_snapshot(manifest))
-    frozen = load_frozen_snapshot(
-        service.data_root,
-        {
-            "snapshot_dir": path.as_posix(),
-            "data_version": identifier,
-            "manifest_sha256": digest,
-            "files": manifest["files"],
-        },
-    )
+    frozen = _formula_snapshot(service.data_root, document.get("data"))
     request, execution = validate_request(
         document,
         service.data_root,
@@ -124,7 +130,8 @@ def _submit(connection, service, document, key):
         bound_factors=factors,
         defer_scoring=True,
     )
-    execution.update(frozen.binding())
+    if frozen is not None:
+        execution.update(frozen.binding())
     # JSONB may normalize numbers; keep the exact validated expression document.
     execution[BOUND_FACTORS] = json.dumps(factors.as_list(), ensure_ascii=False, allow_nan=False)
     request["factors"] = public_factors(factors)
@@ -219,8 +226,15 @@ def submit_mixed_research(service, document, key):
         raise TaskConflict(str(error)) from None
 
 
-def read_bound_factors(execution) -> FactorConfig:
-    return FactorConfig(tuple(FactorSpec(**item) for item in json.loads(execution[BOUND_FACTORS])))
+def read_bound_factors(request, execution) -> FactorConfig | None:
+    if BOUND_FACTORS not in execution:
+        if has_saved_formulas(request):
+            raise ValueError("排队任务缺少冻结公式，请重新提交")
+        return None
+    factors = FactorConfig(tuple(FactorSpec(**item) for item in json.loads(execution[BOUND_FACTORS])))
+    if request.get("factors") != public_factors(factors):
+        raise ValueError("排队任务与冻结公式不一致")
+    return factors
 
 
 def public_factors(config):

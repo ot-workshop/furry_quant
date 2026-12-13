@@ -201,6 +201,8 @@ export const paths = {
   reuseAccount: (runId: string) => `/research/new?backtest=${encode(runId)}`,
   newResearch: (fromTask?: string) =>
     `/research/new${fromTask ? `?from=${encode(fromTask)}` : ""}`,
+  researchFromFormula: (id: string, revision: number) =>
+    `${paths.newResearch()}?formula=${encode(id)}.${revision}`,
   formulas: (id?: string, revision?: number) =>
     `/formulas${id ? `/${encode(id)}` : ""}${revision ? `?revision=${revision}` : ""}`,
   formulaHelp: () => "/formulas/help",

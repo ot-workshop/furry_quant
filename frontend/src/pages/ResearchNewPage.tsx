@@ -12,7 +12,7 @@ import {
   exploratoryNotice,
   type TrainingDraft,
 } from "../research/trainingDraft";
-import { formulaApi } from "../api/formulas";
+import { formulaApi, type SavedFormula } from "../api/formulas";
 import {
   researchApi,
   type ResearchOptions,
@@ -35,6 +35,7 @@ import {
   dataRange,
   defaultForm,
   earliestStart,
+  factorRows,
   formFromRequest,
   mergeDraft,
   marketOption,
@@ -52,7 +53,7 @@ import {
   Loading,
   PageHeader,
 } from "../components/ui";
-import { useApiResource } from "../hooks/useApiResource";
+import { useApiResource, type ApiState } from "../hooks/useApiResource";
 import {
   AllocationSection,
   WeightMode,
@@ -61,16 +62,19 @@ import {
 export default function ResearchNewPage({
   fromTask,
   backtestId = null,
+  formulaRef = null,
   marketVersion = null,
   dynamicSnapshot = null,
 }: {
   fromTask: string | null;
   backtestId?: string | null;
+  formulaRef?: string | null;
   marketVersion?: string | null;
   dynamicSnapshot?: string | null;
 }) {
   const options = useApiResource((signal) => researchApi.options(signal), []);
   const training = useTrainingDraft(options.data);
+  const formulaCatalog = useApiResource(formulaApi.list, [formulaRef]);
   const [selection, setSelection] = useState<{
     id: string;
     index: number;
@@ -97,6 +101,35 @@ export default function ResearchNewPage({
     { discardUnavailableData: true },
   );
   let chosen: ResearchSource | undefined;
+  let saved: SavedFormula | undefined;
+  if (formulaRef !== null) {
+    if (
+      fromTask ||
+      backtestId ||
+      training.enabled ||
+      marketVersion ||
+      dynamicSnapshot
+    )
+      return <ErrorState message="研究来源冲突，请从公式库重新进入。" />;
+    if (formulaCatalog.error)
+      return (
+        <ErrorState
+          message={formulaCatalog.error}
+          onRetry={formulaCatalog.reload}
+        />
+      );
+    if (!formulaCatalog.data) return <Loading rows={8} />;
+    saved = formulaCatalog.data.items.find(
+      (item) => item.id + "." + item.revision === formulaRef,
+    );
+    if (!saved)
+      return (
+        <ErrorState
+          message="所选公式已更新或删除，请从公式库重新选择版本。"
+          onRetry={formulaCatalog.reload}
+        />
+      );
+  }
   if (!training.enabled && (fromTask || backtestId)) {
     if (source.error)
       return <ErrorState message={source.error} onRetry={source.reload} />;
@@ -141,13 +174,16 @@ export default function ResearchNewPage({
       key={
         training.enabled
           ? training.query
-          : (backtestId ??
+          : (formulaRef ??
+            backtestId ??
             chosen?.task_id ??
             marketVersion ??
             dynamicSnapshot ??
             "draft")
       }
       training={training.data}
+      formulaCatalog={formulaCatalog}
+      saved={saved}
       options={options.data}
       source={chosen}
       marketVersion={marketVersion}
@@ -159,24 +195,38 @@ export default function ResearchNewPage({
 function ResearchForm({
   options: initialOptions,
   training,
+  formulaCatalog,
+  saved,
   source,
   marketVersion,
   dynamicSnapshot,
 }: {
   options: ResearchOptions;
   training: TrainingDraft | null;
+  formulaCatalog: ApiState<{ items: SavedFormula[] }>;
+  saved?: SavedFormula;
   source?: ResearchSource;
   marketVersion: string | null;
   dynamicSnapshot: string | null;
 }) {
   const { message } = App.useApp();
   const [options, setOptions] = useState(initialOptions);
-  const formulaCatalog = useApiResource(formulaApi.list, []);
   const restored = useMemo(
     () => (source ? formFromRequest(source.request, initialOptions) : null),
     [source, initialOptions],
   );
   const [form, setForm] = useState<FormState>(() => {
+    if (saved) {
+      const initial = defaultForm(options);
+      initial.name = ("公式研究 · " + saved.name).slice(0, 80);
+      initial.factors = factorRows(
+        [{ name: "manual_formula", weight: 1, saved_formula: saved }],
+        options.factor_definitions,
+      );
+      const earliest = earliestStart(initial, options);
+      if (earliest && initial.start < earliest) initial.start = earliest;
+      return initial;
+    }
     if (training) return training.form;
     if (restored) return restored.form;
     const draft = marketVersion ? null : readDraft();

@@ -113,6 +113,49 @@ test("filtered pools can mix saved formulas without silently discarding early al
   assert.equal(f.canMixSavedFormulas({...form,sourceMode:"index_warehouse"},opts),false);
 });
 
+test("warehouse formulas use the selected pool's history, financial coverage and version", () => {
+  const opts = options();
+  opts.snapshots[0].market_fields = ["close"];
+  const market = {
+    id: "market-a", codes_count: 3, codes: opts.defaults.data.codes, trading_dates: opts.snapshots[0].trading_dates,
+    start: "2025-01-02", data_start: "2025-01-02", end: "2025-06-30",
+    financial_coverage: { covered: 3, total: 3 },
+  };
+  const index = { ...market, id: "csi300-a" };
+  opts.historical_indices = [index];
+  opts.market_universes = [market];
+  const saved = { id: "saved-formula-warehouse", revision: 2, formula_id: "earnings", name: "利润市值比",
+    fields: ["total_mv", "ttm_net_profit"], financial_fields: ["ttm_net_profit"],
+    expression: "ttm_net_profit / total_mv", lookback: 2, source: "manual" };
+  const base = { ...f.defaultForm(opts), filtersEnabled:false, factors: [f.savedFormulaRow(saved, 100)] };
+  for (const state of [
+    { ...base, sourceMode: "index_warehouse" },
+    { ...base, sourceMode: "market_warehouse" },
+    { ...base, snapshotId: market.id },
+  ]) {
+    assert.ok(f.canMixSavedFormulas(state, opts));
+    assert.match(f.poolCapabilities(state, opts).early_allocation, /提前调权/);
+    const result = f.buildRequest(state, opts, [saved]);
+    assert.deepEqual(result.errors, []);
+    assert.equal(result.request.data.warehouse_id, state.sourceMode === "index_warehouse" ? index.id : market.id);
+    assert.equal(result.request.financial_version, opts.financial_data.version);
+    assert.equal(result.request.factors[0].saved_formula.revision, 2);
+    const restored = f.formFromRequest(result.request, opts);
+    assert.deepEqual(restored.warnings, []);
+    assert.deepEqual(f.buildRequest(restored.form, opts, [saved]).request.data, result.request.data);
+    assert.match(f.buildRequest(state, { ...opts, financial_data: null }, [saved]).errors.join(), /财务/);
+  }
+  market.financial_coverage = { covered: 2, total: 3, covered_codes: market.codes.slice(0, 2) };
+  const subset = { ...base, snapshotId: market.id, codes: market.codes.slice(1) };
+  assert.deepEqual(f.financialCoverage(subset, opts), { covered: 1, total: 2 });
+  assert.match(f.buildRequest(subset, opts, [saved]).errors.join(), /财务数据须覆盖/);
+  assert.deepEqual(f.buildRequest({ ...subset, codes: market.codes.slice(0, 2) }, opts, [saved]).errors, []);
+  index.financial_coverage = { covered: 1, total: 3 };
+  assert.match(f.buildRequest({ ...base, sourceMode: "index_warehouse" }, opts, [saved]).errors.join(), /财务/);
+  assert.equal(f.canMixSavedFormulas({ ...base, warehouseId: "gone", sourceMode: "index_warehouse" }, opts), false);
+  assert.match(f.buildRequest(base, opts, [saved]).errors.join(), /缺少行情字段 total_mv/);
+});
+
 test("preserve rates, refuse stale formula identity and show missing snapshot fields",()=>{
   const opts=options();
   opts.snapshots[0].market_fields=["close"];

@@ -213,7 +213,8 @@ def test_research_capabilities_match_filtered_submission(mixed):
     caps = options["capabilities"]
     assert caps["snapshot"]["early_allocation"] is None
     assert caps["filtered"]["saved_formulas"] is None
-    assert caps["warehouse"]["saved_formulas"]
+    assert caps["warehouse"]["saved_formulas"] is None
+    assert caps["warehouse"]["early_allocation"] == caps["filtered"]["early_allocation"]
     request["data"]["filters"] = {"boards": ["main"], "exclude_st": False, "min_listing_days": 0}
     request["allocation"] = {"frequency": "weekly", "weight_start": "2025-03-03", "rules": {"minimum_common_stocks": 2}}
     rejected = submit(client, request, "early-filtered")

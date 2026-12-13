@@ -73,6 +73,7 @@ export interface FactorDefinition {
 }
 
 export interface FinancialCoverage {
+  covered_codes?: string[];
   covered: number;
   total: number;
 }
