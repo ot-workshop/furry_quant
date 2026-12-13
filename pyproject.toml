@@ -39,6 +39,7 @@ packages = ["src/finance_quant"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 
 [tool.importlinter]
 root_package = "finance_quant"
