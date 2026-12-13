@@ -71,7 +71,22 @@ export default function FormulaLibraryPage({
   );
   const health = useApiResource(formulaApi.health, []);
   const options = useApiResource(researchApi.options, []);
-  const versions = history.data?.versions ?? [];
+  // A successful edit already contains the immutable revision. The list and
+  // history refresh independently, so neither should roll the editor back.
+  const [confirmed, setConfirmed] = useState<SavedFormula[]>([]);
+  const savedHead = confirmed[0];
+  const fetched = history.data?.versions ?? [];
+  const versions =
+    fetched[0] &&
+    savedHead?.id === fetched[0].id &&
+    savedHead.revision > fetched[0].revision
+      ? confirmed
+      : fetched;
+  const items = library.data?.items.map((item) =>
+    savedHead?.id === item.id && savedHead.revision > item.revision
+      ? savedHead
+      : item,
+  );
   const latest = versions[0];
   const selected = revision
     ? versions.find((entry) => String(entry.revision) === revision)
@@ -79,7 +94,15 @@ export default function FormulaLibraryPage({
   const samples = (options.data?.snapshots ?? []).filter(
     (snapshot) => snapshot.codes.length >= 2 && snapshot.fixed_pool !== false,
   );
-  const refresh = () => {
+  const refresh = (saved?: SavedFormula) => {
+    if (
+      saved &&
+      saved.id === id &&
+      latest &&
+      saved.revision === latest.revision + 1
+    ) {
+      setConfirmed([saved, ...versions]);
+    }
     history.reload();
     library.reload();
   };
@@ -156,7 +179,7 @@ export default function FormulaLibraryPage({
               <p className="formula-muted">保存后，公式会出现在这里。</p>
             ) : null}
             <ul className="formula-list">
-              {library.data?.items.map((entry) => (
+              {items?.map((entry) => (
                 <li key={entry.id}>
                   <AppLink
                     to={paths.formulas(entry.id)}
@@ -196,7 +219,7 @@ function FormulaEditor({
   readOnly: boolean;
   draft?: DraftDescription;
   focusRequest: RefObject<EditorFocus | null>;
-  refresh: () => void;
+  refresh: (saved?: SavedFormula) => void;
 }) {
   const editable =
     !latest?.removed && (!entry || entry.revision === latest?.revision);
@@ -362,7 +385,7 @@ function FormulaEditor({
         revision: saved.revision,
         target: "heading",
       };
-      refresh();
+      refresh(saved);
       navigate(paths.formulas(saved.id));
     });
   const remove = () =>
@@ -426,6 +449,7 @@ function FormulaEditor({
                 id="formula-version"
                 className="formula-select"
                 virtual={false}
+                disabled={busy === "save"}
                 value={entry.revision}
                 onChange={(value) => {
                   focusRequest.current = {
@@ -690,7 +714,7 @@ function FormulaEditor({
                 error.includes("财务版本") ? (
                   <Button onClick={sampleState.reload}>刷新财务版本</Button>
                 ) : entry ? (
-                  <Button onClick={refresh}>刷新版本</Button>
+                  <Button onClick={() => refresh()}>刷新版本</Button>
                 ) : undefined
               }
             />

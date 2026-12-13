@@ -237,7 +237,7 @@ def test_formula_library_primary_paths(engine, library, tmp_path, browser, width
             expect(page.get_by_role("link", name="查看回测")).to_be_visible()
         expression.fill("rolling_mean(close, 2)")
         activate(page, button(page, "保存修改"), mobile)
-        expect(page.get_by_text("第 2 版", exact=True).first).to_be_visible()
+        expect(page.locator(".formula-version-row").get_by_text("第 2 版", exact=True)).to_be_visible()
         versions = client.get(f"{URL}/{entry}").json()["versions"]
         assert [version["revision"] for version in versions] == [2, 1]
         assert versions[0]["formula_id"] != versions[1]["formula_id"]
@@ -311,6 +311,47 @@ def test_formula_library_primary_paths(engine, library, tmp_path, browser, width
         assert errors == []
 
 
+def test_formula_switch_while_edited_history_is_pending(engine, library, tmp_path, browser):
+    client, *_ = library
+    original = ready(post(client, "", ORIGINAL, "before-delayed-history"), 201)
+    identifier = original["id"]
+    with (
+        serve(engine, tmp_path, data_root=tmp_path / "data") as origin,
+        browser.new_context(viewport={"width": 1440, "height": 900}, reduced_motion="reduce") as context,
+    ):
+        page = context.new_page()
+        page.set_default_timeout(8000)
+        saved_url = f"{origin}/formulas/{identifier}"
+        history_url = f"{origin}{URL}/{identifier}"
+        page.goto(saved_url)
+        expression = page.get_by_role("textbox", name="表达式", exact=True)
+        expect(expression).to_have_value(ORIGINAL["expression"])
+        # Reproduce the fast list / slow history order without mocking the saved revisions.
+        pending = []
+        page.route(history_url, lambda route: pending.append(route), times=1)
+        expression.fill("rolling_mean(close, 2)")
+        with page.expect_request(history_url):
+            button(page, "保存修改").click()
+        expect(page.locator(".formula-list").get_by_text("第 2 版", exact=True)).to_be_visible()
+        expect(page.locator(".formula-version-row").get_by_text("第 2 版", exact=True)).to_be_visible()
+        expect(button(page, "保存修改")).to_be_disabled()
+        page.get_by_role("combobox", name="保存版本").click()
+        old = page.get_by_role("option", name="第 1 版", exact=True)
+        expect(old).to_have_attribute("aria-selected", "false")
+        with page.expect_response(history_url) as history:
+            pending.pop().continue_()
+        versions = history.value.json()["versions"]
+        assert [row["revision"] for row in versions] == [2, 1]
+        assert versions[0]["formula_id"] != original["formula_id"]
+        old.click()
+        expect(page).to_have_url(saved_url + "?revision=1")
+        expect(expression).to_have_value(ORIGINAL["expression"])
+        expect(button(page, "保存修改")).to_have_count(0)
+        expect(page.get_by_role("link", name="研究档案")).to_have_attribute(
+            "href", f"/formulas/{identifier}?revision=1&view=research"
+        )
+
+
 @pytest.mark.parametrize(("color", "pinned_latest"), (("light", False), ("dark", True)))
 def test_formula_library_keyboard_focus_after_mutations(engine, library, tmp_path, browser, color, pinned_latest):
     with (
@@ -340,7 +381,7 @@ def test_formula_library_keyboard_focus_after_mutations(engine, library, tmp_pat
 
         expression.fill("rolling_mean(close, 2)")
         button(page, "保存修改").press("Enter")
-        expect(page.get_by_text("第 2 版", exact=True).first).to_be_visible()
+        expect(page.locator(".formula-version-row").get_by_text("第 2 版", exact=True)).to_be_visible()
         edited = focus_at(".ant-card-head-title h2")
 
         version.press("Enter")
