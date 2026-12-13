@@ -207,6 +207,8 @@ function SearchForm() {
             <Flex gap={8} wrap className="formula-actions">
               <Button
                 type="primary"
+                aria-label="开始生成候选"
+                aria-busy={search.pending}
                 loading={search.pending}
                 disabled={
                   health.data?.read_only !== false ||
@@ -621,6 +623,8 @@ function SaveCandidate({
       <Flex gap={8} wrap className="formula-actions">
         <Button
           type="primary"
+          aria-label="保存公式"
+          aria-busy={save.pending}
           loading={save.pending}
           disabled={!writable || !name.trim()}
           onClick={() => {

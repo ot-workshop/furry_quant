@@ -219,6 +219,7 @@ def test_synthetic_search_and_explicit_save(browser_database, tmp_path_factory, 
         save_keys = lose_first_post(page, FORMULAS, 201)
         save.tap()
         expect(page.get_by_text("无法连接后端服务", exact=False)).to_be_visible()
+        expect(save).to_be_enabled()
         save.tap()
         expect(page.get_by_role("link", name="查看原始候选任务")).to_be_visible()
         assert len(save_keys) == 2 and save_keys[0] == save_keys[1]

@@ -609,8 +609,8 @@ function FormulaEditor({
           ) : null}
           {!sampleState.loading && !sampleState.error && !sample ? (
             <p className="formula-muted">
-              固定样本试算需要至少 2
-              只股票。已保存公式也可在新建研究中选择历史成分或全市场行情。
+              试算前，请先准备包含至少 2 只股票的受管固定快照。
+              已保存公式也可在新建研究中选择历史成分或全市场行情。
             </p>
           ) : null}
           <Flex gap={8} wrap className="formula-actions">

@@ -607,8 +607,20 @@ def test_group_size_and_independent_holding_comparison(engine, mixed, tmp_path, 
         expect(tags.last).to_contain_text("Q10 ")
         expect(tags).to_have_count(10)
         page.set_viewport_size({"width": 390, "height": 900})
+        # The previous page's tags survive a viewport change. Wait for both the
+        # mobile shell and ECharts' ResizeObserver before measuring overflow.
+        expect(page.get_by_test_id("nav-toggle")).to_be_visible()
+        page.wait_for_function("""() => {
+            const plots = [...document.querySelectorAll(".chart-with-note .chart")];
+            return plots.length > 0 && plots.every(plot => {
+                const canvas = plot.querySelector("canvas");
+                return canvas && canvas.clientWidth > 0 && Math.abs(canvas.clientWidth - plot.clientWidth) <= 1;
+            });
+        }""")
         expect(tags.last).to_contain_text("Q10 ")
         assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1")
+        chart.evaluate("el=>el.scrollIntoView({block: 'center'})")
+        screen(page, "manual-groups-390", full_page=False)
         page.set_viewport_size({"width": 1440, "height": 960})
         page.goto(url)
         button(page, "对照不同持股数").click()
