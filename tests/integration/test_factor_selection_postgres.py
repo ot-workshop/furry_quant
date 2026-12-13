@@ -53,7 +53,27 @@ def test_pg_selection_handoff_and_frozen_versions(engine, tmp_path, mode):
     task = execute(service, identifier)
     assert task["status"] == "succeeded", task
     result = store.get("experiments", task["result"]["experiment_run_id"])
-    assert len(result["rows"]) == 5
+    # Compare both candidates on training accounts, then validate only the locked winner.
+    assert set(result["plan"]["periods"]) == {"train", "validation"}
+    training = [row for row in result["rows"] if row["period"] == "train"]
+    assert sorted(row["candidate_id"] for row in training) == ["baseline", "milp"]
+    frozen = store.read_experiment_record(task["result"]["experiment_run_id"], "selection")
+    assert frozen["training_evidence"] == training
+    scores = {}
+    for row in training:
+        account = store.get("backtests", row["backtest_run_id"])
+        net = account["equity"][-1]["equity"] - 1
+        assert row["metrics"]["total_return"] == pytest.approx(net)
+        scores[row["candidate_id"]] = net - account["summary"]["metrics"]["benchmark_return"]
+    winner = min(scores, key=lambda candidate: (-scores[candidate], candidate))
+    assert frozen["decision"]["metric"] == "train_excess_return"
+    assert frozen["decision"]["score"] == pytest.approx(scores[winner])
+    assert frozen["decision"]["candidate_id"] == result["selection"]["candidate_id"] == winner
+    (validation,) = [row for row in result["rows"] if row["period"] != "train"]
+    assert (validation["period"], validation["candidate_id"]) == ("validation", winner)
+    assert validation["backtest_run_id"] not in {row["backtest_run_id"] for row in training}
+    tested = store.get("backtests", validation["backtest_run_id"])
+    assert validation["metrics"]["total_return"] == pytest.approx(tested["equity"][-1]["equity"] - 1)
     assert result["metadata"]["factor_selection"]["source_sha256"] == original
     assert store.digest("evaluations", evaluation_id) == original
     assert (tmp_path / "datasets" / task["result"]["dataset_id"] / "manifest.json").is_file()
