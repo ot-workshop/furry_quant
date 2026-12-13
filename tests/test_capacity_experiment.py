@@ -130,11 +130,13 @@ def test_frozen_cli_round_trip_and_integrity_rejection(tmp_path, capsys):
         freeze_market_snapshot(data, frozen.root)
     original_hashes = {}
     frozen_backtest_inputs = []
+    traded_amounts = []
     for row in result["tiers"]:
         run = store.get("backtests", row["backtest_run_id"])
         assert run["summary"]["is_synthetic"] is True
         metrics = run["summary"]["metrics"]
         assert row["actual_trade_value_yuan"] == fsum(abs(trade["value"]) for trade in run["trades"]) > 0
+        traded_amounts.append(row["actual_trade_value_yuan"])
         assert row["cost_yuan"] == metrics["total_cost_amount"] > 0
         assert row["net_excess_return"] == metrics["excess_return"]
         assert row["participation"]["coverage"]["known_participation_stock_days"] > 0
@@ -143,6 +145,7 @@ def test_frozen_cli_round_trip_and_integrity_rejection(tmp_path, capsys):
         frozen_backtest_inputs.append({key: value for key, value in provenance.items() if key != "initial_cash"})
         original_hashes[row["backtest_run_id"]] = store.digest("backtests", row["backtest_run_id"])
     assert frozen_backtest_inputs[0] == frozen_backtest_inputs[1] == frozen_backtest_inputs[2]
+    assert traded_amounts[0] < traded_amounts[1] < traded_amounts[2]
     assert list(original_hashes.values()) == [row["backtest_sha256"] for row in result["tiers"]]
     assert main([*args, "replay", identifier, "--output", str(replay.root)]) == 0
     capsys.readouterr()

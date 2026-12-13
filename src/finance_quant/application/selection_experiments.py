@@ -24,15 +24,14 @@ def selection_draft(store, reference, data_root, runs_root):
         if day > cutoff and day >= context["option"]["start"] and day <= context["option"]["end"]
     ]
     horizon = selection["parameters"]["horizon"]
-    if len(dates) < 3 * (horizon + 1):
+    if len(dates) < 2 * (horizon + 1):
         raise ValueError(
-            f"推荐截止日之后至少需要 {3 * (horizon + 1)} 个交易日才能分成三段；当前只有 {len(dates)} 个。请提前截止日或补充后续行情"
+            f"推荐截止日之后至少需要 {2 * (horizon + 1)} 个交易日才能分成两段；当前只有 {len(dates)} 个。请提前截止日或补充后续行情"
         )
-    boundary = len(dates) // 3
+    boundary = len(dates) // 2
     periods = {
-        "development": {"start": dates[0], "end": dates[boundary - 1]},
-        "validation": {"start": dates[boundary], "end": dates[2 * boundary - 1]},
-        "test": {"start": dates[2 * boundary], "end": dates[-1]},
+        "train": {"start": dates[0], "end": dates[boundary - 1]},
+        "validation": {"start": dates[boundary], "end": dates[-1]},
     }
     backtest = {**context["backtest"], "start": dates[0], "end": dates[-1]}
     request = {
@@ -85,7 +84,7 @@ def selection_validation(
     _, selected = factor_configs(context["evaluation"], selection)
     cutoff = selection["parameters"]["cutoff"]
     if any(period.start <= cutoff for period in plan.periods):
-        raise ValueError("因子筛选后的开发、验证、测试区间必须全部晚于推荐截止日")
+        raise ValueError("因子筛选后的训练、验证区间必须全部晚于推荐截止日")
     candidate = next((candidate for candidate in plan.candidates if candidate.id == "milp"), None)
     if candidate is None:
         raise ValueError("比较计划缺少来源筛选的 MILP 候选方案")

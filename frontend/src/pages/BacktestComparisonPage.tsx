@@ -1,5 +1,14 @@
 import { useState } from "react";
-import { Alert, Button, Flex, Select, Switch, Tag, Typography } from "antd";
+import {
+  Alert,
+  Button,
+  Flex,
+  Select,
+  Switch,
+  Tabs,
+  Tag,
+  Typography,
+} from "antd";
 import { SwapOutlined } from "@ant-design/icons";
 import {
   comparisons,
@@ -7,6 +16,7 @@ import {
   type EvidenceStatus,
 } from "../api/comparisons";
 import { api } from "../api/client";
+import { StoredBacktestCharts } from "../components/StoredBacktestCharts";
 import { EmptyState, PageHeader, Resource, Section } from "../components/ui";
 import { useApiResource } from "../hooks/useApiResource";
 import type { BacktestSummary } from "../types";
@@ -228,7 +238,7 @@ export default function BacktestComparisonPage() {
   const items = (list.data?.items ?? []).filter(
     (item) => item.status === "succeeded",
   );
-  const data = comparison.data;
+  const data = comparison.error ? null : comparison.data;
   const dimensions = data
     ? [...data.dimensions].sort((left, right) => {
         const order: Record<EvidenceStatus, number> = {
@@ -275,9 +285,17 @@ export default function BacktestComparisonPage() {
                 // for; any change to the pickers drops it (and any old error).
                 setRequest(null);
               }}
-              onCompare={() =>
-                baseline && candidate && setRequest({ baseline, candidate })
-              }
+              onCompare={() => {
+                if (!baseline || !candidate) return;
+                if (
+                  request?.baseline === baseline &&
+                  request.candidate === candidate
+                ) {
+                  comparison.reload();
+                } else {
+                  setRequest({ baseline, candidate });
+                }
+              }}
               onSwap={() => {
                 setBaseline(candidate);
                 setCandidate(baseline);
@@ -296,7 +314,7 @@ export default function BacktestComparisonPage() {
       </Section>
 
       {request ? (
-        <Resource state={comparison}>
+        <Resource state={{ ...comparison, data }}>
           {() =>
             data ? (
               <Flex vertical gap={16}>
@@ -339,6 +357,34 @@ export default function BacktestComparisonPage() {
                       <MetricBlock key={metric.key} metric={metric} />
                     ))}
                   </div>
+                </Section>
+
+                <Section title="原始净值与回撤">
+                  <Tabs
+                    destroyOnHidden
+                    items={[
+                      {
+                        key: "baseline",
+                        label: "A · " + data.baseline.name,
+                        children: (
+                          <StoredBacktestCharts
+                            id={data.baseline.id}
+                            group={"compare-a-" + data.baseline.id}
+                          />
+                        ),
+                      },
+                      {
+                        key: "candidate",
+                        label: "B · " + data.candidate.name,
+                        children: (
+                          <StoredBacktestCharts
+                            id={data.candidate.id}
+                            group={"compare-b-" + data.candidate.id}
+                          />
+                        ),
+                      },
+                    ]}
+                  />
                 </Section>
 
                 <Section

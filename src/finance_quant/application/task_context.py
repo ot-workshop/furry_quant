@@ -70,10 +70,16 @@ def prepare_snapshot(context: TaskContext, request: dict, execution: dict):
 
 def prepare_bound_snapshot(context: TaskContext, request: dict, execution: dict):
     """Verify the queued parent before materializing the selected stock pool."""
-    parent = load_frozen_snapshot(context.data_root, execution)
-    codes = tuple(request["data"]["codes"])
-    root = project_snapshot(parent.root, codes, context.data_root, frozen_parent=parent)
-    frozen = parent if root == parent.root else freeze_market_snapshot(context.data_root, root)
+    frozen = project_bound_snapshot(context.data_root, execution, tuple(request["data"]["codes"]))
+    data, dataset_record = snapshot_context(context, request, frozen.root, frozen.inputs[3])
+    return frozen, data, dataset_record
+
+
+def project_bound_snapshot(data_root, execution, codes):
+    """Validate both parent and projected data before any result can reference the subset."""
+    parent = load_frozen_snapshot(data_root, execution)
+    root = project_snapshot(parent.root, codes, data_root, frozen_parent=parent)
+    frozen = parent if root == parent.root else freeze_market_snapshot(data_root, root)
     if frozen is not parent:
         market, _, _, manifest = parent.inputs
         stocks = {to_qlib(code) for code in codes}
@@ -83,8 +89,7 @@ def prepare_bound_snapshot(context: TaskContext, request: dict, execution: dict)
             projection["files"][name] != manifest["files"][name] for name in ("benchmark.parquet", "calendar.parquet")
         ):
             raise ValueError("派生快照与冻结行情不一致，请重新提交")
-    data, dataset_record = snapshot_context(context, request, root, frozen.inputs[3])
-    return frozen, data, dataset_record
+    return frozen
 
 
 def snapshot_context(context, request, root, manifest):

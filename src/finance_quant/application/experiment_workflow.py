@@ -1,4 +1,4 @@
-"""Offline historical splits; freeze selection before executing the test account."""
+"""Offline historical splits; freeze selection before executing the validation account."""
 
 from __future__ import annotations
 
@@ -28,10 +28,10 @@ from finance_quant.research.experiments import (
 from finance_quant.research.fundamentals import financial_provenance
 from finance_quant.storage import ResultStore
 
-PERIOD_LABELS = {"development": "开发", "validation": "验证", "test": "测试"}
+PERIOD_LABELS = {"train": "训练", "validation": "验证"}
 LIMITATIONS = [
     "历史数据此前已用于研究；本次为回溯分段检验，不代表全新未见样本。改动方案或切分后重跑会增加选择偏差。",
-    "当前使用手工设定的因子与权重，没有模型训练。开发区间仅供观察；只按验证区间收益差选方案，测试结果不参与选择。",
+    "当前使用手工设定的因子与权重，没有模型训练。按训练区间扣费收益差选方案，验证结果不参与选择。",
     "每个方案、每个区间从相同初始资金和空仓开始；区间之间不承接持仓，不拼接净值，期末按收盘估值且未强制清仓。",
     "收益差是累计净收益减基准累计收益，未做风险调整，不是 alpha；未做多重试验校正或显著性检验。",
     "因子只使用信号日及以前数据，可使用上一区间的历史预热；标签仅保留本区间内的入场和离场，尾部不足持有期的样本剔除。",
@@ -54,13 +54,24 @@ def run_experiment(
     comparison_sample=None,
     comparison_source: tuple[str, str] | None = None,
     frozen_dataset_id: str | None = None,
+    frozen_snapshot=None,
 ) -> dict:
-    """Run development/validation for every candidate, lock the choice, then test it once.
+    """Freeze the training winner, then validate only that candidate.
 
     ``progress(completed, total, message)`` is called after each backtest-and-evaluation pair.
     """
     # Round-trip even for in-process callers; dataclass construction cannot bypass validation.
-    plan = ExperimentPlan.from_dict(plan.as_dict())
+    bound = {c.id: c.factors for c in plan.candidates if any(s.saved_formula for s in c.factors.specs)}
+    if bound:
+        mode = dynamic_request["data"]["mode"] if dynamic_request else "snapshot"
+        if mode in ("index_warehouse", "market_warehouse"):
+            if not expected_sha or not frozen_dataset_id or Path(config.data.root).name != frozen_dataset_id:
+                raise ValueError("已保存公式比较需要经过验证的冻结行情仓库")
+        elif frozen_snapshot is None:
+            raise ValueError("已保存公式比较需要经过验证的冻结快照")
+    plan = ExperimentPlan.from_dict(plan.as_dict(), bound_factors=bound)
+    if config.allocation:
+        raise ValueError("请逐个候选方案配置动态权重，不可用账户配置覆盖比较计划")
     if plan.comparison:
         return run_comparison(
             config,
@@ -70,16 +81,23 @@ def run_experiment(
             dynamic_request=dynamic_request,
             expected_sha=expected_sha,
             prepared_sample=comparison_sample,
+            frozen_snapshot=frozen_snapshot,
             execution_source=comparison_source,
             frozen_dataset_id=frozen_dataset_id,
         )
     if dynamic_request is None:
-        market, _, calendar, manifest = load_configured_snapshot(config)
+        market, _, calendar, manifest = load_configured_snapshot(config, frozen_snapshot=frozen_snapshot)
         counts, candidate_coverage = _preflight(config, plan, market, calendar)
     else:
         manifest, counts, candidate_coverage = dynamic_preflight(
             config, plan, dynamic_request, expected_sha=expected_sha
         )
+    requested_evaluation = config.evaluation
+    if requested_evaluation.auto_max_groups is not None:
+        # Fixed pools have full coverage. Dynamic pools use only each candidate's
+        # first eligible training signal. Validation cannot change the cutoffs.
+        basis = min(row["train"].get("first_scored", row["train"]["min_scored"]) for row in candidate_coverage.values())
+        config = replace(config, evaluation=requested_evaluation.resolve_groups(basis))
     # Pin the physical immutable directory once: another download may advance
     # the managed root's latest pointer while this multi-run experiment executes.
     frozen_config = replace(config, data=replace(config.data, root=Path(manifest["snapshot_dir"])))
@@ -90,6 +108,8 @@ def run_experiment(
         "benchmark": config.backtest.benchmark or config.data.benchmark,
         "evaluation": config.evaluation.as_dict(),
     }
+    if requested_evaluation.auto_max_groups is not None:
+        shared["grouping"] = {"auto_max_groups": requested_evaluation.auto_max_groups, "training_basis": basis}
     shared["neutralization"] = config.neutralization.as_dict()
     if dynamic_request is not None:
         shared["universe_label"] = manifest.get("universe_label", "沪深300历史成分（动态股票池）")
@@ -112,7 +132,7 @@ def run_experiment(
         )
     run_id = "split-" + fingerprint(provenance)
     store = result_store or ResultStore(config.runs_dir)
-    total_runs = 2 * len(plan.candidates) + 1
+    total_runs = len(plan.candidates) + 1
     notify = progress or (lambda completed, total, message: None)
     locks = config.runs_dir / ".locks"
     locks.mkdir(parents=True, exist_ok=True)
@@ -140,16 +160,20 @@ def run_experiment(
                     research = replace(
                         frozen_config,
                         factors=candidate.factors,
+                        allocation=candidate.period_allocation(period),
                         backtest=replace(config.backtest, start=period.start, end=period.end),
                     )
                     if dynamic_request is None:
-                        backtest = run_configured(research, result_store=store)
-                        diagnostic = evaluate_configured(research, result_store=store)
+                        source_options = {"frozen_snapshot": frozen_snapshot} if frozen_snapshot is not None else {}
+                        backtest = run_configured(research, result_store=store, **source_options)
+                        diagnostic = evaluate_configured(research, result_store=store, **source_options)
                     else:
                         document = {
                             **dynamic_request,
+                            **({"allocation": research.allocation} if research.allocation else {}),
                             "factors": candidate.factors.as_list(),
                             "backtest": asdict(research.backtest),
+                            "evaluation": research.evaluation.as_dict(),
                         }
                         completed = run_historical_research(
                             document,
@@ -188,6 +212,7 @@ def run_experiment(
                     row = {
                         "candidate_id": candidate.id,
                         "period": period.name,
+                        **({"allocation": research.allocation} if research.allocation else {}),
                         "trading_days": counts[period.name],
                         "backtest_run_id": backtest["run_id"],
                         "factor_run_id": backtest["factor_run_id"],
@@ -206,27 +231,36 @@ def run_experiment(
                     rows.append(row)
                     notify(len(rows), total_runs, f"{candidate.name} · {PERIOD_LABELS[period.name]}区间完成")
 
-                for period in plan.periods[:2]:
-                    for candidate in plan.candidates:
-                        execute(candidate, period)
+                train, validation = plan.periods
+                for candidate in plan.candidates:
+                    execute(candidate, train)
                 decision = select_candidate(rows, [c.id for c in plan.candidates])
-                evidence = [row for row in rows if row["period"] == "validation"]
+                evidence = list(rows)
                 selection_path = result_path.with_name("selection.json")
                 if selection_path.exists():
                     record = json.loads(selection_path.read_text(encoding="utf-8"))
-                    if record["decision"] != decision or record["validation_evidence"] != evidence:
-                        raise ValueError("已锁定的方案选择与当前验证结果不一致")
+                    if record["decision"] != decision or record["training_evidence"] != evidence:
+                        raise ValueError("已锁定的方案选择与当前训练结果不一致")
                     selection = {**decision, "locked_at": record["locked_at"]}
                 else:
                     selection = {**decision, "locked_at": datetime.now(timezone.utc).isoformat()}
                     store.publish_experiment_record(
                         run_id,
                         "selection",
-                        {"decision": decision, "locked_at": selection["locked_at"], "validation_evidence": evidence},
+                        {"decision": decision, "locked_at": selection["locked_at"], "training_evidence": evidence},
                     )
-                # No test call can occur before the immutable selection record exists.
+                # No validation call can occur before the immutable selection record exists.
                 chosen = next(c for c in plan.candidates if c.id == selection["candidate_id"])
-                execute(chosen, plan.periods[2])
+                verify_plan = replace(plan, candidates=(chosen,), periods=(validation,))
+                if dynamic_request is None:
+                    valid_counts, valid_coverage = _preflight(config, verify_plan, market, calendar)
+                else:
+                    _, valid_counts, valid_coverage = dynamic_preflight(
+                        config, verify_plan, dynamic_request, expected_sha=expected_sha, frozen_snapshot=frozen_snapshot
+                    )
+                counts.update(valid_counts)
+                candidate_coverage[chosen.id].update(valid_coverage[chosen.id])
+                execute(chosen, validation)
                 result = {
                     "metadata": {
                         "id": run_id,
@@ -254,12 +288,19 @@ def run_experiment(
                         and text.startswith("策略按复权收益口径计算，基准是价格指数")
                         else "股票池逐日使用当时可见的成分与条件；预热和停牌会造成候选有效覆盖差异，见各段覆盖明细。"
                         if dynamic_request is not None and text.startswith("固定股票池由用户事后选择")
-                        else "推荐组合按截止日前已实现标签的 Rank IC/IR 预筛并由 MILP 选取，使用等权；其他候选可手工配置。只按验证段选方案，测试结果不参与选择。"
+                        else "推荐组合按截止日前已实现标签的 Rank IC/IR 预筛并由 MILP 选取，使用等权；其他候选可手工配置。只按训练段选方案，验证结果不参与选择。"
                         if factor_selection is not None and text.startswith("当前使用手工设定")
                         else text
                         for text in LIMITATIONS
                     ],
                 }
+                if any(c.allocation for c in plan.candidates):
+                    result["limitations"] = [
+                        "按训练区间扣费收益差锁定方案。验证期间沿用冻结的调权规则，只使用决策时已兑现的收益。"
+                        if line.startswith("当前使用手工设定")
+                        else line
+                        for line in result["limitations"]
+                    ]
                 if dynamic_request is not None:
                     result["limitations"] = split_source_limitations(result["limitations"], source)
                 if dynamic_request is not None:

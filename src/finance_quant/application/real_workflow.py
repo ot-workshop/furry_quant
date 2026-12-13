@@ -9,19 +9,26 @@ from pathlib import Path
 import pandas as pd
 
 from finance_quant.application.benchmark_workflow import publish_benchmark_view
-from finance_quant.application.factor_workflow import load_configured_snapshot, publish_factor_run
+from finance_quant.application.factor_workflow import allocation_binding, load_configured_snapshot, publish_factor_run
 from finance_quant.checksums import sha256_text
 from finance_quant.data.benchmarks import normalize_benchmark
 from finance_quant.data.execution_universe import validate_execution_universe
 from finance_quant.data.industries import load_industries
 from finance_quant.data.market import FrozenMarketSnapshot, load_market
-from finance_quant.data.snapshot_sources import is_synthetic_snapshot, snapshot_benchmark_name, snapshot_source
+from finance_quant.data.snapshot_sources import (
+    is_synthetic_snapshot,
+    snapshot_benchmark_name,
+    snapshot_source,
+    snapshot_source_label,
+)
 from finance_quant.data.symbols import to_qlib
 from finance_quant.integrations.qlib_runner import run_qlib
 from finance_quant.provenance import source_provenance
+from finance_quant.research.allocation import account_allocation
 from finance_quant.research.execution_policy import EXECUTION_FIELDS
 from finance_quant.research.fundamentals import financial_provenance
 from finance_quant.research.industry_exposure import attach_industry_exposure
+from finance_quant.research.performance import RISK_FREE_RATE, apply_reporting_rate
 from finance_quant.research.registry import FactorConfig
 from finance_quant.storage import ResultStore
 
@@ -39,6 +46,10 @@ def financial_limitation(factor_metadata: dict) -> str:
 
 def adjusted_quotes(market: pd.DataFrame, benchmark: pd.DataFrame) -> pd.DataFrame:
     frame = market.sort_values(["instrument", "date"]).copy()
+    if "is_suspended" in frame:
+        unknown = frame.is_suspended.isna()
+        frame.loc[unknown, "is_suspended"] = True
+        frame.loc[unknown, "volume"] = 0.0
     frame["factor"] = frame["adj_factor"] / frame.groupby("instrument")["adj_factor"].transform("first")
     for field in ["open", "close", "high", "low", "up_limit", "down_limit"]:
         frame[field] = frame[field] * frame["factor"]
@@ -49,6 +60,22 @@ def adjusted_quotes(market: pd.DataFrame, benchmark: pd.DataFrame) -> pd.DataFra
     index["factor"], index["up_limit"], index["down_limit"] = 1.0, 0.0, 0.0
     index["change"] = index["close"].pct_change(fill_method=None).fillna(0.0)
     return pd.concat([frame, index], ignore_index=True)
+
+
+def run_signal_account(market, benchmark, factors, directory, sessions, initial_date, benchmark_code, **options):
+    """Execute fixed-pool signals using a single stock, calendar and fee contract."""
+    return run_qlib(
+        adjusted_quotes(market, benchmark),
+        factors,
+        directory,
+        calendar=sessions,
+        initial_date=initial_date,
+        names=market.drop_duplicates("instrument").set_index("instrument")["name"].to_dict(),
+        limit_expressions=("$open >= $up_limit - 0.0001", "$open <= $down_limit + 0.0001"),
+        require_availability=True,
+        benchmark=to_qlib(benchmark_code),
+        **options,
+    )
 
 
 def _run_real_execution(
@@ -72,11 +99,16 @@ def _run_real_execution(
     transfer_fee_rate: float,
     impact_cost: float,
     factor_config: FactorConfig | None = None,
+    allocation=None,
     neutralization=None,
     result_store=None,
     financials=None,
     frozen_snapshot: FrozenMarketSnapshot | None = None,
     formula_source: dict | None = None,
+    coverage_for=None,
+    on_progress=None,
+    scoring_universe=None,
+    risk_free_rate: float = RISK_FREE_RATE,
 ) -> dict:
     """Parameters come from a validated :class:`BacktestConfig`; there are no hidden defaults."""
     execution_options = {key: locals_value for key, locals_value in locals().copy().items() if key in EXECUTION_FIELDS}
@@ -101,6 +133,11 @@ def _run_real_execution(
         neutralization,
         result_store=result_store,
         financials=financials,
+        allocation=allocation,
+        coverage_for=coverage_for,
+        on_progress=on_progress,
+        scoring_universe=scoring_universe,
+        sessions=sessions,
         frozen_snapshot=frozen_snapshot,
     )
     if not any(row["date"] == initial_date for row in factors["history"]):
@@ -132,8 +169,12 @@ def _run_real_execution(
         provenance["factors"] = factors["metadata"]["factor_config"]
     if formula_source is not None:
         provenance["formula_source"] = formula_source
+
+    if risk_free_rate != RISK_FREE_RATE:
+        provenance["annual_risk_free_rate"] = risk_free_rate
     fingerprint = sha256_text(json.dumps(provenance, sort_keys=True))[:12]
     run_id, factor_id = f"real-qlib-{fingerprint}", factors["metadata"]["id"]
+
     store = result_store or ResultStore(runs_dir)
     if store.exists("backtests", run_id) and store.exists("factors", factor_id):
         existing = store.get("backtests", run_id)
@@ -144,22 +185,20 @@ def _run_real_execution(
                 "factor_run_id": factor_id,
                 "metrics": existing["summary"]["metrics"],
             }
-    quotes = adjusted_quotes(market, benchmark)
-    names = market.drop_duplicates("instrument").set_index("instrument")["name"].to_dict()
-    qlib_dir = runs_dir / ".qlib" / fingerprint
-    result = run_qlib(
-        quotes,
+
+    if on_progress:
+        on_progress("execution", 0, 1)
+    result = run_signal_account(
+        market,
+        benchmark,
         factors,
-        qlib_dir,
-        calendar=sessions,
+        runs_dir / ".qlib" / fingerprint,
+        sessions,
+        initial_date,
+        benchmark_code,
         start=start,
         end=end,
-        initial_date=initial_date,
-        names=names,
         topk=topk,
-        limit_expressions=("$open >= $up_limit - 0.0001", "$open <= $down_limit + 0.0001"),
-        require_availability=True,
-        benchmark=to_qlib(benchmark_code),
         initial_cash=initial_cash,
         n_drop=n_drop,
         risk_degree=risk_degree,
@@ -168,9 +207,12 @@ def _run_real_execution(
         min_cost=min_cost,
         **execution_options,
     )
+    result = apply_reporting_rate(result, risk_free_rate)
     is_synthetic = is_synthetic_snapshot(manifest)
     data_label = "合成行情" if is_synthetic else "真实行情"
-    result["summary"].update(id=run_id, name=f"{data_label}：{len(names)}股多因子轮换", is_synthetic=is_synthetic)
+    result["summary"].update(
+        id=run_id, name=f"{data_label}：{market.instrument.nunique()}股多因子轮换", is_synthetic=is_synthetic
+    )
     result["metadata"].update(
         data_version=manifest["id"],
         provenance=provenance,
@@ -182,7 +224,7 @@ def _run_real_execution(
         limitations=[
             "合成行情只用于核对执行与记录"
             if is_synthetic
-            else "行情来自 Tushare（部分经 BaoStock 核验或补缺），未逐条对照交易所复核",
+            else f"行情来源标记为「{snapshot_source_label(manifest)}」，未逐条对照交易所复核",
             "用户固定股票池，不是历史指数成分或全市场；可能存在选择与幸存者偏差",
             "价格与成交量按累计复权因子相对首日转换，采用Qlib复权收益/等效持股口径",
             "现金分红对应复权收益，不单独记现金分红；策略与价格指数基准的分红口径不同",
@@ -192,6 +234,9 @@ def _run_real_execution(
             financial_limitation(factors["metadata"]),
         ],
     )
+
+    if allocation:
+        result["metadata"]["allocation"] = account_allocation(factors["metadata"]["allocation"], start)
     if formula_source is not None:
         result["metadata"]["formula_source"] = formula_source
     if manifest.get("cross_validation"):
@@ -268,18 +313,28 @@ def run_configured(
     result_store=None,
     frozen_snapshot: FrozenMarketSnapshot | None = None,
     formula_source: dict | None = None,
+    on_progress=None,
+    scoring_universe=None,
+    risk_free_rate: float | None = None,
 ) -> dict:
     """A config must match the frozen data selection, including the scoring universe."""
 
     load_configured_snapshot(config, frozen_snapshot=frozen_snapshot)
+    settings = asdict(config.backtest)
+    if risk_free_rate is not None:
+        settings["risk_free_rate"] = risk_free_rate
     return run_real(
         config.data.root,
         config.runs_dir,
-        **asdict(config.backtest),
+        **settings,
         factor_config=config.factors,
+        allocation=allocation_binding(config),
         neutralization=config.neutralization,
         result_store=result_store,
         financials=config.financials,
         frozen_snapshot=frozen_snapshot,
         formula_source=formula_source,
+        coverage_for=config.backtest if config.allocation else None,
+        on_progress=on_progress,
+        scoring_universe=scoring_universe,
     )

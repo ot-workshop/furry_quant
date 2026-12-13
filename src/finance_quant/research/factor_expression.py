@@ -5,13 +5,13 @@ from __future__ import annotations
 import ast
 import math
 from dataclasses import dataclass
-from fractions import Fraction
 from operator import add, mul, sub, truediv
-from statistics import mean, stdev
 from typing import Any
 
 import numpy as np
 import pandas as pd
+
+from finance_quant.research.expression_windows import rolling_values
 
 LEGACY_OPERATION_VERSION = "daily-expression-v2"
 OPERATION_VERSION = "daily-expression-v3"
@@ -261,32 +261,53 @@ def parse_expression(document: Any, *, operation_version: str = OPERATION_VERSIO
     return expression
 
 
-def _sample_std(window: np.ndarray) -> float:
-    try:
-        return stdev(window)
-    except OverflowError:
-        # The dispersion itself, not an intermediate square, exceeds float range.
-        return math.inf
+def pointwise(operator, left, right=None):
+    """Shared scalar/array arithmetic. Callers retain their own missing-value diagnostics."""
+    if operator in BINARY:
+        return BINARY[operator](left, right)
+    if operator == "neg":
+        return -left
+    if operator == "pos":
+        return left
+    if operator in MATH_OPERATORS:
+        return MATH_OPERATORS[operator](left)
+    raise ValueError(f"Unsupported daily operator: {operator}")
 
 
-def _window_sum(window: np.ndarray) -> float:
-    try:
-        return math.fsum(window)
-    except OverflowError:
-        total = sum(Fraction(float(value)) for value in window)
-        try:
-            return float(total)
-        except OverflowError:
-            return -math.inf if total < 0 else math.inf
+def require_variable_expression(expression: Expression) -> None:
+    """Reject provably constant signals; cross-sectional validity still needs actual observations."""
 
+    def fixed(node):
+        op, args = node.operator, node.args
+        if op == "field":
+            return None
+        if op == "number":
+            return float(node.value)
+        values = [fixed(arg) for arg in args]
+        if op == "div" and values[1] == 0:
+            raise ValueError("公式分母恒为零")
+        if op == "add" and any(
+            arg.operator == "neg" and arg.args[0] == args[1 - index] for index, arg in enumerate(args)
+        ):
+            return 0.0
+        if op in ("sub", "div") and args[0] == args[1]:
+            return 0.0 if op == "sub" else 1.0
+        if (op in ("mul", "div") and values[0] == 0) or (op == "mul" and values[1] == 0):
+            return 0.0
+        if None in values:
+            return None
+        if op in WINDOW_MINIMUM:
+            if op == "rolling_std":
+                return 0.0
+            return values[0] * node.value if op == "rolling_sum" else values[0]
+        with np.errstate(all="ignore"):
+            value = float(pointwise(op, *values))
+        if not math.isfinite(value):
+            raise ValueError("公式包含无效常数运算")
+        return value
 
-WINDOW_REDUCERS = {
-    "rolling_mean": mean,
-    "rolling_std": _sample_std,
-    "rolling_min": np.min,
-    "rolling_max": np.max,
-    "rolling_sum": _window_sum,
-}
+    if fixed(expression) is not None:
+        raise ValueError("常数公式无法对股票排序，请使用会变化的字段或表达式")
 
 
 def evaluate_expression(frame: pd.DataFrame, expression: Expression) -> tuple[pd.Series, pd.Series]:
@@ -329,15 +350,15 @@ def evaluate_expression(frame: pd.DataFrame, expression: Expression) -> tuple[pd
                 if operator == "div":
                     reason = reason.mask(reason.isna() & right.eq(0), "division_by_zero")
                     right = right.where(right.ne(0))
-                values = BINARY[operator](values, right)
-            elif operator == "neg":
-                values = -values
+                values = pointwise(operator, values, right)
+            elif operator in ("neg", "pos"):
+                values = pointwise(operator, values)
             elif operator in MATH_OPERATORS:
                 if operator == "log":
                     reason = reason.mask(reason.isna() & values.le(0), "invalid_log_domain")
                 if operator == "sqrt":
                     reason = reason.mask(reason.isna() & values.lt(0), "invalid_sqrt_domain")
-                values = MATH_OPERATORS[operator](values.where(reason.isna()))
+                values = pointwise(operator, values.where(reason.isna()))
             elif operator in WINDOW_MINIMUM:
                 window = node.value
                 assert isinstance(window, int)
@@ -347,10 +368,7 @@ def evaluate_expression(frame: pd.DataFrame, expression: Expression) -> tuple[pd
                     reason = reason.groupby(instrument, sort=False).shift(window)
                 else:
                     counts = groups.transform(lambda s: s.rolling(window, min_periods=window).count())
-                    # Recompute from each window. Incremental float sums/variance can
-                    # carry overflow and cancellation past the bar that caused them.
-                    reducer = WINDOW_REDUCERS[operator]
-                    values = groups.transform(lambda s: s.rolling(window, min_periods=window).apply(reducer, raw=True))
+                    values = groups.transform(lambda s: rolling_values(s.to_numpy(dtype=float), operator, window))
                     reason = blank.mask(counts.ne(window), "window_missing")
         reason = (
             reason.mask(reason.isna() & ~np.isfinite(values), "non_finite_result")

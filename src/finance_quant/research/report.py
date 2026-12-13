@@ -44,7 +44,15 @@ def evaluation_markdown(result: dict) -> str:
         "",
         "评分日 T 收盘后生成信号，T+1 开盘入场，在 T+1+h 开盘离场。收益使用累计复权口径。",
         "离场日必须在评估结束日以内；缺失价格与尾部不足的标签不填充。标签只供事后评估，不进入策略。",
-        f"最少横截面 {params['min_cross_section']} 只，分 {params['groups']} 组；方向统一为越高越好，波动率取负值。",
+        f"IC 最少 {params['min_cross_section']} 只，分 {params['groups']} 组，分组最少 {max(params['groups'], params['min_cross_section'])} 只。方向统一为越高越好，波动率取负值。",
+        *([f"分位边界（从高分端起，%）为 {params['percentiles']}，同分不拆开。"] if params.get("percentiles") else []),
+        *(
+            [
+                f"自动分组上限 {rule['auto_max_groups']} 组，首个达标信号日 {rule['signal_date'] or '无'}，可评分 {rule['basis']} 只。"
+            ]
+            if (rule := result["methodology"].get("grouping"))
+            else []
+        ),
         "IC 是方向调整后原始因子与后续收益的 Pearson 相关；Rank IC 使用 Spearman 相关，由 Qlib 计算。",
         "IR 为每日 IC 均值除以样本标准差，不年化；常数截面及无法计算的统计显示为 —。",
         "",

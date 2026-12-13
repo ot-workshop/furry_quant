@@ -34,7 +34,7 @@ const seed = {
   reference, selection: selected, warnings: ["所有比较分段均晚于推荐截止日"],
   financial_data: config.financial_data, industry_data: config.industry_data, financial_coverage: config.snapshots[0].financial_coverage,
   candidates: [{ id: "milp", name: "MILP 等权组合", factors: [{ name: "momentum", window: 20, weight: 1 }] }, { id: "baseline", name: "原因子组合", factors: [{ name: "value", window: null, weight: 1 }] }],
-  periods: { development: { start: "2025-03-03", end: "2025-03-31" }, validation: { start: "2025-04-01", end: "2025-05-14" }, test: { start: "2025-05-15", end: "2025-06-30" } },
+  periods: { train: { start: "2025-03-03", end: "2025-03-31" }, validation: { start: "2025-04-01", end: "2025-06-30" } },
 };
 const requests = [];
 let rejectDraft = false;
@@ -120,7 +120,7 @@ test("selection draft pins source versions and request builder prevents overlap"
   assert.equal(merged.industry_data.id, "old-industry");
   const form = forms.formFromRequest(seed.research, config).form;
   const candidates = seed.candidates.map((row) => ({ ...row, factors: forms.factorRows(row.factors, config.factor_definitions) }));
-  const split = { validation: seed.periods.validation.start, test: seed.periods.test.start };
+  const split = { validation: seed.periods.validation.start };
   assert.deepEqual(experiments.buildExperiment(form, config, candidates, split, reference).request.factor_selection, reference);
   const invalid = experiments.buildExperiment({ ...form, start: "2025-02-28" }, config, candidates, split, reference);
   assert.equal(invalid.request, null);

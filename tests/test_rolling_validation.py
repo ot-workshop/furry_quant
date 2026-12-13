@@ -170,7 +170,7 @@ def test_rank_ic_uses_only_dates_valid_for_both_and_breaks_ties_by_id():
     assert result["mean_rank_ic"] == {"a": 1.0, "b": 1.0}
 
 
-def _market_fixture(batch, days, version, *, future=False, validation=False):
+def _market_fixture(batch, days, version, *, future=False, change_train=False):
     instruments = (A, B, C)
     template, benchmark_template = sample_market()
     market = (
@@ -189,7 +189,7 @@ def _market_fixture(batch, days, version, *, future=False, validation=False):
         opens = {j + 2: (10.2, 10, 9.8), j + 3: (10.30, 10.25, 9.81), j + 7: (10.2, 10, 9.8), j + 8: (10.4, 10, 9.6)}
         if j == 19 and future:
             opens.update({j + 7: (9.8, 10, 10.2), j + 8: (9.6, 10, 10.4)})
-        if j == 19 and validation:
+        if j == 19 and change_train:
             opens[j + 1] = (10.5, 10, 10)
         for field, values in (("close", closes), ("open", opens)):
             for index, prices in values.items():
@@ -243,8 +243,8 @@ def rolling_case(tmp_path, capsys):
 
     v1, v2 = register(2), register(3)
 
-    def plan(version, *, future=False, validation=False, no_evidence=False, budget=4, error=None):
-        leaf, manifest = _market_fixture(batch, days, version, future=future, validation=validation)
+    def plan(version, *, future=False, change_train=False, no_evidence=False, budget=4, error=None):
+        leaf, manifest = _market_fixture(batch, days, version, future=future, change_train=change_train)
         evidence_path = data / f"{version}.json"
         atomic_json(
             evidence_path,
@@ -278,10 +278,7 @@ def rolling_case(tmp_path, capsys):
                 },
                 "formula_ids": [v2, v1],
                 "trial_budget": budget,
-                "folds": [
-                    {"train": [ds[j - 4], ds[j - 1]], "validation": [ds[j], ds[j + 4]], "test": [ds[j + 5], ds[j + 6]]}
-                    for j in (7, 19)
-                ],
+                "folds": [{"train": [ds[j], ds[j + 4]], "validation": [ds[j + 5], ds[j + 6]]} for j in (7, 19)],
                 "report_cutoff": f"{ds[-1]}T18:00:00+08:00",
                 "evidence": evidence_path.name,
             },
@@ -328,6 +325,7 @@ def test_rolling_cli_seals_selection_and_replays_original_inputs(tmp_path, monke
         (v1, "selected"),
     ] * 2
     assert all(row["mean_rank_ic"] is not None and row["common_valid_dates"] >= 2 for row in trials["candidates"])
+    assert all(set(fold) == {"train", "choice"} for fold in choice["folds"])
     assert choice["folds"][1]["choice"]["valid_dates"] == ds[19:21]
     assert run(original) == first and len(calls) == 2
 
@@ -343,7 +341,7 @@ def test_rolling_cli_seals_selection_and_replays_original_inputs(tmp_path, monke
     assert old_test["rank_ic"]["summary"]["rank_ic"]["mean"] == pytest.approx(1)
     assert new_test["rank_ic"]["summary"]["rank_ic"]["mean"] == pytest.approx(-1)
 
-    changed, _, _ = plan("validation", validation=True)
+    changed, _, _ = plan("changed-train", change_train=True)
     expected_id = changed
     assert [fold["winner"] for fold in run(changed)["folds"]] == [v1, v2]
     assert calls[-2:] == [v1, v2]
@@ -358,7 +356,7 @@ def test_rolling_cli_seals_selection_and_replays_original_inputs(tmp_path, monke
         for row in store.read_experiment_record(insufficient, "trials")["candidates"]
     } == {("insufficient_samples", "insufficient_common_rank_ic_dates", 0)}
     assert all(
-        fold["validation"]["summary"]["exclusions"]["availability_unproven_at_cutoff"] > 0
+        fold["train"]["summary"]["exclusions"]["availability_unproven_at_cutoff"] > 0
         for fold in store.read_experiment_record(insufficient, "selection")["folds"]
     )
 

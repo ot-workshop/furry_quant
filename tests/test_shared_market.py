@@ -475,3 +475,28 @@ def test_segment_starting_inside_a_suspension_is_extended_to_the_pre_halt_close(
     frame, _ = shared.read_asset(root, "600000.SH", sessions, plan["provider_id"])
     suspended = frame.loc[frame.is_suspended, "date"].dt.strftime("%Y-%m-%d").tolist()
     assert suspended == YEAR_END_HALT and frame.loc[frame.is_suspended, "close"].eq(10.0).all()
+
+
+def test_custom_pool_over_fifty_exports_complete_verified_snapshot(workspace, monkeypatch):
+    data, root, _, provider = workspace
+    codes = [f"{600100 + i}.SH" for i in range(51)]
+    original = provider.query
+
+    def query(api, **params):
+        frame = original(api, **params)
+        if api == "stock_basic" and params["list_status"] == "L":
+            extra = pd.concat([frame.iloc[:1]] * len(codes), ignore_index=True)
+            extra["ts_code"] = codes
+            extra["name"] = codes
+            return pd.concat([frame, extra], ignore_index=True)
+        return frame
+
+    monkeypatch.setattr(provider, "query", query)
+    plan = downloads.prepare(root, spec(codes=codes), provider=provider)
+    result = downloads.run(root, plan["id"], provider=provider, secondary=Secondary())
+    assert result["status"] == "complete", result
+    version = next(v for v in downloads.status(root)["versions"] if v["id"] == result["version_id"])
+    assert version["snapshot_id"]
+    market, _, _, manifest = load_market(data / "research/downloads" / ("shared-" + version["id"]))
+    assert manifest["id"] == version["snapshot_id"] and manifest["codes"] == codes
+    assert set(market.instrument) == {"SH" + code[:6] for code in codes}

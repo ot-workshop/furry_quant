@@ -13,6 +13,7 @@ from finance_quant.application import experiment_inputs, experiment_tasks, resea
 from finance_quant.application import experiment_workflow as workflow
 from finance_quant.configuration import BacktestConfig, DataConfig, ResearchConfig
 from finance_quant.data.financials import financial_root
+from finance_quant.data.market import load_market
 from finance_quant.persistence.market import MarketRepository
 from finance_quant.research.evaluation import forward_open_labels
 from finance_quant.research.experiments import (
@@ -30,16 +31,16 @@ from finance_quant.task_contracts import TaskConflict
 from support.fakes import make_app, make_service, run_claimed
 from support.financial import seed_earnings
 from support.fixed_pool import download_dataset, publish_fixture_snapshot
+from support.monthly_weights_fixture import CODES, SAMPLE_END, SAMPLE_START, published_fixed_pool
 
 
 def plan_document():
     return {
         "name": "工程分段测试",
-        "selection_metric": "validation_excess_return",
+        "selection_metric": "train_excess_return",
         "periods": {
-            "development": {"start": "2025-01-02", "end": "2025-01-17"},
-            "validation": {"start": "2025-01-20", "end": "2025-02-04"},
-            "test": {"start": "2025-02-05", "end": "2025-02-28"},
+            "train": {"start": "2025-01-02", "end": "2025-02-04"},
+            "validation": {"start": "2025-02-05", "end": "2025-02-28"},
         },
         "candidates": [
             {"id": "value", "name": "估值", "factors": [{"name": "value", "weight": 1}]},
@@ -69,8 +70,8 @@ def setup(tmp_path):
         lambda d: d.update(unexpected=True),
         lambda d: d.update(selection_metric="test_return"),
         lambda d: d["periods"]["validation"].update(start="2025-01-17"),
-        lambda d: d["periods"]["test"].update(end="2025-02-30"),
-        lambda d: d["periods"]["test"].update(start="20250205"),
+        lambda d: d["periods"]["validation"].update(end="2025-02-30"),
+        lambda d: d["periods"]["validation"].update(start="20250205"),
         lambda d: d["candidates"][0].update(id="../bad"),
         lambda d: d["candidates"][0].update(id="momentum"),
         lambda d: d["candidates"][0].update(factors=d["candidates"][1]["factors"]),
@@ -104,12 +105,12 @@ def metric_row(candidate, period, total, benchmark=0.01):
     }
 
 
-def test_selection_uses_only_validation_returns_and_deterministic_tie_rule():
+def test_selection_uses_only_training_returns_and_deterministic_tie_rule():
     rows = [
-        metric_row("b", "validation", 0.08),
-        metric_row("a", "validation", 0.08),
-        metric_row("b", "test", 100),
-        metric_row("b", "development", 100),
+        metric_row("b", "train", 0.08),
+        metric_row("a", "train", 0.08),
+        metric_row("b", "validation", 100),
+        metric_row("b", "analysis", 100),
     ]
     result = select_candidate(rows, ["b", "a"])
     assert result["candidate_id"] == "a" and result["score"] == pytest.approx(0.07)
@@ -182,7 +183,7 @@ def test_orchestration_freezes_selection_preserves_common_parameters_and_reuses(
     active.parent.mkdir(parents=True, exist_ok=True)
     active.write_text('"keep existing active configuration"', encoding="utf-8")
     completed = workflow.run_experiment(config, plan)
-    assert len(calls) == 5  # two candidates x dev/validation + selected test
+    assert len(calls) == 3  # two training accounts + frozen validation
     for research in calls:
         assert replace(research.backtest, start=config.backtest.start, end=config.backtest.end) == config.backtest
         assert replace(research.data, root=config.data.root) == config.data
@@ -191,10 +192,10 @@ def test_orchestration_freezes_selection_preserves_common_parameters_and_reuses(
     store = ResultStore(config.runs_dir)
     result = store.get("experiments", completed["run_id"])
     assert result["selection"]["candidate_id"] == "value"
-    assert [r["candidate_id"] for r in result["rows"] if r["period"] == "test"] == ["value"]
+    assert [r["candidate_id"] for r in result["rows"] if r["period"] == "validation"] == ["value"]
     assert active.read_text(encoding="utf-8") == '"keep existing active configuration"'
     assert workflow.run_experiment(config, plan)["reused"]
-    assert len(calls) == 5
+    assert len(calls) == 3
     row = result["rows"][0]
     store.path("backtests", row["backtest_run_id"]).write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="已被改动"):
@@ -212,16 +213,16 @@ def test_interrupted_test_resumes_same_locked_selection(setup, monkeypatch):
     assert ResultStore(config.runs_dir).list("experiments") == []
     workflow.run_experiment(config, plan)
     assert checkpoint.read_bytes() == original
-    assert len(calls) == 9
+    assert len(calls) == 5
 
 
 @pytest.mark.parametrize(
     "change,message",
     [
-        (lambda d: d["periods"]["validation"].update(start="2025-01-21"), "首尾相接"),
-        (lambda d: d["periods"]["validation"].update(start="2025-01-19"), "实际交易日"),
-        (lambda d: d["periods"]["test"].update(end="2025-03-03"), "回测区间之内"),
-        (lambda d: d["periods"]["test"].update(end="2025-02-07"), "最长评估持有期"),
+        (lambda d: d["periods"]["validation"].update(start="2025-02-04"), "互不重叠"),
+        (lambda d: d["periods"]["validation"].update(start="2025-02-09"), "实际交易日"),
+        (lambda d: d["periods"]["validation"].update(end="2025-03-03"), "回测区间之内"),
+        (lambda d: d["periods"]["validation"].update(end="2025-02-07"), "最长评估持有期"),
         (lambda d: d["candidates"][1]["factors"][0].update(window=252), "评分"),
     ],
 )
@@ -248,8 +249,8 @@ def test_fixed_pool_checks_the_declared_stock_even_if_all_its_market_rows_are_ab
         "stocks": [
             {
                 "code": "600519.SH",
-                "first_date": decisions["development"][0],
-                "last_date": decisions["test"][-1],
+                "first_date": decisions["train"][0],
+                "last_date": decisions["train"][-1],
                 "missing_days": sum(map(len, decisions.values())),
                 "reasons": [],
             }
@@ -340,7 +341,7 @@ def test_native_split_accounts_diagnostics_report_and_readonly_api(setup):
     completed = workflow.run_experiment(config, plan)
     store = ResultStore(config.runs_dir)
     result = store.get("experiments", completed["run_id"])
-    assert len(result["rows"]) == 5
+    assert len(result["rows"]) == 3
     stored_markdown = experiment_markdown(result)
     for row in result["rows"]:
         days = row["trading_days"]
@@ -419,8 +420,8 @@ def experiment_request(snapshot_id):
     }
 
 
-def test_web_experiment_with_discontiguous_periods_queues_then_fails_at_prepare(tmp_path):
-    """Ranges need the trading calendar, so the check belongs to the worker's prepare stage."""
+def test_web_experiment_preserves_gap_without_adding_days_to_training(tmp_path):
+    """Explicit gaps are excluded from both accounts."""
 
     data, runs = tmp_path / "data", tmp_path / "runs"
     manifest = publish_fixture_snapshot(
@@ -430,17 +431,23 @@ def test_web_experiment_with_discontiguous_periods_queues_then_fails_at_prepare(
     service = make_service(runs, data)
     client = TestClient(make_app(runs, data, service=service), base_url="http://127.0.0.1")
 
-    invalid = json.loads(json.dumps(experiment_request(manifest["id"])))
-    invalid["plan"]["periods"]["validation"]["start"] = "2025-01-21"
+    submission = json.loads(json.dumps(experiment_request(manifest["id"])))
+    submission["plan"]["periods"]["validation"]["start"] = "2025-02-06"
     response = client.post(
-        "/api/v1/research/experiments", json=invalid, headers={"Idempotency-Key": "experiment-bad-2"}
+        "/api/v1/research/experiments", json=submission, headers={"Idempotency-Key": "experiment-with-gap"}
     )
     assert response.status_code == 202, response.text
     task = response.json()
     assert service.store.claim() == task["id"]
     finished = run_claimed(service, task["id"])
-    assert finished["status"] == "failed"
-    assert "首尾相接" in (finished["error"] or "")
+    assert finished["status"] == "succeeded", finished.get("error")
+    report = ResultStore(runs).get("experiments", finished["result"]["experiment_run_id"])
+    assert report["plan"]["periods"] == submission["plan"]["periods"]
+    for row in report["rows"]:
+        expected = submission["plan"]["periods"][row["period"]]
+        account = ResultStore(runs).get("backtests", row["backtest_run_id"])
+        assert account["summary"]["start_date"] == expected["start"]
+        assert account["summary"]["end_date"] == expected["end"]
 
 
 def test_web_experiment_submit_never_touches_heavy_paths(tmp_path, monkeypatch):
@@ -708,7 +715,7 @@ def test_worker_rejects_already_prepared_payload_without_side_effects(tmp_path, 
     assert finished["execution"] == execution
 
 
-def test_worker_accepts_legacy_prevalidated_experiment_without_preparation_write(tmp_path, monkeypatch):
+def test_worker_rejects_retired_prevalidated_experiment_without_writing_results(tmp_path, monkeypatch):
     service, document, manifest = _worker_fixture(tmp_path)
     # Before async submission, POST queued the fully normalized pair from this validator.
     request, execution = experiment_tasks.validate_experiment_request(document, service.data_root, service.runs_root)
@@ -722,16 +729,8 @@ def test_worker_accepts_legacy_prevalidated_experiment_without_preparation_write
 
     assert service.store.claim() == task["id"]
     finished = run_claimed(service, task["id"])
-    assert finished["status"] == "succeeded", finished["error"]
-    assert finished["progress"] == {"completed": 6, "total": 6}
-    assert service.store.get(task["id"], private=True)["execution"] == execution
-    saved = ResultStore(service.runs_root).get("experiments", finished["result"]["experiment_run_id"], hydrate=False)
-    assert len(saved["rows"]) == 5
-    subsets = list((service.data_root / "research/subsets").glob("*/manifest.json"))
-    assert len(subsets) == 1
-    projection = json.loads(subsets[0].read_bytes())["projection"]
-    assert projection["parent_data_version"] == manifest["id"]
-    assert projection["codes"] == sorted(document["data"]["codes"])
+    assert finished["status"] == "failed" and "缺少准备状态" in finished["error"]
+    assert not ResultStore(service.runs_root).list("experiments")
 
 
 def _frozen_snapshot_leaf(service, identifier, data_root):
@@ -877,14 +876,71 @@ def test_web_experiment_task_validates_queues_runs_and_exposes_results(tmp_path)
     response = client.post("/api/v1/research/experiments", json=body, headers={"Idempotency-Key": "experiment-ok-1"})
     assert response.status_code == 202, response.text
     task = response.json()
-    assert task["kind"] == "experiment" and task["progress"] == {"completed": 0, "total": 6}
+    assert task["kind"] == "experiment" and task["progress"] == {"completed": 0, "total": 4}
     assert [t["id"] for t in client.get("/api/v1/research/tasks").json()["items"]] == [task["id"]]
     assert service.store.claim() == task["id"]
     finished = run_claimed(service, task["id"])
     assert finished["status"] == "succeeded", finished["error"]
-    assert finished["progress"] == {"completed": 6, "total": 6}
+    assert finished["progress"] == {"completed": 4, "total": 4}
     run_id = finished["result"]["experiment_run_id"]
     saved = client.get("/api/v1/experiments/" + run_id).json()
     assert saved["selection"]["candidate_id"] == finished["result"]["selected_candidate"]
-    assert len(saved["rows"]) == 5 and client.get("/api/v1/experiments").json()["total"] == 1
+    assert len(saved["rows"]) == 3 and client.get("/api/v1/experiments").json()["total"] == 1
     assert all(client.get("/api/v1/backtests/" + row["backtest_run_id"]).status_code == 200 for row in saved["rows"])
+
+
+def test_same_factors_allow_distinct_weight_policies_and_protect_test_boundary(tmp_path):
+    leaf, manifest = published_fixed_pool(tmp_path, tmp_path / "data")
+    leaf = leaf.parent
+    _, _, calendar, _ = load_market(leaf)
+    dates = (
+        calendar.loc[calendar.is_open & calendar.date.between(SAMPLE_START, SAMPLE_END), "date"]
+        .dt.strftime("%Y-%m-%d")
+        .tolist()
+    )
+    config = ResearchConfig(
+        DataConfig(leaf, manifest["start"], manifest["end"], CODES),
+        BacktestConfig(SAMPLE_START, SAMPLE_END, topk=3),
+        tmp_path / "runs",
+        evaluation=EvaluationConfig(horizons=(1, 3)),
+    )
+    doc = plan_document()
+    doc["periods"] = {
+        name: {"start": dates[left], "end": dates[right]}
+        for name, left, right in [("train", 0, 25), ("validation", 26, -1)]
+    }
+    for index, candidate in enumerate(doc["candidates"]):
+        candidate["factors"] = [
+            {"name": "momentum", "window": 20, "weight": 0.5},
+            {"name": "volatility", "window": 10, "weight": 0.5},
+        ]
+        candidate["allocation"] = {
+            "frequency": ["weekly", "monthly"][index],
+            "rules": {"minimum_common_days": 20, "minimum_common_stocks": 8, "window_sessions": 126},
+        }
+    plan = ExperimentPlan.from_dict(doc)
+    assert ExperimentPlan.from_dict(plan.as_dict()) == plan
+    result = workflow.run_experiment(config, plan)
+    archive = ResultStore(config.runs_dir)
+    report = archive.get("experiments", result["run_id"])
+    assert len(report["rows"]) == 3
+    chosen = report["rows"][-1]
+    assert chosen["period"] == "validation" and chosen["candidate_id"] == report["selection"]["candidate_id"]
+    account = archive.get("backtests", chosen["backtest_run_id"])
+    assert "holdout_start" not in chosen["allocation"]
+    periods = account["metadata"]["allocation"]["periods"]
+    assert periods and all(
+        p["training_evidence_cutoff_at"][:10] < p["signal_date"] < p["first_execution"] for p in periods
+    )
+    assert chosen["allocation"] == next(c.allocation for c in plan.candidates if c.id == chosen["candidate_id"])
+    assert any(
+        row["weights"] != row["previous_weights"]
+        for current in report["rows"]
+        for row in archive.get("backtests", current["backtest_run_id"])["metadata"]["allocation"]["periods"]
+    )
+    doc["candidates"][1]["allocation"]["holdout_start"] = dates[27]
+    with pytest.raises(ValueError, match="额外留出"):
+        ExperimentPlan.from_dict(doc)
+    doc["candidates"][1]["allocation"] = doc["candidates"][0]["allocation"]
+    with pytest.raises(ValueError, match="完全相同"):
+        ExperimentPlan.from_dict(doc)

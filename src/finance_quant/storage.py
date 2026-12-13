@@ -16,7 +16,9 @@ from finance_quant.research.performance import enrich_backtest
 from finance_quant.storage_tables import hydrate_tables
 
 ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
-EXPERIMENT_RECORD = re.compile(r"plan|selection(?:-[12])?|trials|trial-run|trial-[12]-[1-9][0-9]?(?:-started)?")
+EXPERIMENT_RECORD = re.compile(
+    r"plan|checkpoint|selection(?:-[12])?|trials|trial-run|trial-[12]-[1-9][0-9]?(?:-started)?"
+)
 
 
 @lru_cache(maxsize=256)
@@ -104,6 +106,7 @@ class ResultStore:
             "factors",
             "evaluations",
             "experiments",
+            "alpha_archives",
             "formulas",
             "formula_failures",
         } or not ID_PATTERN.fullmatch(run_id):
@@ -115,6 +118,9 @@ class ResultStore:
 
     def exists(self, category: str, run_id: str) -> bool:
         return self.path(category, run_id).exists()
+
+    def account_metadata(self, run_id: str) -> dict[str, Any]:
+        return self.get("backtests", run_id, hydrate=False).get("metadata", {})
 
     def digest(self, category: str, run_id: str) -> str:
         """Content digest of the published document; changes if the stored artifact is altered."""

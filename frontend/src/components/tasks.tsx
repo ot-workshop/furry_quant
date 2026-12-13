@@ -2,12 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { RightOutlined } from "@ant-design/icons";
 import { poolLabel } from "../utils/format";
 import {
-  App,
   Button,
   Descriptions,
   Flex,
   Pagination,
-  Popconfirm,
   Progress,
   Space,
   Steps,
@@ -18,11 +16,17 @@ import {
   comparisonPrefill,
   isExperimentTask,
   isForwardTask,
-  researchApi,
   type ResearchRequest,
   type ResearchTask,
 } from "../api/research";
-import { describeError } from "../api/http";
+import {
+  displayStatus,
+  isPaused,
+  labActions,
+  shortId,
+  taskKind,
+} from "../app/taskActions";
+import { TaskControl } from "./TaskControl";
 import { navigate, paths } from "../app/routes";
 import {
   factorLabel,
@@ -30,6 +34,7 @@ import {
   formatDuration,
   REBALANCE_LABELS,
 } from "../utils/format";
+import { allocationFrequency } from "../research/form";
 import { describeTaskFailure } from "../utils/taskFailure";
 import { AppLink, EmptyState, StatusTag } from "./ui";
 
@@ -55,6 +60,14 @@ function stageIndex(task: ResearchTask): number {
 }
 
 function percent(task: ResearchTask) {
+  const summary = task.training_summary;
+  if (summary && task.status !== "succeeded")
+    return Math.min(
+      99,
+      Math.floor(
+        (100 * (summary.completed ?? 0)) / (summary.target ?? summary.updates),
+      ),
+    );
   const { completed, total } = task.progress;
   if (task.status === "succeeded") return 100;
   return total ? Math.round((completed / total) * 100) : 0;
@@ -93,23 +106,18 @@ export function ResultLinks({
   actionButtons?: boolean;
 }) {
   const button = actionButtons ? ({ type: "link" } as const) : undefined;
-  if (
-    "formula_action" in task.request &&
-    task.request.formula_action === "alpha_search"
-  ) {
-    if (!task.result?.alpha_search && task.status !== "succeeded") return null;
+  const actions = labActions(task);
+  if (actions)
     return (
-      <AppLink
-        button={button}
-        className="task-search-result-link"
-        to={paths.alphaSearch(task.request.parameters.mode, task.id)}
-        returnFocusId={`alpha-result-${task.id}`}
-        focusHeading
-      >
-        查看搜索结果
-      </AppLink>
+      <>
+        {actions.map(({ label, to }) => (
+          <AppLink key={to} button={button} to={to} focusHeading>
+            {label}
+          </AppLink>
+        ))}
+      </>
     );
-  }
+
   if (
     "formula_action" in task.request &&
     task.request.formula_action === "formula_search"
@@ -208,14 +216,63 @@ function RequestSummary({ task }: { task: ResearchTask }) {
     );
   }
   if ("formula_action" in task.request) {
-    if (task.request.formula_action === "formula_search") return null;
-    if (task.request.formula_action === "alpha_search") {
+    const req = task.request;
+    if (
+      req.formula_action === "conditioned_alpha_training" ||
+      req.formula_action === "conditioned_alpha_reselect" ||
+      req.formula_action === "conditioned_alpha_validation"
+    ) {
+      const meta = task.training_summary;
+      const pairs: [string, string][] = [["任务编号", task.id]];
+      if (req.model_id) pairs.push(["所属模型", req.model_id]);
+      if (meta) {
+        pairs.push(
+          ["行情快照", meta.snapshot_id],
+          ["训练期", meta.train.join(" 至 ")],
+          ["验证期", meta.validation.join(" 至 ")],
+          [
+            "公式词表",
+            meta.vocabulary === "constants-v1" ? "含数值常数" : "原始词表",
+          ],
+        );
+        if (meta.parent) pairs.push(["父模型", meta.parent]);
+      }
       return (
-        <Typography.Text>
-          行情快照 {task.request.parameters.snapshot_id}
-        </Typography.Text>
+        <>
+          <Descriptions
+            size="small"
+            column={{ xs: 1, lg: 2 }}
+            items={pairs.map(([label, children]) => ({
+              key: label,
+              label,
+              children,
+            }))}
+          />
+          {req.candidate_ids?.map((formula, i) => {
+            const run = task.result?.validation_runs?.[formula];
+            return (
+              <Space key={formula} wrap>
+                <span title={formula}>
+                  公式 {i + 1} · {shortId(formula)}
+                </span>
+                {run ? (
+                  <AppLink to={paths.backtest(run)}>{run}</AppLink>
+                ) : (
+                  (task.result?.validation_failures?.[formula] ??
+                  "暂无本次结果")
+                )}
+              </Space>
+            );
+          })}
+        </>
       );
     }
+    if (
+      !("parameters" in task.request) ||
+      task.request.formula_action === "formula_search"
+    )
+      return null;
+
     const { formula_entry, parameters } = task.request;
     if (parameters.search_task_id) {
       return (
@@ -314,58 +371,11 @@ function RequestSummary({ task }: { task: ResearchTask }) {
       />
     );
   }
-  if (
-    "weight_mode" in task.request &&
-    task.request.weight_mode === "dynamic_weights"
-  ) {
-    const request = task.request;
-    return (
-      <Descriptions
-        size="small"
-        column={{ xs: 1, md: 2 }}
-        items={[
-          { key: "mode", label: "权重模式", children: "动态权重三组对照" },
-          {
-            key: "snapshot",
-            label: "合成快照",
-            children: `${request.data.snapshot_id} · ${request.data.codes.length} 只`,
-          },
-          {
-            key: "dates",
-            label: "回测区间",
-            children: `${request.backtest.start} 至 ${request.backtest.end}`,
-          },
-          {
-            key: "rebalances",
-            label: "持仓调仓",
-            children:
-              REBALANCE_LABELS[request.backtest.rebalance_frequency ?? "daily"],
-          },
-        ]}
-      />
-    );
-  }
-  if ("weight_mode" in task.request) {
-    return (
-      <Descriptions
-        size="small"
-        column={{ xs: 1, md: 2 }}
-        items={[
-          {
-            key: "mode",
-            label: "权重模式",
-            children: "月度动态权重（合成试验）",
-          },
-          {
-            key: "sample",
-            label: "冻结样例",
-            children: task.request.sample_id,
-          },
-        ]}
-      />
-    );
-  }
-  const request = task.request as ResearchRequest;
+
+  return <ResearchSummary request={task.request as ResearchRequest} />;
+}
+
+export function ResearchSummary({ request }: { request: ResearchRequest }) {
   return (
     <Descriptions
       size="small"
@@ -396,12 +406,19 @@ function RequestSummary({ task }: { task: ResearchTask }) {
           children: `${request.backtest.start} ~ ${request.backtest.end}`,
         },
         {
+          key: "allocation",
+          label: "权重方式",
+          children: request.allocation
+            ? "动态权重 · " + allocationFrequency(request.allocation) + "调权"
+            : "固定权重",
+        },
+        {
           key: "factors",
-          label: "因子",
+          label: request.allocation ? "初始权重" : "因子",
           children: request.factors
             .map(
               (f) =>
-                `${factorLabel(f.name)}${f.window ? `(${f.window}日)` : ""} ${(f.weight * 100).toFixed(0)}%`,
+                `${f.saved_formula?.name ?? factorLabel(f.name)}${f.window ? `(${f.window}日)` : ""} ${(f.weight * 100).toFixed(0)}%`,
             )
             .join("，"),
         },
@@ -426,17 +443,35 @@ function RequestSummary({ task }: { task: ResearchTask }) {
   );
 }
 
-export function TaskDetail({ task }: { task: ResearchTask }) {
+export function TaskDetail({
+  task,
+  hideHeading = false,
+}: {
+  task: ResearchTask;
+  hideHeading?: boolean;
+}) {
   const failed = task.status === "failed" || task.status === "interrupted";
-  const failure = describeTaskFailure(task);
+  const failure = isPaused(task) ? null : describeTaskFailure(task);
   const missing = failure ? task.error_details?.missing_scores : undefined;
   return (
     <Flex vertical gap={12} className="task-detail-panel">
-      <div className="task-detail-header">
-        <Typography.Text strong className="task-detail-title">
-          {task.name}
-        </Typography.Text>
-      </div>
+      {!hideHeading && (
+        <div className="task-detail-header">
+          <Typography.Text strong className="task-detail-title">
+            {task.name}
+          </Typography.Text>
+        </div>
+      )}
+      {task.strategy_source && (
+        <AppLink
+          to={paths.strategy(
+            task.strategy_source.id,
+            task.strategy_source.revision,
+          )}
+        >
+          查看策略 · 第 {task.strategy_source.revision} 版
+        </AppLink>
+      )}
       {task.kind !== "backtest_purge" &&
       !isExperimentTask(task) &&
       !isForwardTask(task) &&
@@ -517,7 +552,59 @@ export function TaskDetail({ task }: { task: ResearchTask }) {
   );
 }
 
-const PAGE_SIZE = 20;
+function TaskFacts({ task }: { task: ResearchTask }) {
+  const meta = task.training_summary;
+  const req = task.request;
+  let facts: string[] = [];
+  if (meta) {
+    facts = [
+      meta.stock_count + " 只股票",
+      meta.device === "cuda" ? "GPU" : "CPU",
+      meta.batch_size.toLocaleString() +
+        " 条 × " +
+        meta.updates.toLocaleString() +
+        " 批",
+    ];
+    if (meta.completed != null)
+      facts.push(
+        `已更新 ${meta.completed} / ${(meta.target ?? meta.updates).toLocaleString()} 批`,
+      );
+    if (meta.candidate_count != null)
+      facts.push("去重 " + meta.candidate_count.toLocaleString() + " 条");
+    if (meta.selected_count != null && !isPaused(task))
+      facts.push("入池 " + meta.selected_count + " 条");
+  } else if ("formula_action" in req) {
+    if (req.formula_action === "conditioned_alpha_validation") {
+      const success = Object.keys(task.result?.validation_runs ?? {}).length;
+      const failures = Object.keys(
+        task.result?.validation_failures ?? {},
+      ).length;
+      facts = [
+        `本批 ${req.candidate_ids?.length ?? 0} 条`,
+        `成功 ${success}`,
+        `失败 ${failures}`,
+      ];
+    }
+
+    if ("model_id" in req && req.model_id)
+      facts.push(
+        "模型 " +
+          (req.model_id.startsWith("task-")
+            ? shortId(req.model_id)
+            : req.model_id),
+      );
+  }
+  if (!facts.length) return null;
+  return (
+    <div className="task-facts">
+      {facts.map((fact, i) => (
+        <span key={i}>{fact}</span>
+      ))}
+    </div>
+  );
+}
+
+export const PAGE_SIZE = 20;
 
 export function TaskTable({
   tasks,
@@ -525,14 +612,17 @@ export function TaskTable({
   compact = false,
   expandedId,
   resetKey,
+  paging,
+  standalone = false,
 }: {
   tasks: ResearchTask[];
   onChanged: () => void;
   compact?: boolean;
   expandedId?: string | null;
   resetKey?: string;
+  paging?: { page: number; total: number; change: (page: number) => void };
+  standalone?: boolean;
 }) {
-  const { message } = App.useApp();
   const [page, setPage] = useState(1);
   const focusedIndex = expandedId
     ? tasks.findIndex((task) => task.id === expandedId)
@@ -542,7 +632,13 @@ export function TaskTable({
   const maxPage = Math.max(1, Math.ceil(tasks.length / PAGE_SIZE));
   const [expandedDetails, setExpandedDetails] = useState<
     Record<string, boolean>
-  >(() => (expandedId ? { [expandedId]: true } : {}));
+  >(() => {
+    const saved =
+      !compact && !standalone && typeof window !== "undefined"
+        ? window.history.state?.taskExpanded
+        : null;
+    return saved ?? (expandedId ? { [expandedId]: true } : {});
+  });
   const [expandedReasons, setExpandedReasons] = useState<
     Record<string, boolean>
   >({});
@@ -586,21 +682,11 @@ export function TaskTable({
     );
   }
 
-  const activePage = Math.min(page, maxPage);
-  const visibleTasks = compact
-    ? tasks
-    : tasks.slice((activePage - 1) * PAGE_SIZE, activePage * PAGE_SIZE);
-
-  async function cancel(task: ResearchTask) {
-    try {
-      await researchApi.cancel(task.id);
-      message.success("已取消排队任务");
-    } catch (error) {
-      message.error(describeError(error));
-    } finally {
-      onChanged();
-    }
-  }
+  const activePage = paging?.page ?? Math.min(page, maxPage);
+  const visibleTasks =
+    compact || paging
+      ? tasks
+      : tasks.slice((activePage - 1) * PAGE_SIZE, activePage * PAGE_SIZE);
 
   function toggleDetail(taskId: string) {
     setExpandedDetails((prev) => ({
@@ -613,7 +699,18 @@ export function TaskTable({
     <div className="task-list-wrap">
       <div className="task-list" role="list">
         {visibleTasks.map((task) => {
-          const failure = describeTaskFailure(task);
+          const kind = taskKind(task);
+          const category =
+            kind &&
+            (
+              {
+                conditioned_alpha_training: "联合训练",
+                conditioned_alpha_reselect: "归档重选",
+
+                conditioned_alpha_validation: "单因子回测",
+              } as Record<string, string>
+            )[kind];
+          const failure = isPaused(task) ? null : describeTaskFailure(task);
           const duration = formatDuration(task.started_at, task.finished_at);
           const detailOpen = !compact && Boolean(expandedDetails[task.id]);
           const reasonOpen = Boolean(expandedReasons[task.id]);
@@ -622,23 +719,45 @@ export function TaskTable({
           const isActive =
             task.status === "queued" || task.status === "running";
           const detailId = `task-detail-${task.id}`;
-          const cancelAction =
-            task.status === "queued" ? (
-              <Popconfirm
-                title="取消这个排队任务？"
-                onConfirm={() => void cancel(task)}
-              >
-                <Button size={compact ? "small" : undefined} type="link" danger>
-                  取消
-                </Button>
-              </Popconfirm>
-            ) : null;
-
+          const control = (
+            <TaskControl task={task} reload={onChanged} compact={compact} />
+          );
           return (
             <div
               key={task.id}
               role="listitem"
               data-task-id={task.id}
+              id={compact ? undefined : `task-row-${task.id}`}
+              onClickCapture={
+                compact
+                  ? undefined
+                  : (event) => {
+                      const link = (event.target as HTMLElement)?.closest(
+                        "a,button[data-navigate]",
+                      );
+                      if (
+                        !link ||
+                        event.metaKey ||
+                        event.ctrlKey ||
+                        event.shiftKey ||
+                        event.altKey
+                      )
+                        return;
+                      window.history.replaceState(
+                        {
+                          ...window.history.state,
+                          ...(!standalone
+                            ? { taskExpanded: expandedDetails }
+                            : {}),
+                          returnFocus: {
+                            id: `task-row-${task.id}`,
+                            scrollY: window.scrollY,
+                          },
+                        },
+                        "",
+                      );
+                    }
+              }
               tabIndex={compact ? undefined : 0}
               className={`task-row${compact ? "" : " task-row-interactive"}${isFailureAccent ? " task-row-failed" : ""}${detailOpen ? " task-row-open" : ""}`}
               onClick={
@@ -708,21 +827,22 @@ export function TaskTable({
                         </Typography.Text>
                       </div>
                       <span className="task-row-badges">
-                        <StatusTag status={task.status} />
+                        <StatusTag status={displayStatus(task)} />
+                        {category && !compact && <Tag>{category}</Tag>}
                         {isExperimentTask(task) ? <Tag>方案比较</Tag> : null}
                         {"formula_action" in task.request &&
-                        task.request.formula_action !== "alpha_search" &&
+                        "parameters" in task.request &&
                         (task.request.formula_action === "formula_search" ||
                           task.request.parameters.search_task_id) ? (
                           <Tag>合成样例</Tag>
                         ) : null}
-                        {isForwardTask(task) ? (
+                        {!standalone && isForwardTask(task) ? (
                           <Tag>{forwardStage(task)}</Tag>
                         ) : null}
                       </span>
                     </div>
                     {compact ? (
-                      <div className="task-row-actions">{cancelAction}</div>
+                      <div className="task-row-actions">{control}</div>
                     ) : null}
                     <div className="task-row-spacer" aria-hidden="true" />
                   </div>
@@ -733,6 +853,7 @@ export function TaskTable({
                         : "task-row-sub task-row-sub-indented"
                     }
                   >
+                    {!compact && <TaskFacts task={task} />}
                     {failure ? (
                       <div className="task-row-reason">
                         <div
@@ -779,6 +900,9 @@ export function TaskTable({
                       </div>
                     ) : null}
                     <div className="task-row-meta">
+                      <code title={task.id} className="task-short-id">
+                        {shortId(task.id)}
+                      </code>
                       <span className="numeric-token">
                         {formatDateTime(task.created_at)}
                       </span>
@@ -787,8 +911,9 @@ export function TaskTable({
                           耗时 <span className="numeric-token">{duration}</span>
                         </span>
                       ) : null}
-                      {task.status === "failed" ||
-                      task.status === "interrupted" ? (
+                      {!task.training_summary &&
+                      (task.status === "failed" ||
+                        task.status === "interrupted") ? (
                         <span className="numeric-token">
                           进度 {task.progress.completed}/{task.progress.total}
                         </span>
@@ -811,13 +936,15 @@ export function TaskTable({
                 </div>
                 {!compact ? (
                   <div className="task-row-actions">
-                    {cancelAction}
+                    {control}
+
                     {task.kind !== "backtest_purge" &&
                     !isExperimentTask(task) &&
                     !isForwardTask(task) &&
                     !("formula_action" in task.request) ? (
                       <Button
                         type="link"
+                        data-navigate="true"
                         onClick={(event) => {
                           event.stopPropagation();
                           navigate(paths.newResearch(task.id));
@@ -829,6 +956,7 @@ export function TaskTable({
                     {comparisonPrefill(task).request ? (
                       <Button
                         type="link"
+                        data-navigate="true"
                         onClick={(event) => {
                           event.stopPropagation();
                           navigate(paths.newReturnComparison(task.id));
@@ -858,20 +986,20 @@ export function TaskTable({
                   className={`task-row-detail${isFailureAccent ? " task-row-detail-failed" : ""}`}
                   onClick={(event) => event.stopPropagation()}
                 >
-                  <TaskDetail task={task} />
+                  <TaskDetail task={task} hideHeading={standalone} />
                 </div>
               ) : null}
             </div>
           );
         })}
       </div>
-      {!compact && tasks.length > PAGE_SIZE ? (
+      {!compact && (paging?.total ?? tasks.length) > PAGE_SIZE ? (
         <Flex justify="end" style={{ marginTop: 12 }}>
           <Pagination
             current={activePage}
             pageSize={PAGE_SIZE}
-            total={tasks.length}
-            onChange={setPage}
+            total={paging?.total ?? tasks.length}
+            onChange={paging?.change ?? setPage}
             showSizeChanger={false}
           />
         </Flex>

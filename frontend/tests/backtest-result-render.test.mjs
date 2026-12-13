@@ -57,7 +57,7 @@ let impactCost;
 const selection = {
   candidate_id: "a",
   score: 0.01,
-  metric: "validation_excess_return",
+  metric: "train_excess_return",
   ranking: [{ candidate_id: "a", score: 0.01 }],
   tie_break: "candidate_id_ascending",
 };
@@ -74,11 +74,10 @@ const result = {
   },
   plan: {
     name: "显示回归",
-    selection_metric: "validation_excess_return",
+    selection_metric: "train_excess_return",
     periods: {
-      development: { start: "2025-01-02", end: "2025-01-17" },
-      validation: { start: "2025-01-20", end: "2025-02-04" },
-      test: { start: "2025-02-05", end: "2025-02-28" },
+      train: { start: "2025-01-02", end: "2025-02-04" },
+      validation: { start: "2025-02-05", end: "2025-02-28" },
     },
     candidates: [
       {
@@ -118,9 +117,9 @@ const metrics = {
   avg_turnover: 0,
 };
 result.rows = [
+  { candidate_id: "a", period: "train", trading_days: 2, metrics },
+  { candidate_id: "b", period: "train", trading_days: 2, metrics },
   { candidate_id: "a", period: "validation", trading_days: 2, metrics },
-  { candidate_id: "b", period: "validation", trading_days: 2, metrics },
-  { candidate_id: "a", period: "test", trading_days: 2, metrics },
 ];
 
 globalThis.fetch = async (url) => {

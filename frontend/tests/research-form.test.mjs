@@ -102,3 +102,111 @@ test("earnings yield missing policy survives request and draft round trips witho
   assert.match(f.buildRequest(strict, insufficientCoverage).errors.join(), /切换缺失处理/);
   assert.deepEqual(f.buildRequest(base, insufficientCoverage).errors, []);
 });
+
+test("filtered pools can mix saved formulas without silently discarding early allocation", () => {
+  const opts = options();
+  const form = {...f.defaultForm(opts),filtersEnabled:true};
+  assert.equal(f.canMixSavedFormulas(form,opts),true);
+  assert.match(f.poolCapabilities(form,opts).early_allocation,/提前调权/);
+  const next={...form,dynamic:true,allocation:{weight_start:"2025-01-03",frequency:"weekly",limits:{},rules:{minimum_common_days:3,window_sessions:20},holding_sessions:1}};
+  assert.match(f.buildRequest(next,opts).errors.join(),/提前调权/);
+  assert.equal(f.canMixSavedFormulas({...form,sourceMode:"index_warehouse"},opts),false);
+});
+
+test("warehouse formulas use the selected pool's history, financial coverage and version", () => {
+  const opts = options();
+  opts.snapshots[0].market_fields = ["close"];
+  const market = {
+    id: "market-a", codes_count: 3, codes: opts.defaults.data.codes, trading_dates: opts.snapshots[0].trading_dates,
+    start: "2025-01-02", data_start: "2025-01-02", end: "2025-06-30",
+    financial_coverage: { covered: 3, total: 3 },
+  };
+  const index = { ...market, id: "csi300-a" };
+  opts.historical_indices = [index];
+  opts.market_universes = [market];
+  const saved = { id: "saved-formula-warehouse", revision: 2, formula_id: "earnings", name: "利润市值比",
+    fields: ["total_mv", "ttm_net_profit"], financial_fields: ["ttm_net_profit"],
+    expression: "ttm_net_profit / total_mv", lookback: 2, source: "manual" };
+  const base = { ...f.defaultForm(opts), filtersEnabled:false, factors: [f.savedFormulaRow(saved, 100)] };
+  for (const state of [
+    { ...base, sourceMode: "index_warehouse" },
+    { ...base, sourceMode: "market_warehouse" },
+    { ...base, snapshotId: market.id },
+  ]) {
+    assert.ok(f.canMixSavedFormulas(state, opts));
+    assert.match(f.poolCapabilities(state, opts).early_allocation, /提前调权/);
+    const result = f.buildRequest(state, opts, [saved]);
+    assert.deepEqual(result.errors, []);
+    assert.equal(result.request.data.warehouse_id, state.sourceMode === "index_warehouse" ? index.id : market.id);
+    assert.equal(result.request.financial_version, opts.financial_data.version);
+    assert.equal(result.request.factors[0].saved_formula.revision, 2);
+    const restored = f.formFromRequest(result.request, opts);
+    assert.deepEqual(restored.warnings, []);
+    assert.deepEqual(f.buildRequest(restored.form, opts, [saved]).request.data, result.request.data);
+    assert.match(f.buildRequest(state, { ...opts, financial_data: null }, [saved]).errors.join(), /财务/);
+  }
+  market.financial_coverage = { covered: 2, total: 3, covered_codes: market.codes.slice(0, 2) };
+  const subset = { ...base, snapshotId: market.id, codes: market.codes.slice(1) };
+  assert.deepEqual(f.financialCoverage(subset, opts), { covered: 1, total: 2 });
+  assert.match(f.buildRequest(subset, opts, [saved]).errors.join(), /财务数据须覆盖/);
+  assert.deepEqual(f.buildRequest({ ...subset, codes: market.codes.slice(0, 2) }, opts, [saved]).errors, []);
+  index.financial_coverage = { covered: 1, total: 3 };
+  assert.match(f.buildRequest({ ...base, sourceMode: "index_warehouse" }, opts, [saved]).errors.join(), /财务/);
+  assert.equal(f.canMixSavedFormulas({ ...base, warehouseId: "gone", sourceMode: "index_warehouse" }, opts), false);
+  assert.match(f.buildRequest(base, opts, [saved]).errors.join(), /缺少行情字段 total_mv/);
+});
+
+test("preserve rates, refuse stale formula identity and show missing snapshot fields",()=>{
+  const opts=options();
+  opts.snapshots[0].market_fields=["close"];
+  const saved={id:"saved-formula-f",revision:2,formula_id:"one",name:"PB",fields:["pb"],expression:"pb",lookback:0,source:"manual"};
+  const form={...f.defaultForm(opts),riskFreeRate:4.25,factors:[f.savedFormulaRow(saved,100)]};
+  assert.match(f.buildRequest(form,opts,[{...saved,formula_id:"two"}]).errors.join(),/有效的已保存公式/);
+  assert.match(f.buildRequest(form,opts,[saved]).errors.join(),/缺少行情字段 pb/);
+  opts.snapshots[0].market_fields.push("pb");
+  const result=f.buildRequest(form,opts,[saved]);
+  assert.deepEqual(result.errors,[]);
+  assert.equal(result.request.backtest.risk_free_rate,0.0425);
+  const restored=f.formFromRequest(result.request,opts);
+  assert.equal(restored.form.riskFreeRate,4.25);
+  assert.equal(restored.form.factors.find(row=>row.savedFormula).savedFormula.formula_id,"one");
+});
+
+test("auto grouping is adjustable, and manual counts above ten survive draft and account reuse", () => {
+  const opts = options();
+  const form = f.defaultForm(opts);
+  const built = f.buildRequest(form,opts);
+  assert.equal(built.request.evaluation.auto_max_groups,10);
+  assert.deepEqual([20,99,100,299,300,5000].map(n=>f.suggestedGroups(n,10)),[3,3,5,5,10,10]);
+  assert.equal(f.suggestedGroups(5000,25),25);
+  assert.equal(f.suggestedGroups(100,4),4);
+  const changed = f.buildRequest({...form,autoMaxGroups:40},opts);
+  assert.equal(f.formFromRequest(changed.request,opts).form.autoMaxGroups,40);
+  const errors=[];
+  const manual = f.buildEvaluation({...form,grouping:"manual",groups:20},errors,200);
+  assert.deepEqual(errors,[]);
+  assert.equal(manual.groups,20);
+  assert.equal(manual.min_cross_section,form.minCrossSection);
+  assert.ok(!("auto_max_groups" in manual));
+  assert.equal(f.mergeDraft(form,{groups:20},opts).grouping,"manual");
+  const restored=f.formFromRequest({...built.request,evaluation:manual},opts).form;
+  assert.equal(restored.grouping,"manual");
+  assert.equal(restored.groups,20);
+  assert.match(f.buildRequest(restored,opts).errors.join(),/仅有 3 只股票/);
+  assert.match(f.buildRequest({...form,autoMaxGroups:1},opts).errors.join(),/自动分组上限/);
+});
+
+test("head bands and Top-K have separate boundaries and do not alter the main account", () => {
+  const opts=options();
+  const form={...f.defaultForm(opts), grouping:"percentile",percentileText:"1， 10"};
+  const built=f.buildRequest(form,opts);
+  assert.deepEqual(built.request.evaluation.percentiles,[1,10]);
+  assert.equal(f.formFromRequest(built.request,opts).form.percentileText,"1, 10");
+  for (const percentileText of ["0,1","5,5","10,2","5,100","","bad"]) {
+    assert.match(f.buildRequest({...form,percentileText},opts).errors.join(),/分位边界/);
+  }
+  assert.deepEqual(f.parseHoldings("10， 50, 20, 10"),[10,20,50]);
+  assert.deepEqual(f.suggestedHoldings(10,300,35),[10,20,35,50,100]);
+  assert.deepEqual(f.suggestedHoldings(1,3,3),[1,2,3]);
+  assert.equal(built.request.backtest.topk,form.topk);
+});

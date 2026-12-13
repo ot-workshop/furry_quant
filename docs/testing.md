@@ -34,16 +34,29 @@ npm --prefix frontend ci --no-audit --no-fund
 uv run ruff check src alembic tests scripts
 uv run ruff format --check src alembic tests scripts
 uv run mypy
+uv run python scripts/check_type_baseline.py
+uv run python scripts/check_module_registry.py
+uv run lint-imports --no-cache
 uv run pytest -q --ignore=tests/integration
-npm --prefix frontend run format:check
-npm --prefix frontend test
-npm --prefix frontend run typecheck
-npm --prefix frontend run build
+npm --prefix frontend run check
 ```
 
-`build` 自身也执行 `tsc --noEmit`；单列 `typecheck` 便于定位失败。默认 `uv run pytest -q` 会收集集成文件，但数据库开关未启用时会跳过；跳过不能算集成通过。链接权限等平台跳过也必须记录，涉及该修复的路径需在支持的平台补验。
+[开发约定](../AGENTS.md)与[模块复用表](module-registry.md)列出受保护的入口和跨模块用例。CI 在 `full-tests.yml` 的测试任务中运行这些检查。
+
+- `mypy` 的零错误检查覆盖 AlphaLab、任务提交、执行费用、绩效、调权及公式求值等模块。`check_type_baseline.py` 额外覆盖整个应用包与 Transformer 工作进程的顶层 Python 文件。`scripts/mypy-baseline.txt` 记录存量诊断，按文件、错误码、消息、语句和出现次数匹配。新增诊断和已修复但未删除的清单项都会失败。
+- `check_module_registry.py` 检查链接和声明位置。`lint-imports` 检查静态依赖边界。两者不判断两段不同写法的算法是否等价。
+- `npm --prefix frontend run check` 依次检查 Prettier、ESLint、Stylelint、重复代码，再运行前端测试、类型检查和构建。`frontend/eslint-baseline.txt` 仅容纳已记录的警告。修复后只删对应条目，不整体更新清单。PR 检查还将两份清单与目标提交比较，已建立的清单只允许减少。
+- `lint:duplicates` 从仓库根目录扫描应用、训练工作进程和前端源码，排除固定上游模型目录与虚拟环境。达到 25 行和 150 个词法单元的重复块会导致失败。短片段和换名改写仍需评审。
+- `tests/test_conditioned_alpha.py` 对照普通研究与工作台的留出截止规则，按期核对权重、有效天数和整段实付费用。`tests/test_alpha_factor_analysis.py` 使用不同回测指标检查大模型请求，拒绝错配编号，不访问外部模型。
+- `frontend/tests/test_candidate_validation_navigation_browser.py` 在隔离库核对原验证、补跑、工作台回链和组合页面。通过页面实际提交滚动回放，再查 Qlib 账户、分期记录和页面显示。
+- `tests/test_formula_panel.py` 将批量窗口和历史标量算法独立对照，覆盖 2 至 252 日、极端值、并列名次、分块边界、停牌、缺失、常数和十条种子。除浮点结果外还要核对每日排序。
+- `tests/test_alpha_lab_account_parity.py` 对平滑、价格变化、多层滚动三条公式分别校验快速计算、正式信号排名、用复权开盘价独立计算的 Rank IC 和扣费账户。逐笔比较成交股数、金额和费用，按日期与股票核对持仓，另断言三条净值曲线两两不同。合成样例与真实历史数据的浮点并列情况可能不同。
+
+默认 `uv run pytest -q` 会收集集成文件，但数据库开关未启用时会跳过；跳过不能算集成通过。链接权限等平台跳过也必须记录，涉及该修复的路径需在支持的平台补验。
 
 ## 真实 PostgreSQL 集成
+
+`tests/integration/test_alpha_lab_workflow.py` 需要 CPU Transformer 运行时。与 CI 一致，先运行 `uv sync --directory scripts/transformer_cpu --python 3.12.11 --frozen --no-dev`。该用例从接口提交 8 条公式、更新一次，核对梯度、检查点、冻结名单、验证账户和留出组合。它还检查同键变参、快照缺字段、冻结名单与候选归档被改、连续两次补跑、按报告编号回看和数据集登记。再用缺少新统计列的候选库续训，核对父档案摘要不变。它使用 12 只合成股票，不验证实盘表现。
 
 使用全新测试服务器或独立测试数据库，不能把开发/生产连接改名后复用。库名须以 `fq_` 开头或以 `_test` 结尾，夹具还会核验实际连接；它们会创建/删除随机 schema，备份恢复夹具会创建/删除一次性数据库。运行账号应具备相应权限，并安装与服务端主版本相同或更高的 `pg_dump`、`pg_restore`，加入 PATH 或设置 `POSTGRES_BIN`。
 

@@ -403,6 +403,23 @@ def test_backup_round_trip_preserves_projected_and_whole_warehouse_results(empty
         assert report.status_code == 200
         results[kind] = (result_id, data_id, report.content, store.get("experiments", result_id, hydrate=False))
 
+    # A saved strategy must survive restoration without retaining the old storage path.
+    strategy_request = {
+        "name": "迁移后复用",
+        "data": request["data"],
+        "factors": request["plan"]["candidates"][0]["factors"],
+        "backtest": {**request["backtest"], **request["plan"]["periods"]["train"]},
+        "evaluation": request["evaluation"],
+    }
+    created = client.post(
+        "/api/v1/research/strategies",
+        json={"request": strategy_request},
+        headers={"Idempotency-Key": "backup-strategy"},
+    )
+    assert created.status_code == 201, created.text
+    strategy_url = f"/api/v1/research/strategies/{created.json()['id']}/revisions/1"
+    strategy = client.get(strategy_url).json()
+    assert strategy["request"]["data"]["codes"] == sorted(strategy_request["data"]["codes"])
     whole, selected = results["whole"], results["selected"]
     assert whole[1].startswith("historical-") and not whole[1].startswith("historical-market-projection-")
     assert selected[1].startswith("historical-market-projection-")
@@ -424,6 +441,14 @@ def test_backup_round_trip_preserves_projected_and_whole_warehouse_results(empty
     recovered = TestClient(
         create_app(result_store=recovered_store, task_service=recovered_service), base_url="http://127.0.0.1"
     )
+    assert recovered.get(strategy_url).json() == strategy
+    launched = recovered.post(
+        strategy_url + "/runs",
+        json={"mode": "single", **request["plan"]["periods"]["train"]},
+        headers={"Idempotency-Key": "restored-strategy"},
+    )
+    assert launched.status_code == 202, launched.text
+    assert launched.json()["request"] == strategy["request"]
     with target.connect() as connection:
         saved = {row.id: row.manifest["kind"] for row in connection.execute(select(dataset.c.id, dataset.c.manifest))}
     assert saved[whole[1]] == "historical_market_warehouse"

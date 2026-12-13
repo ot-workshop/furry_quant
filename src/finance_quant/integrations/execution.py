@@ -96,6 +96,11 @@ class ScheduledTopkStrategy(TopkDropoutStrategy):
     def __init__(self, *, rebalance_dates, **kwargs):
         self.rebalance_dates = set(rebalance_dates)
         super().__init__(**kwargs)
+        if self.n_drop == 0:
+            # Qlib's bottom selector uses [-n_drop:], which selects every holding for zero.
+            # Its holding-period guard prevents voluntary sales while vacant slots can
+            # still be filled by the usual ranked orders. Index exits use a separate strategy.
+            self.hold_thresh = math.inf
 
     def generate_trade_decision(self, execute_result=None):
         day, _ = self.trade_calendar.get_step_time(self.trade_calendar.get_trade_step())

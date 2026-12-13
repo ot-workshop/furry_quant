@@ -245,6 +245,30 @@ def test_two_stock_activity_rejection_explains_counts_and_later_start_recovers(t
     later = replace(config, backtest=replace(config.backtest, start=str(pd.Timestamp(dates[125]).date())))
     validate_research_data(later, market, calendar)
 
+    # Admission checks only the shape. The worker must reject incomplete decision days
+    # both before publication and when reusing a factor run from a shorter interval.
+    with pytest.raises(ValueError, match="缺少数据字段：amount"):
+        validate_research_data(config, market.drop(columns="amount"), calendar, check_scores=False)
+    validate_research_data(config, market, calendar, check_scores=False)
+
+    def publish_for(account):
+        return publish_factor_run(
+            market,
+            {"id": "incomplete-panel"},
+            config.runs_dir,
+            config.factors,
+            sessions=calendar.date,
+            coverage_for=account.backtest,
+        )
+
+    with pytest.raises(ValueError, match=r"共同有效1/2只.*成交额异动\[amount_anomaly\] 1/2只"):
+        publish_for(config)
+    assert not (config.runs_dir / "factors").exists()
+    successful = publish_for(later)
+    assert successful["history"]
+    with pytest.raises(ValueError, match=r"共同有效1/2只"):
+        publish_for(config)
+
 
 def alternating_bars(code, dates):
     dates = pd.DatetimeIndex(dates)

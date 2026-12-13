@@ -3,10 +3,11 @@ import { useEffect, useSyncExternalStore } from "react";
 export type Section =
   | "dashboard"
   | "research"
+  | "strategies"
   | "formulas"
   | "formula-help"
   | "formula-from-text"
-  | "formula-generate"
+  | "factor-research"
   | "forward-registrations"
   | "tasks"
   | "backtests"
@@ -26,7 +27,9 @@ export interface Route {
 const SECTIONS: Record<string, Section> = {
   "": "dashboard",
   research: "research",
+  strategies: "strategies",
   formulas: "formulas",
+  "factor-research": "factor-research",
   "forward-registrations": "forward-registrations",
   tasks: "tasks",
   backtests: "backtests",
@@ -38,7 +41,6 @@ const SECTIONS: Record<string, Section> = {
 };
 const FACTOR_PATHS: Partial<Record<string, Section>> = {
   "/factor-build/from-text": "formula-from-text",
-  "/factor-build/generate": "formula-generate",
 };
 
 const EVENT = "quant-route";
@@ -108,8 +110,48 @@ export function navigate(
       "",
     );
   }
+  const origin = window.history.state;
+  const inTasks = window.location.pathname === "/tasks";
+  const depth = inTasks && origin?.returnFocus ? 0 : origin?.taskDepth;
+  const keep =
+    typeof depth === "number" &&
+    /^\/(factor-research|backtests|evaluations|factors|experiments|research|strategies|formulas|forward-registrations)(\/|\?|$)/.test(
+      path,
+    );
+  // Keep scoped subpages only across tabs of this model, never across independent task entries.
+  const source = parseRoute(snapshot());
+  const destination = parseRoute(path);
+  const owner = source.params[1];
+  const sameModel =
+    owner &&
+    owner !== "new" &&
+    source.section === "factor-research" &&
+    destination.section === "factor-research" &&
+    owner === destination.params[1] &&
+    [source.params[0], destination.params[0]].every((key) =>
+      ["training", "candidates"].includes(key),
+    );
+  const tabs = sameModel ? { ...origin?.labTabs } : undefined;
+  if (tabs && source.params[0] !== destination.params[0]) {
+    if (
+      source.params[0] === "candidates" &&
+      (source.search.has("validation") || source.search.has("run"))
+    )
+      tabs.candidates = snapshot();
+  }
+  const state = {
+    ...(replace ? origin : {}),
+    ...(tabs && Object.keys(tabs).length ? { labTabs: tabs } : {}),
+    ...(focusHeading ? { focusHeading: true } : {}),
+    ...(keep
+      ? {
+          taskDepth: depth + (replace ? 0 : 1),
+          taskOrigin: inTasks ? snapshot() : origin.taskOrigin,
+        }
+      : {}),
+  };
   window.history[replace ? "replaceState" : "pushState"](
-    focusHeading ? { focusHeading: true } : null,
+    Object.keys(state).length ? state : null,
     "",
     path,
   );
@@ -154,31 +196,65 @@ export function setSearch(changes: Record<string, string | null | undefined>) {
 }
 
 const encode = encodeURIComponent;
+const factorResearchHome = "/factor-research";
 
 export const paths = {
   dashboard: () => "/",
+  strategies: () => "/strategies",
+  strategy: (id: string, revision: number) =>
+    `/strategies/${encode(id)}/${revision}`,
+  editStrategy: (id: string, revision: number, dynamic = false) =>
+    paths.strategy(id, revision) +
+    "/edit" +
+    (dynamic ? "?weights=dynamic" : ""),
+  reuseAccount: (runId: string) => `/research/new?backtest=${encode(runId)}`,
   newResearch: (fromTask?: string) =>
     `/research/new${fromTask ? `?from=${encode(fromTask)}` : ""}`,
+  researchFromFormula: (id: string, revision: number) =>
+    `${paths.newResearch()}?formula=${encode(id)}.${revision}`,
   formulas: (id?: string, revision?: number) =>
     `/formulas${id ? `/${encode(id)}` : ""}${revision ? `?revision=${revision}` : ""}`,
+  formulaResearch: (
+    id: string,
+    revision: number,
+    selection: { evaluation?: string; horizon?: string; account?: string } = {},
+  ): string => {
+    const query = new URLSearchParams({
+      revision: String(revision),
+      view: "research",
+    });
+    if (selection.evaluation) query.set("evaluation", selection.evaluation);
+    if (selection.horizon) query.set("horizon", selection.horizon);
+    if (selection.account) query.set("account", selection.account);
+    return paths.formulas(id) + "?" + query;
+  },
   formulaHelp: () => "/formulas/help",
-  alphaSession: (id?: string) =>
-    `/factor-build/generate?session=${id ? encode(id) : "new"}`,
+  alphaWorkspace: () => factorResearchHome,
+  alphaLabTraining: (id?: string) =>
+    id ? `${factorResearchHome}/training/${encode(id)}` : factorResearchHome,
+  alphaCandidates: (
+    modelId: string,
+    formulaId?: string,
+    source?: { validation: string } | { run: string },
+  ) => {
+    const query = new URLSearchParams();
+    if (formulaId) query.set("candidate", formulaId);
+    if (source && "validation" in source)
+      query.set("validation", source.validation);
+    if (source && "run" in source) query.set("run", source.run);
+    return `/factor-research/candidates/${encode(modelId)}${query.size ? "?" + query : ""}`;
+  },
+  reuseTraining: (id: string) =>
+    `/factor-research/training/new?from=${encode(id)}`,
+
   formulaFromText: () => "/factor-build/from-text",
   formulaGenerate: (task?: string, preview?: string) => {
     const query = new URLSearchParams();
     if (task) query.set("task", task);
     if (preview) query.set("preview", preview);
-    return `/factor-build/generate${query.size ? `?${query}` : ""}`;
+    return `/factor-research/samples${query.size ? `?${query}` : ""}`;
   },
-  alphaSearch: (
-    mode: "template" | "mutation" | "transformer",
-    task?: string,
-  ) => {
-    const query = new URLSearchParams({ mode });
-    if (task) query.set("task", task);
-    return `/factor-build/generate?${query}`;
-  },
+
   forwardRegistrations: () => "/forward-registrations",
   newForwardRegistration: () => "/forward-registrations/new",
   forwardRegistration: (id: string) => `/forward-registrations/${encode(id)}`,
@@ -203,7 +279,8 @@ export const paths = {
     return `/factors${search ? `?${search}` : ""}`;
   },
   evaluations: () => "/evaluations",
-  evaluation: (id: string) => `/evaluations/${encode(id)}`,
+  evaluation: (id: string, horizon?: string) =>
+    `/evaluations/${encode(id)}${horizon ? `?horizon=${encode(horizon)}` : ""}`,
   experiments: () => "/experiments",
   newExperiment: (selection?: string) =>
     `/experiments/new${selection ? `?selection=${encode(selection)}` : ""}`,

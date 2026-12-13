@@ -5,7 +5,7 @@ import math
 import pytest
 from fastapi.testclient import TestClient
 
-from finance_quant.research.performance import calculate_performance, enrich_backtest
+from finance_quant.research.performance import calculate_performance, daily_nav, enrich_backtest
 from finance_quant.storage import ResultStore
 from support.fakes import make_app
 
@@ -54,6 +54,22 @@ def test_hand_calculated_after_cost_statistics_and_initial_day_count():
     assert result["methodology"]["annual_risk_free_rate"] == 0.03
     # Gross returns or a second fee deduction would give different numbers.
     assert result["benchmark_metrics"]["total_return"] == pytest.approx(0.03)
+
+
+def test_training_uses_explicit_rate_and_requires_trade_and_payoff_sample_evidence():
+    metrics = calculate_performance(curve(), risk_free_rate=0.067)["metrics"]
+    assert metrics["sharpe_ratio"] == pytest.approx((252 / 60 - 0.067) / metrics["volatility"])
+    account = daily_nav([r["equity"] for r in curve()], 0.067)
+    assert account.reward(0.4, 0.9)["sharpe"] == pytest.approx(metrics["sharpe_ratio"])
+    assert account.log_payoff is None
+    assert account.reward(0, 0.9) is None
+    assert daily_nav([1, 1, 1]).reward(1, 1) is None
+    assert daily_nav([1, 1.1, 0]).reward(1, 1) is None
+    path = [1.0]
+    for step in [1.02, 0.99] * 5:
+        path.append(path[-1] * step)
+    assert daily_nav(path[:-1]).log_payoff is None
+    assert daily_nav(path).log_payoff == pytest.approx(math.log(2))
 
 
 def test_annual_bars_compound_each_return_in_its_own_year_including_first_day():

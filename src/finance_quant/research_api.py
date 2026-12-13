@@ -3,18 +3,25 @@
 import uuid
 from dataclasses import asdict
 from functools import partial
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from filelock import Timeout
 from starlette.concurrency import run_in_threadpool
 
+from finance_quant.alpha_lab.task_info import add_progress
 from finance_quant.application import backup_jobs, data_updates, financial_download, industry_download
 from finance_quant.application import market_download as downloads
 from finance_quant.application.factor_coverage import factor_coverage
 from finance_quant.application.market_download import shared_root, status
-from finance_quant.application.monthly_weights_sample import sample_option
 from finance_quant.application.research_requests import research_options
+from finance_quant.application.strategy_workflow import (
+    read_strategy,
+    save_strategy,
+    strategy_catalog,
+    submit_strategy_run,
+)
 from finance_quant.data.financials import financial_root
 from finance_quant.data.industries import industry_root
 from finance_quant.research.dynamic_weights import WeightRules
@@ -35,8 +42,12 @@ def research_router(service, *, result_store=None):
         result = research_options(service.data_root, service.runs_root)
         return {
             **result,
-            "monthly_weights": sample_option(service.data_root),
-            "dynamic_weights": {"rules": asdict(WeightRules()), "holding_sessions": 1},
+            "allocation": {
+                "frequency": "weekly",
+                "rules": asdict(WeightRules(maximum_weight=1.0)),
+                "holding_sessions": 1,
+                "limits": {},
+            },
         }
 
     @router.post("/factor-coverage")
@@ -52,10 +63,15 @@ def research_router(service, *, result_store=None):
             raise HTTPException(503, "当前数据版本暂不可读，请更新数据列表后重试") from None
 
     @router.get("/tasks")
-    def tasks():
-        """Research and experiment tasks; data downloads are reported by their own panels."""
-        items = service.store.list(research_activity=True)["items"]
-        return {"items": items, "total": len(items)}
+    def tasks(
+        offset: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=100),
+        view: Literal["all", "active", "succeeded", "paused", "failed"] | None = None,
+    ):
+        result = service.store.list(research_activity=True, offset=offset, limit=limit, view=view)
+        for item in result["items"]:
+            add_progress(item, service.runs_root)
+        return result
 
     @router.get("/market-download")
     def market_download_status():
@@ -207,7 +223,7 @@ def research_router(service, *, result_store=None):
     @router.get("/tasks/{identifier}")
     def task(identifier: str):
         try:
-            return service.store.get(identifier)
+            return add_progress(service.store.get(identifier), service.runs_root)
         except FileNotFoundError:
             raise HTTPException(404, "研究任务不存在") from None
 
@@ -218,6 +234,8 @@ def research_router(service, *, result_store=None):
             return await run_in_threadpool(submit, document, key)
         except FinancialVersionChanged as error:
             return JSONResponse({"code": "financial_version_changed", "detail": str(error)}, status_code=409)
+        except FileNotFoundError:
+            raise HTTPException(404, "指定版本或研究所需数据不存在") from None
         except TaskConflict as error:
             raise HTTPException(409, str(error)) from None
         except (ValueError, TypeError) as error:
@@ -226,6 +244,25 @@ def research_router(service, *, result_store=None):
             raise HTTPException(422, str(error) if isinstance(error, ValueError) else "配置字段类型不正确") from None
         except RuntimeError:
             raise HTTPException(503, "任务服务暂不可用，请检查数据库连接") from None
+
+    @router.get("/strategies")
+    def strategies():
+        return strategy_catalog(service)
+
+    @router.get("/strategies/{identifier}/revisions/{revision}")
+    def strategy(identifier: str, revision: int):
+        try:
+            return read_strategy(service, identifier, revision)
+        except (FileNotFoundError, ValueError):
+            raise HTTPException(404, "找不到指定策略版本") from None
+
+    @router.post("/strategies", status_code=201)
+    async def save(request: Request):
+        return await queue(request, partial(save_strategy, service))
+
+    @router.post("/strategies/{identifier}/revisions/{revision}/runs", status_code=202)
+    async def launch(identifier: str, revision: int, request: Request):
+        return await queue(request, partial(submit_strategy_run, service, identifier, revision))
 
     @router.post("/tasks", status_code=202)
     async def submit(request: Request):

@@ -10,15 +10,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from filelock import FileLock
-from sqlalchemy import func, select, text, update
+from sqlalchemy import and_, case, func, or_, select, text, update
 
+from finance_quant.alpha_lab.config import RESELECT, TRAIN
+from finance_quant.alpha_lab.task_info import add_plan_summary
 from finance_quant.paths import runs_root
 from finance_quant.task_contracts import (
-    ALPHA_SEARCH_MODE,
     BACKTEST_PURGE_KIND,
     FORMULA_PREVIEW_MODE,
     FORMULA_SEARCH_MODE,
     FORMULA_SEARCH_SECONDS,
+    FORMULA_SEARCH_VERSION,
     FORWARD_ATTEMPT_KINDS,
     RESEARCH_ACTIVITY_KINDS,
     TASK_EXECUTION_LOCK,
@@ -26,11 +28,10 @@ from finance_quant.task_contracts import (
     submission_fingerprint,
 )
 
-from .alpha_sessions import cancelled_task
 from .backtest_lifecycle import require_active_backtests
 from .backtest_purge import record_purge_failure
 from .database import check_schema, make_engine
-from .schema import forward_attempt
+from .schema import forward_attempt, research_run
 from .schema import research_task as task
 
 WORKER_LOCK = 663420119
@@ -72,6 +73,59 @@ def worker_lock(engine=None):
                 connection.commit()
 
 
+def _current_workflows():
+    """Retired jobs stay on disk and cannot consume queue capacity or dispatch slots."""
+    mode = func.coalesce(task.c.execution["mode"].astext, "")
+    return and_(
+        mode.notin_(
+            ("alpha_search", "alpha_model_training", "conditioned_alpha_portfolio", "monthly", "dynamic_weights")
+        ),
+        or_(
+            mode != FORMULA_SEARCH_MODE,
+            task.c.execution["budget"]["version"].astext == str(FORMULA_SEARCH_VERSION),
+        ),
+        task.c.request["weight_mode"].astext.is_(None),
+        task.c.execution["plan"]["periods"]["holdout"].astext.is_(None),
+        task.c.request["plan"]["periods"]["development"].astext.is_(None),
+    )
+
+
+def formula_task_links(connection, reference, evaluation_ids):
+    """Match the submitted version or an exact replay result. Never return private execution data."""
+    jobs, runs = task.c, research_run.c
+    selected = {"saved_formula": reference}
+    requested = or_(
+        jobs.request["factors"].contains([selected]),
+        jobs.request["plan"]["candidates"].contains([{"factors": [selected]}]),
+        jobs.request.contains({"formula_entry": reference["id"], "parameters": {"revision": reference["revision"]}}),
+        jobs.result["evaluation_run_id"].astext.in_(evaluation_ids),
+    )
+    statement = (
+        select(
+            jobs.id,
+            jobs.name,
+            jobs.kind,
+            jobs.status,
+            jobs.created_at,
+            jobs.result,
+            runs.payload["rows"].label("accounts"),
+        )
+        .select_from(
+            task.outerjoin(
+                research_run,
+                and_(
+                    jobs.kind == "experiment",
+                    runs.category == "experiments",
+                    jobs.result["experiment_run_id"].astext == runs.id,
+                ),
+            )
+        )
+        .where(_current_workflows(), jobs.kind.in_(("research", "experiment")), requested)
+        .order_by(jobs.created_at.desc(), jobs.id)
+    )
+    return connection.execute(statement).mappings().all()
+
+
 class PgTaskStore:
     def __init__(self, root=None, *, engine=None):
         self.root = root
@@ -102,6 +156,10 @@ class PgTaskStore:
         )
         result["progress"] = {"completed": row["completed"], "total": row["total"]}
         mode = row["execution"].get("mode") if isinstance(row["execution"], dict) else None
+        if mode:
+            add_plan_summary(result, row["execution"])
+        if isinstance(row["execution"], dict) and (source := row["execution"].get("strategy_source")):
+            result["strategy_source"] = {key: source[key] for key in ("id", "revision")}
         if mode == FORMULA_SEARCH_MODE:
             result["formula_search"] = {key: row["execution"][key] for key in ("sample", "budget")}
         if isinstance(mode, str) and mode in FORWARD_ATTEMPT_KINDS:
@@ -132,6 +190,29 @@ class PgTaskStore:
                 )
         return items
 
+    def account_origins(self, run_id: str):
+        """Return only completed tasks with a proven direct or experiment-row link to this account."""
+        columns = (task.c.id, task.c.request, task.c.execution)
+        done = (_current_workflows(), task.c.status == "succeeded")
+        single = select(*columns).where(
+            *done, task.c.kind == "research", task.c.result["backtest_run_id"].astext == run_id
+        )
+        runs = research_run.c
+        paired = (
+            select(*columns, runs.payload["rows"].label("accounts"))
+            .select_from(task.join(research_run, task.c.result["experiment_run_id"].astext == runs.id))
+            .where(
+                *done,
+                task.c.kind == "experiment",
+                runs.category == "experiments",
+                runs.payload["rows"].contains([{"backtest_run_id": run_id}]),
+            )
+        )
+        with self.engine.connect() as connection:
+            direct = list(connection.execute(single.order_by(task.c.id)).mappings())
+            comparisons = list(connection.execute(paired.order_by(task.c.id)).mappings())
+        return direct, comparisons
+
     def get(self, identifier, *, private=False, connection=None):
         if not isinstance(identifier, str) or not TASK_ID_PATTERN.fullmatch(identifier):
             raise FileNotFoundError("任务不存在")
@@ -146,7 +227,7 @@ class PgTaskStore:
             result["execution"] = row["execution"]
         return result
 
-    def list(self, *, research_activity=False):
+    def list(self, *, research_activity=False, offset=0, limit=100, view=None):
         filters = (
             (
                 task.c.kind.in_(RESEARCH_ACTIVITY_KINDS),
@@ -155,14 +236,74 @@ class PgTaskStore:
             if research_activity
             else ()
         )
-        statement = select(task).where(*filters).order_by(task.c.created_at.desc(), task.c.id.desc()).limit(100)
+        filters = (*filters, _current_workflows())
+        selected = filters
+        counts = {}
         with self.engine.connect() as connection:
+            if view is not None:
+                bucket = case(
+                    (task.c.status.in_(("queued", "running")), "active"),
+                    (task.c.status == "succeeded", "succeeded"),
+                    (
+                        and_(
+                            task.c.status == "interrupted",
+                            task.c.request["formula_action"].astext == TRAIN,
+                            task.c.result["alpha_lab_model"].astext == task.c.id,
+                        ),
+                        "paused",
+                    ),
+                    else_="failed",
+                ).label("bucket")
+                counts = dict.fromkeys(("active", "succeeded", "paused", "failed"), 0)
+                counts.update(connection.execute(select(bucket, func.count()).where(*filters).group_by("bucket")).all())
+                counts["all"] = sum(counts.values())
+                count = counts[view]
+                if view != "all":
+                    selected = (*filters, bucket == view)
+            else:
+                count = connection.execute(select(func.count()).select_from(task).where(*filters)).scalar_one()
+            statement = (
+                select(task)
+                .where(*selected)
+                .order_by(task.c.created_at.desc(), task.c.id.desc())
+                .offset(offset)
+                .limit(limit)
+            )
             rows = connection.execute(statement).mappings().all()
-            count = connection.execute(select(func.count()).select_from(task).where(*filters)).scalar_one()
-            return {"items": self._public_with_attempts(connection, rows), "total": count}
+            result = {"items": self._public_with_attempts(connection, rows), "total": count}
+            if counts:
+                result["counts"] = counts
+            return result
 
     def create(self, request, execution, key, *, connection=None, submission=None):
         return self._create("research", request, execution, key, 4, connection=connection, submission=submission)
+
+    def conditioned_alpha_jobs(self):
+
+        statement = (
+            select(task)
+            .where(_current_workflows(), task.c.execution["mode"].astext.in_((TRAIN, RESELECT)))
+            .order_by(task.c.created_at.desc(), task.c.id.desc())
+            .limit(100)
+        )
+        with self.engine.connect() as connection:
+            return self._public_with_attempts(connection, connection.execute(statement).mappings().all())
+
+    def candidate_validation_jobs(self, model_id):
+        from finance_quant.alpha_lab.config import VALIDATION  # noqa: PLC0415
+
+        statement = (
+            select(task)
+            .where(
+                _current_workflows(),
+                task.c.execution["mode"].astext == VALIDATION,
+                task.c.request["model_id"].astext == model_id,
+            )
+            .order_by(task.c.created_at.desc(), task.c.id.desc())
+            .limit(20)
+        )
+        with self.engine.connect() as connection:
+            return self._public_with_attempts(connection, connection.execute(statement).mappings().all())
 
     def find_research_replay(self, request, key, *, connection=None):
         """Resolve a research key before reading its mutable input catalog."""
@@ -179,6 +320,7 @@ class PgTaskStore:
                 select(task.c.id)
                 .where(
                     task.c.kind == "research",
+                    _current_workflows(),
                     task.c.execution["mode"].astext == FORMULA_SEARCH_MODE,
                     task.c.status.in_(("queued", "running")),
                 )
@@ -187,13 +329,15 @@ class PgTaskStore:
             is not None
         )
 
-    def find_experiment_replay(self, request, key):
+    def find_experiment_replay(self, request, key, *, connection=None):
         fingerprint = submission_fingerprint("experiment", request, key)
+        if connection is not None:
+            return self._find_replay(connection, key, fingerprint)
         with self.engine.connect() as connection:
             return self._find_replay(connection, key, fingerprint)
 
-    def create_experiment(self, request, execution, key, *, total):
-        return self._create("experiment", request, execution, key, total)
+    def create_experiment(self, request, execution, key, *, total, connection=None, submission=None):
+        return self._create("experiment", request, execution, key, total, connection=connection, submission=submission)
 
     def create_download(self, kind, request, execution, key, *, total=1, connection=None):
         if kind not in {"market_download", "financial_download", "industry_download", "data_update", "maintenance"}:
@@ -233,7 +377,7 @@ class PgTaskStore:
         if existing is not None:
             return existing
         count = connection.execute(
-            select(func.count()).select_from(task).where(task.c.status.in_(["queued", "running"]))
+            select(func.count()).select_from(task).where(_current_workflows(), task.c.status.in_(["queued", "running"]))
         ).scalar_one()
         if count >= 20:
             raise conflict("排队任务已达20个，请等待或取消排队任务")
@@ -269,7 +413,7 @@ class PgTaskStore:
         with self.engine.begin() as connection:
             identifier = connection.execute(
                 select(task.c.id)
-                .where(task.c.status == "queued")
+                .where(_current_workflows(), task.c.status == "queued")
                 .order_by(task.c.created_at, task.c.id)
                 .with_for_update(skip_locked=True)
                 .limit(1)
@@ -312,12 +456,12 @@ class PgTaskStore:
                 raise conflict("只能取消仍在排队的任务")
         return self.get(identifier)
 
-    def stop_alpha_search(self, identifier, connection):
+    def stop_alpha_search(self, identifier, connection, *, mode=TRAIN):
         with connection.begin():
             row = (
                 connection.execute(
                     select(task)
-                    .where(task.c.id == identifier, task.c.execution["mode"].astext == ALPHA_SEARCH_MODE)
+                    .where(task.c.id == identifier, task.c.execution["mode"].astext == mode)
                     .with_for_update()
                 )
                 .mappings()
@@ -325,8 +469,7 @@ class PgTaskStore:
             )
             if row is None:
                 raise FileNotFoundError("搜索任务不存在")
-            if row["execution"].get("alpha_round_id"):
-                raise conflict("请从研究会话停止该轮次")
+
             if row["status"] == "queued":
                 values = dict(status="cancelled", stage="finished", message="已取消排队", finished_at=now())
             elif row["status"] == "running":
@@ -417,18 +560,7 @@ class PgTaskStore:
 
         def finish_in(connection):
             terminal = values
-            if cancelled_task(connection, identifier, lock=True):
-                report = (result or {}).get("alpha_search") or {}
-                visible = result if report.get("holdout_state") in {"sealed", "cancelled"} else None
-                terminal = {
-                    **values,
-                    "status": "interrupted",
-                    "message": "研究会话已停止",
-                    "result": visible,
-                    "error": "研究会话已停止",
-                    "error_details": None,
-                }
-                terminal.pop("completed", None)
+
             if status == "succeeded":
                 if result and (run_id := result.get("backtest_run_id")):
                     require_active_backtests(connection, [run_id])
@@ -444,7 +576,7 @@ class PgTaskStore:
                     self._close_forward_attempt(connection, identifier, kind, attempt_status, error or f"task-{status}")
             statement = update(task).where(task.c.id == identifier, task.c.status == "running").values(**terminal)
             if status == "cancelled":
-                statement = statement.where(task.c.execution["mode"].astext == ALPHA_SEARCH_MODE)
+                raise ValueError("运行中的任务不可直接取消")
             self._require_single_row(connection.execute(statement))
 
         if connection is not None:
@@ -456,6 +588,7 @@ class PgTaskStore:
     def recover(self):
         """Caller must hold worker_lock; no recovery based solely on heartbeat age."""
         searches = select(task.c.id, task.c.stage, task.c.execution).where(
+            _current_workflows(),
             task.c.status == "running",
             task.c.kind == "research",
             task.c.execution["mode"].astext == FORMULA_SEARCH_MODE,

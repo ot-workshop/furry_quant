@@ -1,4 +1,4 @@
-"""Publish and verify the bounded immutable files of an explicit stock pool."""
+"""Publish and verify the immutable files of an explicit stock pool."""
 
 import shutil
 from hashlib import sha256
@@ -11,18 +11,14 @@ from finance_quant.data.warehouse_files import MARKET_PROJECTION_DESCRIPTOR
 _CHUNK = 1024 * 1024
 
 
-def _copy_selected(projection, stage, max_bytes):
+def _copy_selected(projection, stage):
     descriptor = projection.descriptor
-    used = len(projection.raw_manifest) + len(descriptor)
     for source, relative, expected in projection.files:
         target = stage / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         digest = sha256()
         with source.open("rb") as reader, target.open("xb") as output:
-            while chunk := reader.read(min(_CHUNK, max_bytes - used + 1)):
-                used += len(chunk)
-                if used > max_bytes:
-                    raise ValueError(f"仓库方案比较所选冻结字节数超限（超过 {max_bytes} B），请减少所选股票数")
+            while chunk := reader.read(_CHUNK):
                 digest.update(chunk)
                 output.write(chunk)
         if digest.hexdigest() != expected:
@@ -31,11 +27,10 @@ def _copy_selected(projection, stage, max_bytes):
     (stage / MARKET_PROJECTION_DESCRIPTOR).write_bytes(descriptor)
 
 
-def _verify_frozen(projection, destination, max_bytes):
+def _verify_frozen(projection, destination):
     expected = {"manifest.json", MARKET_PROJECTION_DESCRIPTOR}
     expected.update(relative.as_posix() for _, relative, _ in projection.files)
     actual = set()
-    used = 0
     if destination.is_symlink() or not destination.is_dir():
         raise ValueError("已冻结股票池目录无效")
     for path in destination.rglob("*"):
@@ -43,9 +38,6 @@ def _verify_frozen(projection, destination, max_bytes):
             raise ValueError("已冻结股票池包含无效文件")
         if path.is_file():
             actual.add(path.relative_to(destination).as_posix())
-            used += path.stat().st_size
-            if used > max_bytes:
-                raise ValueError("已冻结股票池超出字节上限")
     if actual != expected:
         raise ValueError("已冻结股票池的文件清单不一致")
     if (destination / "manifest.json").read_bytes() != projection.raw_manifest or (
@@ -63,7 +55,7 @@ def _check_source_manifest(projection):
             raise ValueError("股票池行情版本在冻结期间发生变化")
 
 
-def publish_market_projection(projection, storage_root, *, max_bytes):
+def publish_market_projection(projection, storage_root):
     storage = storage_root.resolve()
     directory = storage / "datasets"
     directory.mkdir(parents=True, exist_ok=True)
@@ -79,11 +71,11 @@ def publish_market_projection(projection, storage_root, *, max_bytes):
             shutil.rmtree(stage)
         _check_source_manifest(projection)
         if destination.exists() or destination.is_symlink():
-            _verify_frozen(projection, destination, max_bytes)
+            _verify_frozen(projection, destination)
         else:
             stage.mkdir(mode=0o700)
             try:
-                _copy_selected(projection, stage, max_bytes)
+                _copy_selected(projection, stage)
                 _check_source_manifest(projection)
                 stage.rename(destination)
             finally:

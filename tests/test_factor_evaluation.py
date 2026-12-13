@@ -249,3 +249,104 @@ def test_reproducible_diagnostics_reports_readonly_api_and_configuration_isolati
     assert client.get("/api/v1/evaluations/..%5C..%5C.env").status_code == 404
     with pytest.raises(FileExistsError):
         store.publish_report(first["run_id"], "changed")
+
+
+@pytest.mark.parametrize("size,expected", [(2, 3), (20, 3), (99, 3), (100, 5), (299, 5), (300, 10), (5000, 10)])
+def test_auto_group_sizes_and_overrides(size, expected):
+    assert EvaluationConfig.automatic().resolve_groups(size).groups == expected
+    assert EvaluationConfig(auto_max_groups=20).resolve_groups(5000).groups == 20
+    assert EvaluationConfig(auto_max_groups=7).resolve_groups(5000).groups == 7
+    manual = EvaluationConfig(groups=25, min_cross_section=25)
+    assert EvaluationConfig(**manual.as_dict()).resolve_groups(size) == manual
+
+
+def large_cross_section(first=100, total=300):
+    sessions = pd.bdate_range("2025-01-02", periods=4)
+    history, market = [], []
+    for i in range(total):
+        code = f"SH{600000 + i}"
+        for j, day in enumerate(sessions):
+            market.append({"date": day, "instrument": code, "open": 100 if j < 2 else 101 + i, "adj_factor": 1})
+            if j == 0 and i >= first:
+                continue
+            history.append(
+                {
+                    "date": str(day.date()),
+                    "instrument": code,
+                    "available_at": f"{day.date()}T16:00:00+08:00",
+                    "raw": {"momentum": i},
+                    "composite": float(i),
+                }
+            )
+    return pd.DataFrame(market), {"history": history, "metadata": {"weights": {"momentum": 1}}}, sessions
+
+
+def test_auto_groups_use_first_signal_not_later_expansion_or_valid_labels():
+    quotes, factors, sessions = large_cross_section()
+    # One missing exit would reduce the first usable pair count below 100.
+    quotes = quotes.loc[~((quotes.date == sessions[2]) & (quotes.instrument == "SH600000"))]
+    result = evaluate(quotes, factors, sessions, replace(EvaluationConfig.automatic(), horizons=(1, 2)), "2025-01-07")
+    assert result["methodology"]["grouping"] == {"auto_max_groups": 10, "signal_date": "2025-01-02", "basis": 100}
+    assert result["evaluation"]["groups"] == 5
+    for factor in result["factors"].values():
+        for horizon in factor["horizons"].values():
+            assert len(horizon["groups"]) == 5
+            assert all(len(row["group_counts"]) == 5 for row in horizon["daily"])
+    assert result["factors"]["momentum"]["horizons"]["1"]["daily"][0]["observations"] == 99
+
+
+def test_more_than_ten_groups_and_high_tail_diagnostics_keep_real_counts_and_returns():
+    sample = large_cross_section(total=100)
+
+    def report(config):
+        return evaluate(*sample, config, "2025-01-07")["factors"]["momentum"]["horizons"]["1"]
+
+    manual = report(EvaluationConfig(groups=20, min_cross_section=20, horizons=(1,)))
+    first = manual["daily"][0]
+    assert list(first["group_counts"].values()) == [5] * 20
+    assert first["group_returns"]["20"] == pytest.approx(0.98)
+    assert first["high_minus_low"] == pytest.approx(0.95)
+    assert manual["summary"]["group_monotonicity"] == pytest.approx(1)
+    tail = report(EvaluationConfig(groups=6, min_cross_section=6, percentiles=(1, 5, 10, 20, 50), horizons=(1,)))
+    assert list(tail["daily"][0]["group_counts"].values()) == [50, 30, 10, 5, 4, 1]
+    assert tail["groups"][-1]["band"] == "0%–1%"
+    assert tail["daily"][0]["group_returns"]["6"] == pytest.approx(1)
+    assert tail["summary"]["rank_ic"] == manual["summary"]["rank_ic"]
+    for row in sample[1]["history"]:
+        if row["raw"]["momentum"] >= 97:
+            row["raw"]["momentum"] = 99
+    tied = report(EvaluationConfig(groups=3, percentiles=(1, 5), horizons=(1,)))
+    assert tied["daily"][0]["group_counts"] == {"1": 95, "2": 5, "3": 0}
+    assert tied["daily"][0]["high_minus_low"] is None
+    assert tied["summary"]["group_monotonicity"] is None
+    with pytest.raises(ValueError, match="超过股票池"):
+        report(EvaluationConfig(groups=101, min_cross_section=101))
+
+
+def test_more_groups_only_exclude_sparse_days_from_group_returns():
+    quotes, factors, sessions = example()
+    factors["history"] = [r for r in factors["history"] if r["date"] != "2025-01-02" or r["instrument"] != "SH600000"]
+    by_count = [
+        evaluate(quotes, factors, sessions, EvaluationConfig(groups=g, min_cross_section=4, horizons=(1,)))
+        for g in [3, 5]
+    ]
+    coarse, fine = [r["factors"]["momentum"]["horizons"]["1"] for r in by_count]
+    assert coarse["summary"]["rank_ic"] == fine["summary"]["rank_ic"]
+    assert by_count[0]["correlations"] == by_count[1]["correlations"]
+    assert coarse["daily"][0]["high_minus_low"] is not None
+    assert fine["daily"][0]["rank_ic"] == pytest.approx(1)
+    assert fine["daily"][0]["high_minus_low"] is None
+    assert fine["daily"][0]["group_counts"] == dict.fromkeys("12345", 0)
+    assert EvaluationConfig(groups=11).groups == 11
+
+
+def test_large_pool_runs_with_default_and_larger_auto_limit():
+    sample = large_cross_section(first=5000, total=5000)
+    for limit, expected_size in ((10, 500), (20, 250)):
+        result = evaluate(*sample, EvaluationConfig(horizons=(1,), auto_max_groups=limit), "2025-01-07")
+        report = result["factors"]["composite"]["horizons"]["1"]
+        assert result["methodology"]["grouping"]["basis"] == 5000
+        assert len(report["groups"]) == limit
+        assert list(report["daily"][0]["group_counts"].values()) == [expected_size] * limit
+        assert report["daily"][0]["group_returns"]["1"] == pytest.approx((expected_size + 1) / 200)
+        assert report["daily"][0]["group_returns"][str(limit)] == pytest.approx((10001 - expected_size) / 200)

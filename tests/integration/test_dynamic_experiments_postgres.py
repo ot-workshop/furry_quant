@@ -58,7 +58,7 @@ def test_dynamic_split_queue_frozen_dataset_and_readonly_analysis(engine, tmp_pa
     frozen = tmp_path / "datasets" / dataset_id
     assert (frozen / "manifest.json").read_bytes() == source == (root / "manifest.json").read_bytes()
     result = client.get("/api/v1/experiments/" + finished["result"]["experiment_run_id"]).json()
-    assert len(result["rows"]) == 5
+    assert len(result["rows"]) == 3
     assert result["metadata"]["dataset_id"] == dataset_id
     for row in result["rows"]:
         for category, field in (

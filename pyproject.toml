@@ -28,6 +28,7 @@ dev = [
   "pytest>=8,<10",
   "ruff>=0.12,<1",
   "mypy>=1.17,<2",
+  "import-linter>=2.5,<3",
 ]
 
 [project.scripts]
@@ -38,10 +39,60 @@ packages = ["src/finance_quant"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.importlinter]
+root_package = "finance_quant"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Research and execution adapters cannot orchestrate web, queue or storage"
+type = "forbidden"
+source_modules = ["finance_quant.research", "finance_quant.integrations"]
+forbidden_modules = [
+  "finance_quant.application", "finance_quant.alpha_lab", "finance_quant.persistence",
+  "finance_quant.web", "finance_quant.api", "finance_quant.research_api", "finance_quant.server", "fastapi",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Backend services do not call HTTP handlers"
+type = "forbidden"
+source_modules = [
+  "finance_quant.application", "finance_quant.alpha_lab", "finance_quant.data", "finance_quant.persistence",
+]
+forbidden_modules = ["finance_quant.web", "finance_quant.api", "finance_quant.research_api", "fastapi"]
+allow_indirect_imports = true
+
+
+[[tool.importlinter.contracts]]
+name = "Only the existing account workflows can call the Qlib runner"
+type = "protected"
+protected_modules = ["finance_quant.integrations.qlib_runner"]
+allowed_importers = [
+  "finance_quant.application.real_workflow",
+  "finance_quant.application.historical_workflow",
+]
+
+[[tool.importlinter.contracts]]
+name = "Use the Qlib adapter instead of importing Qlib from services"
+type = "forbidden"
+source_modules = [
+  "finance_quant.application", "finance_quant.alpha_lab", "finance_quant.web",
+  "finance_quant.api", "finance_quant.research_api", "finance_quant.persistence", "finance_quant.data",
+  "finance_quant.research",
+]
+forbidden_modules = ["qlib"]
+allow_indirect_imports = true
+
 
 [tool.ruff]
 line-length = 120
 target-version = "py311"
+
+[tool.ruff.format]
+# Preserve the exact vendored AlphaGPT source while still linting it.
+exclude = ["scripts/transformer_cpu/imbue/model.py"]
 
 [tool.ruff.lint]
 select = [
@@ -58,6 +109,8 @@ known-first-party = ["finance_quant", "support"]
 # Thread limits and the Windows WMI workaround must run before scientific imports.
 "tests/conftest.py" = ["E402"]
 "scripts/*.py" = ["E402"]
+# Keep the upstream AlphaGPT source byte-identical to the pinned Apache-licensed revision.
+"scripts/transformer_cpu/imbue/model.py" = ["I001", "E741"]
 "tests/*.py" = ["E731"]
 
 [tool.mypy]
@@ -76,6 +129,16 @@ files = [
   "src/finance_quant/paths.py",
   "src/finance_quant/provenance.py",
   "src/finance_quant/task_contracts.py",
+  "src/finance_quant/alpha_lab",
+  "src/finance_quant/application/alpha_lab_tasks.py",
+  "src/finance_quant/configuration.py",
+  "src/finance_quant/data/market.py",
+  "src/finance_quant/research/dynamic_weights.py",
+  "src/finance_quant/research/execution_policy.py",
+  "src/finance_quant/research/alpha_batch_rewards.py",
+  "src/finance_quant/research/factor_expression.py",
+  "src/finance_quant/research/performance.py",
+  "src/finance_quant/research/expression_windows.py",
   "src/finance_quant/application/experiment_tasks.py",
   "src/finance_quant/application/formula_drafts.py",
   "src/finance_quant/application/experiment_inputs.py",

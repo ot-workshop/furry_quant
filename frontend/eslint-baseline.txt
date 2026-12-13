@@ -1,0 +1,2 @@
+src/components/charts.tsx | react-hooks/exhaustive-deps | React Hook useMemo has a missing dependency: 'build'. Either include it or remove the dependency array. If 'build' changes too often, find the parent component that defines it and wrap that definition in useCallback. | [palette, width, ...deps],
+src/components/charts.tsx | react-hooks/exhaustive-deps | React Hook useMemo has a spread element in its dependency array. This means we can't statically verify whether you've passed the correct dependencies. | [palette, width, ...deps],

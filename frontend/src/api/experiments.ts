@@ -1,12 +1,14 @@
 import type { FactorSelection } from "./factorSelection";
 import type {
   ResearchRequest,
+  Allocation,
+  ResearchFactor,
   Neutralization,
   ExperimentCandidateInput,
 } from "./research";
 import { API_BASE, request } from "./http";
 
-export type ExperimentPeriodName = "development" | "validation" | "test";
+export type ExperimentPeriodName = "train" | "validation";
 
 export interface ExperimentMetadata {
   factor_selection?: FactorSelection;
@@ -30,12 +32,8 @@ export interface ExperimentPeriod {
 export interface ExperimentCandidate {
   id: string;
   name: string;
-  factors: Array<{
-    name: string;
-    weight: number;
-    window: number | null;
-    id?: string;
-  }>;
+  factors: ResearchFactor[];
+  allocation?: Allocation;
 }
 
 export interface ExperimentPlan {
@@ -68,7 +66,7 @@ export interface ExperimentSharedParameters {
   };
   codes: string[];
   benchmark: string;
-  evaluation: { horizons: number[]; groups: number; min_cross_section: number };
+  evaluation: ResearchRequest["evaluation"];
 }
 
 export interface ExperimentSelection {

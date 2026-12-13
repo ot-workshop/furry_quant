@@ -58,4 +58,11 @@ RUN uv sync --frozen --extra dev --no-install-project
 USER quant
 CMD ["python", "-m", "pytest", "-q", "--basetemp", "/tmp/finance-quant-tests", "-o", "cache_dir=/tmp/finance-quant-pytest-cache"]
 
+FROM runtime AS application-cuda
+USER root
+RUN UV_PYTHON_INSTALL_DIR=/opt/alpha-python uv venv --python 3.12.11 /opt/alpha-cuda \
+    && uv pip install --python /opt/alpha-cuda/bin/python \
+      --index https://download.pytorch.org/whl/cu128 'torch==2.7.1+cu128'
+USER quant
+
 FROM runtime AS application

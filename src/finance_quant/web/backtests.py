@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
-from finance_quant.application.dynamic_weight_tasks import weight_decision
+from finance_quant.application.mixed_research import research_sources
 from finance_quant.data.snapshot_sources import is_synthetic_snapshot, snapshot_benchmark_name
 from finance_quant.persistence.backtest_lifecycle import change_lifecycle, read_lifecycle
 from finance_quant.persistence.backtest_purge import enqueue_purge
@@ -86,7 +86,9 @@ def backtest_router(store, *, retention_days: int = 7) -> APIRouter:
             with research_write_gate(database) as connection, connection.begin():
                 if action == "purge":
                     return enqueue_purge(connection, store, tasks, run_id, document["version"])
-                return change_lifecycle(connection, run_id, action, document["version"], retention_days)
+                return change_lifecycle(
+                    connection, run_id, action, document["version"], retention_days, root=store.root
+                )
 
         try:
             status, body = await run_in_threadpool(perform)
@@ -136,12 +138,16 @@ def backtest_router(store, *, retention_days: int = 7) -> APIRouter:
     def read_backtest(run_id):
         return enrich_backtest(artifacts.with_warehouse_source(artifacts.get("backtests", run_id)))
 
-    @router.get("/backtests/{run_id}/weight-decision")
-    def dynamic_weight_decision(run_id: str, date: str):
-        decision = weight_decision(artifacts.get("backtests", run_id), date)
-        if decision is None:
-            raise HTTPException(404, "未找到该日的动态权重调仓记录")
-        return decision
+    @router.get("/backtests/{run_id}/research-sources")
+    def sources(run_id: str):
+        read_backtest(run_id)
+        try:
+            items = research_sources(tasks, run_id) if tasks is not None else []
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(422, "原回测配置不完整，请从来源任务核对。") from None
+        if not items:
+            raise HTTPException(404, "未找到与此回测绑定的可复用研究任务，请从来源模型或评估查看。")
+        return {"items": items}
 
     @router.get("/backtests/{run_id}/equity")
     def equity(run_id: str):
@@ -206,6 +212,17 @@ def backtest_router(store, *, retention_days: int = 7) -> APIRouter:
         limit: Annotated[int, Query(ge=1, le=500)] = 50,
     ):
         return page(artifacts.get("backtests", run_id)["trades"], offset, limit)
+
+    @router.get("/backtests/{run_id}/orders")
+    def orders(
+        run_id: str,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=500)] = 50,
+    ):
+        result = artifacts.get("backtests", run_id)
+        if not isinstance(result.get("orders"), list):
+            raise HTTPException(404, "该回测未归档委托记录")
+        return page(result["orders"], offset, limit)
 
     @router.get("/backtests/{run_id}/download")
     def download(run_id: str):

@@ -14,7 +14,6 @@ from sqlalchemy import Connection, Engine, RowMapping, select
 
 from finance_quant.application.forward_registration import ForwardCalendar, _freeze_registration
 from finance_quant.application.forward_score import _market_dates
-from finance_quant.application.research_requests import MAX_CODES
 from finance_quant.checksums import sha256_bytes
 from finance_quant.data.market import _is_internal_snapshot
 from finance_quant.data.symbols import TS_CODE
@@ -42,8 +41,8 @@ def _registration_request(payload: object) -> tuple[dict, date]:
     name, pool = payload["name"], payload["pool_codes"]
     if not isinstance(name, str) or not name.strip():
         raise ValueError("登记名称不能为空")
-    if not isinstance(pool, list) or not 2 <= len(pool) <= MAX_CODES or not all(isinstance(code, str) for code in pool):
-        raise ValueError(f"固定股票池必须包含 2 至 {MAX_CODES} 个股票代码")
+    if not isinstance(pool, list) or len(pool) < 2 or not all(isinstance(code, str) for code in pool):
+        raise ValueError("固定股票池必须至少包含 2 个股票代码")
     codes = sorted(code.strip().upper() for code in pool)
     if not all(TS_CODE.fullmatch(code) for code in codes):
         raise ValueError("固定股票池含无效 A 股代码")

@@ -3,9 +3,15 @@ import { DownloadOutlined, FileTextOutlined } from "@ant-design/icons";
 import { api } from "../api/client";
 import { expressionText } from "../api/formulas";
 import { paths } from "../app/routes";
+import { ICSeriesChart } from "../components/research-charts";
 import { MonoId, PageHeader, Section, TableScroll } from "../components/ui";
 import { useApiResource } from "../hooks/useApiResource";
-import { formatDateTime, formatNumber, formatPercent } from "../utils/format";
+import {
+  formatDateTime,
+  formatNumber,
+  formatPercent,
+  isFiniteNumber,
+} from "../utils/format";
 import {
   frozenExpression,
   rollingCoverage,
@@ -177,6 +183,13 @@ export function RollingEvaluationView({
         </TableScroll>
       </Section>
       <Section title="逐日诊断">
+        {daily.some((point) => isFiniteNumber(point.rank_ic)) && (
+          <ICSeriesChart
+            points={daily}
+            metric="daily"
+            group={"rolling-" + metadata.id}
+          />
+        )}
         <TableScroll label="留出逐日诊断">
           <Table
             size="small"

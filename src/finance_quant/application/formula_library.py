@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from math import isfinite
 
-from finance_quant.application.alpha_search_queue import sealed_alpha_candidate
+from finance_quant.alpha_lab.config import CandidateValidation
+from finance_quant.alpha_lab.inputs import bound_candidates, load_model
 from finance_quant.application.formula_search import sealed_candidate, search_snapshot, verified_sample
 from finance_quant.application.manual_formula import (
     EVALUATION_ID,
@@ -15,7 +16,6 @@ from finance_quant.application.manual_formula import (
     replay_formula,
 )
 from finance_quant.application.research_requests import (
-    MAX_CODES,
     _fields,
     lookup_snapshot_meta,
     pin_displayed_financials,
@@ -28,28 +28,31 @@ from finance_quant.application.task_context import (
     financial_binding,
     register_snapshot_dataset,
 )
+from finance_quant.checksums import canonical_json_sha256
 from finance_quant.configuration import BacktestConfig, DataConfig, ResearchConfig
+from finance_quant.data.execution_universe import validate_snapshot_pool
 from finance_quant.data.market import load_frozen_snapshot
 from finance_quant.data.validation_config import CrosscheckConfig
 from finance_quant.persistence.formula_library import active_revision, publish_revision
 from finance_quant.persistence.tasks import lock_submissions
+from finance_quant.research.factor_expression import require_variable_expression
 from finance_quant.research.fundamentals import expression_financial_inputs, financial_provenance, fundamentals_for
 from finance_quant.research.manual_formula import MANUAL_FORMULA, ExpressionVersion, read_formula_version
 from finance_quant.research.market_factors import calculate_factor_values
-from finance_quant.research.registry import FactorConfig, FactorSpec
+from finance_quant.research.registry import EvaluationConfig, FactorConfig, FactorSpec
 from finance_quant.task_contracts import FORMULA_PREVIEW_MODE, TaskConflict
 
 PREVIEW = FORMULA_PREVIEW_MODE
 RUN = "formula_research"
 REPLAY = "formula_replay"
 FORMULA_MODES = {PREVIEW, RUN, REPLAY}
-ALPHA_SELECTION = ("alpha_task_id", "horizon_id", "fold", "formula_id")
 
 
 def validate_draft(expression) -> dict:
     if len(json.dumps(expression, ensure_ascii=False, allow_nan=False).encode("utf-8")) > 4096:
         raise ValueError("表达式不能超过 4 KiB")
     version = ExpressionVersion.from_input({"operator": "expression", "expression": expression})
+    require_variable_expression(version.expression)
     return {
         "formula_id": version.id,
         "formula_version": version.as_dict(),
@@ -84,6 +87,56 @@ def revision_document(document) -> dict:
     }
 
 
+def save_frozen_candidates(connection, service, document, key):
+    """Resolve the entire selection before writing any library revision."""
+    _fields(document, ("model_id", "candidate_ids"), ("allow_exploratory",), label="训练因子入库")
+    model_id = document["model_id"]
+    if not isinstance(model_id, str) or not key:
+        raise ValueError("缺少模型编号或提交标识")
+    ids = CandidateValidation.model_validate({"candidate_ids": document["candidate_ids"]}).candidate_ids
+    path, model = load_model(service.runs_root, model_id)
+    exploratory = document.get("allow_exploratory", False)
+    if not isinstance(exploratory, bool):
+        raise ValueError("探索候选开关无效")
+    pairs = bound_candidates(path, model, ids, allow_exploratory=exploratory)
+    drafts = []
+    for row, version in pairs:
+        revision = revision_document(
+            {
+                "name": f"AlphaGPT · {row['selected_goal'] or '探索候选'} · {version.id[-8:]}",
+                "expression": row["expression"],
+                "source": "model",
+            }
+        )
+        if revision["formula_id"] != version.id:
+            raise ValueError("训练公式与公式库解析结果不同")
+        revision["source"] = "training"
+        revision["training_source"] = {
+            "model_id": model_id,
+            "training_model_id": model.get("selection_source") or model_id,
+            "selection_sha256": model["selection_sha256"],
+            "selected_goal": row["selected_goal"],
+            "first_batch": row.get("first_batch"),
+        }
+        drafts.append(revision)
+    with connection.begin():
+        lock_submissions(connection)
+        items = []
+        for index, revision in enumerate(drafts):
+            saved = publish_revision(
+                connection,
+                entry_id=None,
+                expected=None,
+                document=revision,
+                key="training-" + canonical_json_sha256([key, index]),
+                submission=document,
+            )
+            if saved["formula_id"] != revision["formula_id"]:
+                raise TaskConflict("训练候选已改变，请重新提交")
+            items.append(saved)
+        return {"items": items}
+
+
 def save_search_candidate(connection, service, document, key):
     _fields(document, ("name", "search_task_id", "formula_id", "preview_task_id"), label="候选保存")
     name = _formula_name(document["name"])
@@ -113,30 +166,6 @@ def save_search_candidate(connection, service, document, key):
         return publish_revision(connection, entry_id=None, expected=None, document=document, key=key, prepare=prepare)
 
 
-def save_alpha_candidate(connection, service, document, key):
-    _fields(document, ("name", "preview_task_id", *ALPHA_SELECTION), label="搜索候选保存")
-    name = _formula_name(document["name"])
-    selection = {field: document[field] for field in ALPHA_SELECTION}
-
-    def prepare():
-        candidate, plan, source = sealed_alpha_candidate(connection, service, selection)
-        preview = service.store.get(document["preview_task_id"], connection=connection)
-        output = (preview["result"] or {}).get("formula_preview", {})
-        if preview["status"] != "succeeded" or output.get("alpha_source") != source:
-            raise TaskConflict("请先成功试算这次搜索的候选")
-        revision = revision_document(
-            {
-                "name": name,
-                "expression": candidate["expression"],
-                "source": "model" if plan["mode"] == "transformer" else "manual",
-            }
-        )
-        return {**revision, "alpha_source": {**source, "preview_task_id": preview["id"]}}
-
-    with connection.begin():
-        return publish_revision(connection, entry_id=None, expected=None, document=document, key=key, prepare=prepare)
-
-
 def revision_number(value) -> int:
     if type(value) is not int or value < 1:
         raise ValueError("公式版本序号无效")
@@ -147,10 +176,7 @@ def _snapshot(data_root, identifier) -> tuple[dict, dict]:
     if not isinstance(identifier, str) or not identifier or len(identifier) > 100:
         raise ValueError("请选择受管固定股票池")
     relative, manifest, digest = lookup_snapshot_meta(data_root, identifier)
-    if manifest.get("universe_type", "fixed_user_selection") != "fixed_user_selection":
-        raise ValueError("公式试算和研究使用受管固定股票池")
-    if not 2 <= len(manifest["codes"]) <= MAX_CODES:
-        raise ValueError(f"请选择包含 2 至 {MAX_CODES} 只股票的固定快照")
+    validate_snapshot_pool(manifest["codes"], manifest, fixed=True)
     return (
         {"mode": "snapshot", "snapshot_id": identifier, "codes": sorted(manifest["codes"])},
         {
@@ -175,10 +201,7 @@ def _replay_source(store, identifier) -> dict:
 def submit_formula_task(connection, service, result_store, mode, document, key, *, entry_id=None):
     """Freeze the requested inputs and enqueue via the existing research queue."""
     candidate_preview = mode == PREVIEW and isinstance(document, dict) and "search_task_id" in document
-    alpha_preview = mode == PREVIEW and isinstance(document, dict) and "alpha_task_id" in document
-    if alpha_preview:
-        _fields(document, ALPHA_SELECTION, label="搜索候选试算")
-    elif candidate_preview:
+    if candidate_preview:
         _fields(document, ("search_task_id", "formula_id"), label="候选试算")
     elif mode == PREVIEW:
         _fields(document, ("expression", "snapshot_id"), ("financial_version",), label="试算")
@@ -203,7 +226,7 @@ def submit_formula_task(connection, service, result_store, mode, document, key, 
     if mode == REPLAY:
         _replay_source(result_store, document["evaluation_id"])
         execution = {"mode": mode, "evaluation_id": document["evaluation_id"]}
-    elif not (candidate_preview or alpha_preview):
+    elif not candidate_preview:
         data, pin = _snapshot(service.data_root, document["snapshot_id"])
         execution = {"mode": mode, **pin, "data": data}
 
@@ -212,17 +235,7 @@ def submit_formula_task(connection, service, result_store, mode, document, key, 
         retry = store.find_research_replay(receipt_request, key, connection=connection)
         if retry is not None:
             return retry
-        if alpha_preview:
-            match, plan, source = sealed_alpha_candidate(connection, service, document)
-            execution = {
-                "mode": mode,
-                **plan["snapshot"],
-                "alpha_source": source,
-                "formula_version": json.dumps(match["formula_version"], allow_nan=False),
-            }
-            if plan["financials"]:
-                execution["financials"] = plan["financials"]
-        elif candidate_preview:
+        if candidate_preview:
             _, version, source = sealed_candidate(
                 connection, service, document["search_task_id"], document["formula_id"]
             )
@@ -245,17 +258,18 @@ def submit_formula_task(connection, service, result_store, mode, document, key, 
                 "expression": row["expression"],
                 "formula_id": row["formula_id"],
             }
-            for attribute in ("template_source", "alpha_source"):
+            for attribute in ("template_source", "alpha_source", "training_source"):
                 if attribute in row:
                     source[attribute] = row[attribute]
             execution.update(
                 formula_source=json.dumps(source, ensure_ascii=False, allow_nan=False),
                 formula_version=json.dumps(row["formula_version"], allow_nan=False),
                 backtest=document["backtest"],
+                evaluation=EvaluationConfig.automatic().as_dict(),
             )
         elif mode == PREVIEW:
             execution["formula_version"] = json.dumps(draft["formula_version"], allow_nan=False)
-        if mode in {PREVIEW, RUN} and not (candidate_preview or alpha_preview):
+        if mode in {PREVIEW, RUN} and not candidate_preview:
             version, factors = _expression_factors(execution)
             if version.expression.financial_fields:
                 binding = (
@@ -329,10 +343,7 @@ def execute_formula_task(context: TaskContext, execution: dict) -> dict:
             if version.id != source["formula_id"] or manifest["id"] != source["sample"]["data_version"]:
                 raise ValueError("试算公式或数据版本与原候选不一致")
             preview["source"] = source
-        if alpha_source := execution.get("alpha_source"):
-            if version.id != alpha_source["formula_id"] or frozen.binding() != alpha_source["snapshot"]:
-                raise ValueError("试算与封存候选的公式或行情绑定不一致")
-            preview["alpha_source"] = alpha_source
+
         return {"formula_preview": preview}
 
     data = DataConfig(
@@ -344,7 +355,12 @@ def execute_formula_task(context: TaskContext, execution: dict) -> dict:
         CrosscheckConfig(manifest.get("cross_validation", {}).get("mode", "off")),
     )
     config = ResearchConfig(
-        data, BacktestConfig(**execution["backtest"]), context.runs_root, factors, financials=binding
+        data,
+        BacktestConfig(**execution["backtest"]),
+        context.runs_root,
+        factors,
+        evaluation=EvaluationConfig(**execution.get("evaluation", {})),
+        financials=binding,
     )
     _validate_inputs(config, frozen)
     dataset = register_snapshot_dataset(frozen.root, execution, context.repository, context.storage_root)

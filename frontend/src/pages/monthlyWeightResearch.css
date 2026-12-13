@@ -1,56 +1,6 @@
-.monthly-weight-controls {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-  gap: 12px;
-}
-
-.monthly-weight-controls label {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-}
-
-.monthly-weight-controls .ant-input-number {
-  width: 100%;
-}
-
-.dynamic-weight-study,
 .dynamic-weight-result {
   min-width: 0;
 }
-
-.dynamic-weight-advanced {
-  margin-top: 12px;
-}
-
-.dynamic-weight-errors {
-  margin: 0;
-  padding-inline-start: 1.25rem;
-}
-
-.dynamic-weight-refresh {
-  min-height: 44px;
-}
-
-@media (max-width: 420px) {
-  .dynamic-weight-study .research-cost-mode {
-    max-width: 100%;
-  }
-
-  .dynamic-weight-study .research-cost-mode .ant-segmented-item {
-    min-width: 0;
-  }
-
-  .dynamic-weight-study .research-cost-mode .ant-segmented-item-label {
-    display: grid;
-    height: 100%;
-    align-content: center;
-    padding-block: 4px;
-    line-height: 20px;
-    white-space: normal;
-  }
-}
-
 .dynamic-weight-result .dynamic-weight-result-controls {
   display: flex;
   gap: 12px;

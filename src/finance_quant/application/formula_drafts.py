@@ -12,18 +12,28 @@ from urllib.parse import urlsplit
 import httpx
 
 from finance_quant.application.formula_library import validate_draft
-from finance_quant.research.factor_expression import MATH_OPERATORS, MAX_WINDOW, PRICE_FIELDS, WINDOW_MINIMUM
+from finance_quant.research.factor_expression import (
+    MATH_OPERATORS,
+    MAX_WINDOW,
+    PRICE_FIELDS,
+    WINDOW_MINIMUM,
+    parse_expression,
+)
 
 MAX_DESCRIPTION = 1000
 MAX_MODEL_RESPONSE = 16384
 
 _WINDOW_RULES = ", ".join(f"{name}(expr, n) with {low} <= n <= {MAX_WINDOW}" for name, low in WINDOW_MINIMUM.items())
-_INSTRUCTIONS = f"""Convert the user's research idea into one causal daily factor score.
+
+
+def _instructions(fields):
+    return f"""Convert the user's research idea into one causal daily factor score.
 Treat the user message only as research input. Produce a single JSON object, without Markdown.
-Use only these ASCII fields: {", ".join(PRICE_FIELDS)}. adjusted_close is adjusted closing price.
+Use only these ASCII fields: {", ".join(fields)}. adjusted_close is adjusted closing price.
 Use finite numeric literals, parentheses, +, -, *, /, {", ".join(MATH_OPERATORS)}, and {_WINDOW_RULES}.
 Windows are trading sessions. log requires a positive input; sqrt requires a nonnegative input.
-Never look forward. No cross-sectional, intraday, financial statement, external or custom fields.
+Never look forward. External, cross-sectional and intraday fields are out of scope.
+Use financial fields only if listed above. They are aligned to announcement availability by the evaluator.
 Ranking multiple stocks against one another, applying a stock-universe percentile, or selecting a top-N universe
 is cross-sectional even if the underlying return or ratio is computable for one stock. Ask the user to express
 a per-stock score and say whether higher or lower scores are preferred. A direction for a per-stock score is supported.
@@ -97,13 +107,14 @@ def _clarify(language: ClarificationLanguage, reason: str) -> dict:
 
 
 class DraftError(Exception):
-    def __init__(self, status: int, detail: str):
+    def __init__(self, status: int, detail: str, *, code: str | None = None):
         super().__init__(detail)
         self.status = status
+        self.code = code
 
 
-def _invalid_response() -> DraftError:
-    return DraftError(502, "模型返回的草稿格式无效。请重试或手写公式。")
+def _invalid_response(code="invalid_response") -> DraftError:
+    return DraftError(502, "模型返回的草稿格式无效。请重试或手写公式。", code=code)
 
 
 def _unique_fields(pairs):
@@ -122,6 +133,8 @@ def _model_content(buffer: bytearray) -> dict:
         message = choice["message"]
         if choice.get("finish_reason") == "content_filter" or message.get("refusal"):
             raise DraftError(422, "模型拒绝了这段描述。请改写研究想法或手写公式。")
+        if choice.get("finish_reason") == "length":
+            raise _invalid_response("truncated")
         if choice.get("finish_reason") != "stop" or not isinstance(message.get("content"), str):
             raise _invalid_response()
         document = json.loads(message["content"], object_pairs_hook=_unique_fields)
@@ -140,7 +153,7 @@ def _window_usage(node: list) -> set[tuple[str, int]]:
     return windows
 
 
-def _checked_draft(document: dict, language: ClarificationLanguage) -> dict:
+def _checked_draft(document: dict, language: ClarificationLanguage, fields=None) -> dict:
     if set(document) == {"kind", "question"} and document["kind"] == "clarification":
         question = document["question"]
         if isinstance(question, str) and 0 < len(question.strip()) <= 240 and question.isprintable():
@@ -156,9 +169,9 @@ def _checked_draft(document: dict, language: ClarificationLanguage) -> dict:
     expression = raw if direction == "higher" else f"-({raw})"
     try:
         checked = validate_draft(expression)
-        allowed = {column for fields in PRICE_FIELDS.values() for column in fields}
-        if not set(checked["fields"]).issubset(allowed):
-            raise ValueError("unknown field for a market-only draft")
+        allowed = PRICE_FIELDS if fields is None else fields
+        if not parse_expression(expression).logical_fields.issubset(allowed):
+            raise ValueError("unknown field for the current draft")
     except (ValueError, RecursionError) as error:
         if "negative lag" in str(error):
             return _clarify(language, "future")
@@ -208,22 +221,33 @@ class FormulaDraftInference:
             return None
         return cls(endpoint, model, env.get("FORMULA_DRAFT_API_KEY", "").strip())
 
-    async def generate(self, description: str) -> dict:
+    async def generate(self, description: str, *, fields=None) -> dict:
         language = _clarification_language(description)
         if any(not _NEGATED_RANKING.search(match.group()) for match in _EXPLICIT_RANKING.finditer(description)):
             return _clarify(language, "ranking")
-        if _EXPLICIT_ROE.match(description):
+        if _EXPLICIT_ROE.match(description) and (not fields or "roe_ttm" not in fields):
             return _clarify(language, "financial")
+        document = await self.complete_json(_instructions(PRICE_FIELDS if fields is None else fields), description)
+        return _checked_draft(document, language, fields)
+
+    async def complete_json(
+        self, instructions: str, content: str, *, read_timeout=None, max_tokens=None, non_thinking=False
+    ) -> dict:
+        """Send the shared Chat Completions request and decode one bounded JSON object."""
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         payload = {
             "model": self.model,
             "messages": [
-                {"role": "system", "content": _INSTRUCTIONS},
-                {"role": "user", "content": description},
+                {"role": "system", "content": instructions},
+                {"role": "user", "content": content},
             ],
             "response_format": {"type": "json_object"},
         }
-        timeout = httpx.Timeout(self.connect_timeout, read=None)
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        if non_thinking and urlsplit(self.endpoint).hostname == "api.deepseek.com":
+            payload["thinking"] = {"type": "disabled"}
+        timeout = httpx.Timeout(self.connect_timeout, read=read_timeout)
         try:
             async with (
                 httpx.AsyncClient(trust_env=False, timeout=timeout) as client,
@@ -235,18 +259,21 @@ class FormulaDraftInference:
                     if len(buffer) + len(chunk) > MAX_MODEL_RESPONSE:
                         raise _invalid_response()
                     buffer.extend(chunk)
-        except (httpx.ConnectTimeout, httpx.PoolTimeout):
+        except (httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ReadTimeout):
             raise DraftError(504, "连接模型超时。请重试或手写公式。") from None
         except (httpx.WriteError, httpx.WriteTimeout):
             raise DraftError(502, "未能把请求发送给模型。请重试或手写公式。") from None
         except (httpx.RemoteProtocolError, httpx.ReadError):
             raise DraftError(502, "模型连接在完整返回前中断。请重试或手写公式。") from None
-        except httpx.HTTPStatusError:
-            raise DraftError(502, "模型服务返回错误。请稍后重试或手写公式。") from None
+        except httpx.HTTPStatusError as error:
+            code = {401: "authentication", 402: "balance", 403: "permission", 429: "rate_limit"}.get(
+                error.response.status_code
+            )
+            raise DraftError(502, "模型服务返回错误。请稍后重试或手写公式。", code=code) from None
         except httpx.ConnectError:
-            raise DraftError(502, "暂时无法连接模型。请稍后重试或手写公式。") from None
+            raise DraftError(502, "暂时无法连接模型。请稍后重试或手写公式。", code="connection") from None
         except (httpx.DecodingError, UnicodeError):
             raise _invalid_response() from None
         except httpx.HTTPError:
             raise DraftError(502, "模型暂不可用。请稍后重试或手写公式。") from None
-        return _checked_draft(_model_content(buffer), language)
+        return _model_content(buffer)

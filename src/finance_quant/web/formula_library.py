@@ -7,7 +7,6 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
-from finance_quant.application.alpha_search_queue import alpha_search_options, read_alpha_search, submit_alpha_search
 from finance_quant.application.formula_drafts import MAX_DESCRIPTION, DraftError, FormulaDraftInference
 from finance_quant.application.formula_library import (
     PREVIEW,
@@ -15,15 +14,16 @@ from finance_quant.application.formula_library import (
     RUN,
     revision_document,
     revision_number,
-    save_alpha_candidate,
+    save_frozen_candidates,
     save_search_candidate,
     submit_formula_task,
     validate_draft,
 )
+from finance_quant.application.formula_research import formula_research
 from finance_quant.application.formula_search import search_options, submit_search
 from finance_quant.application.research_requests import _fields
 from finance_quant.persistence.formula_library import active_formulas, formula_history, publish_revision
-from finance_quant.research.factor_expression import expression_syntax
+from finance_quant.research.factor_expression import FIELDS, expression_syntax
 from finance_quant.task_contracts import TaskConflict
 from finance_quant.web.client_connection import while_connected
 from finance_quant.web.write_requests import ResearchMaintenanceRejected, research_json, research_write_gate
@@ -41,16 +41,27 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
     async def generate_draft(request: Request):
         document = await research_json(request)
         try:
-            _fields(document, ("description",), label="研究想法")
+            _fields(document, ("description",), ("fields",), label="研究想法")
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
         description = document["description"]
+        fields = document.get("fields")
+        if "fields" in document and (
+            not isinstance(fields, list)
+            or not fields
+            or len(fields) > len(FIELDS)
+            or any(not isinstance(name, str) or name not in FIELDS for name in fields)
+            or len(set(fields)) != len(fields)
+        ):
+            raise HTTPException(422, "请选择该研究可用的公式字段")
         if not isinstance(description, str) or not description.strip() or len(description) > MAX_DESCRIPTION:
             raise HTTPException(422, f"请输入 1 至 {MAX_DESCRIPTION} 个字符的研究想法")
         if inference is None:
             raise HTTPException(503, "草稿生成尚未配置，可继续手写公式。")
         try:
-            draft = await while_connected(request.receive, inference.generate(description.strip()))
+            draft = await while_connected(
+                request.receive, inference.generate(description.strip(), **({"fields": fields} if fields else {}))
+            )
             return draft if draft is not None else Response(status_code=204)
         except DraftError as error:
             raise HTTPException(error.status, str(error)) from None
@@ -73,24 +84,6 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
     def formula_search_options():
         return search_options(service.data_root)
 
-    @router.get("/alpha-search/options")
-    def alpha_options():
-        return alpha_search_options(service)
-
-    @router.get("/alpha-search/{identifier}")
-    def alpha_detail(identifier: str):
-        try:
-            return read_alpha_search(service, identifier)
-        except FileNotFoundError:
-            raise HTTPException(404, "搜索任务不存在") from None
-
-    @router.get("/alpha-search/{identifier}/download")
-    def alpha_download(identifier: str):
-        detail = alpha_detail(identifier)
-        if detail["result"] is None:
-            raise HTTPException(409, "搜索结果尚未生成")
-        return JSONResponse(detail, headers={"Content-Disposition": f'attachment; filename="{identifier}.json"'})
-
     @router.get("/syntax")
     def syntax():
         return expression_syntax()
@@ -104,6 +97,18 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
             raise HTTPException(404, "公式不存在") from None
         except SQLAlchemyError:
             raise HTTPException(503, "公式库暂不可读") from None
+
+    @router.get("/{entry_id}/revisions/{revision}/research")
+    def research(entry_id: str, revision: int):
+        try:
+            with require_engine().connect() as connection:
+                return formula_research(connection, entry_id, revision)
+        except FileNotFoundError as error:
+            raise HTTPException(404, str(error)) from None
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from None
+        except SQLAlchemyError:
+            raise HTTPException(503, "公式研究档案暂不可读") from None
 
     @router.post("/validate")
     async def validate(request: Request):
@@ -153,11 +158,16 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
         with connection.begin():
             return publish_revision(connection, entry_id=entry_id, expected=expected, document=payload, key=key)
 
+    @router.post("/from-training")
+    async def from_training(request: Request):
+        return await write(
+            request, lambda connection, body, key: save_frozen_candidates(connection, service, body, key)
+        )
+
     @router.post("", status_code=201)
     async def save(request: Request):
         def save_formula(connection, body, key):
-            if isinstance(body, dict) and "alpha_task_id" in body:
-                return save_alpha_candidate(connection, service, body, key)
+
             if isinstance(body, dict) and "search_task_id" in body:
                 return save_search_candidate(connection, service, body, key)
             return mutate(connection, body, key)
@@ -179,18 +189,6 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
                 conn, service, result_store, mode, body, key, entry_id=entry_id
             ),
         )
-
-    @router.post("/alpha-search", status_code=202)
-    async def alpha_start(request: Request):
-        return await write(request, lambda connection, body, key: submit_alpha_search(connection, service, body, key))
-
-    @router.post("/alpha-search/{identifier}/stop")
-    async def alpha_stop(identifier: str, request: Request):
-        def stop(connection, body, _key):
-            _fields(body, (), label="停止搜索")
-            return service.store.stop_alpha_search(identifier, connection)
-
-        return await write(request, stop)
 
     @router.post("/search", status_code=202)
     async def search(request: Request):

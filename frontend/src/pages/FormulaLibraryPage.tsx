@@ -17,6 +17,7 @@ import {
 } from "antd";
 import {
   expressionText,
+  formulaOrigin,
   formulaApi,
   type FormulaOrigin,
   type SavedFormula,
@@ -70,17 +71,38 @@ export default function FormulaLibraryPage({
   );
   const health = useApiResource(formulaApi.health, []);
   const options = useApiResource(researchApi.options, []);
-  const versions = history.data?.versions ?? [];
+  // A successful edit already contains the immutable revision. The list and
+  // history refresh independently, so neither should roll the editor back.
+  const [confirmed, setConfirmed] = useState<SavedFormula[]>([]);
+  const savedHead = confirmed[0];
+  const fetched = history.data?.versions ?? [];
+  const versions =
+    fetched[0] &&
+    savedHead?.id === fetched[0].id &&
+    savedHead.revision > fetched[0].revision
+      ? confirmed
+      : fetched;
+  const items = library.data?.items.map((item) =>
+    savedHead?.id === item.id && savedHead.revision > item.revision
+      ? savedHead
+      : item,
+  );
   const latest = versions[0];
   const selected = revision
     ? versions.find((entry) => String(entry.revision) === revision)
     : latest;
   const samples = (options.data?.snapshots ?? []).filter(
-    (snapshot) =>
-      snapshot.codes.length >= 2 &&
-      snapshot.codes.length <= options.data!.limits.max_codes,
+    (snapshot) => snapshot.codes.length >= 2 && snapshot.fixed_pool !== false,
   );
-  const refresh = () => {
+  const refresh = (saved?: SavedFormula) => {
+    if (
+      saved &&
+      saved.id === id &&
+      latest &&
+      saved.revision === latest.revision + 1
+    ) {
+      setConfirmed([saved, ...versions]);
+    }
     history.reload();
     library.reload();
   };
@@ -157,7 +179,7 @@ export default function FormulaLibraryPage({
               <p className="formula-muted">保存后，公式会出现在这里。</p>
             ) : null}
             <ul className="formula-list">
-              {library.data?.items.map((entry) => (
+              {items?.map((entry) => (
                 <li key={entry.id}>
                   <AppLink
                     to={paths.formulas(entry.id)}
@@ -197,7 +219,7 @@ function FormulaEditor({
   readOnly: boolean;
   draft?: DraftDescription;
   focusRequest: RefObject<EditorFocus | null>;
-  refresh: () => void;
+  refresh: (saved?: SavedFormula) => void;
 }) {
   const editable =
     !latest?.removed && (!entry || entry.revision === latest?.revision);
@@ -363,7 +385,7 @@ function FormulaEditor({
         revision: saved.revision,
         target: "heading",
       };
-      refresh();
+      refresh(saved);
       navigate(paths.formulas(saved.id));
     });
   const remove = () =>
@@ -427,6 +449,7 @@ function FormulaEditor({
                 id="formula-version"
                 className="formula-select"
                 virtual={false}
+                disabled={busy === "save"}
                 value={entry.revision}
                 onChange={(value) => {
                   focusRequest.current = {
@@ -441,13 +464,55 @@ function FormulaEditor({
                   label: `第 ${version.revision} 版${version.removed ? "（已删除）" : ""}`,
                 }))}
               />
-              <span className="formula-muted">
-                {entry.template_source
-                  ? "自动生成候选"
-                  : entry.source === "model"
-                    ? "模型草稿"
-                    : "手写"}
-              </span>
+              <span className="formula-muted">{formulaOrigin(entry)}</span>
+              {!entry.removed && (
+                <AppLink
+                  to={paths.formulaResearch(entry.id, entry.revision)}
+                  button={{}}
+                  focusHeading
+                >
+                  研究档案
+                </AppLink>
+              )}
+            </div>
+          ) : null}
+          {entry && (entry.training_source || entry.discoveries?.length) ? (
+            <div className="formula-muted">
+              <strong>发现来源</strong>
+              {[entry, ...(entry.discoveries ?? [])].map((discovery, index) => {
+                const origin = discovery.training_source;
+                return (
+                  <div key={index}>
+                    {origin ? (
+                      <AppLink
+                        to={paths.alphaCandidates(
+                          origin.model_id,
+                          entry.formula_id,
+                        )}
+                      >
+                        {origin.selected_goal ? "训练入选" : "探索候选"} ·{" "}
+                        {origin.model_id}
+                      </AppLink>
+                    ) : discovery.source === "model" ? (
+                      "大模型草稿"
+                    ) : discovery.source === "template" ? (
+                      "模板候选"
+                    ) : (
+                      "手写公式"
+                    )}
+                    {origin &&
+                      origin.training_model_id &&
+                      origin.training_model_id !== origin.model_id && (
+                        <AppLink
+                          to={paths.alphaLabTraining(origin.training_model_id)}
+                        >
+                          {" "}
+                          · 来源模型 {origin.training_model_id}
+                        </AppLink>
+                      )}
+                  </div>
+                );
+              })}
             </div>
           ) : null}
           {entry?.template_source ? (
@@ -568,7 +633,8 @@ function FormulaEditor({
           ) : null}
           {!sampleState.loading && !sampleState.error && !sample ? (
             <p className="formula-muted">
-              请先准备包含 2 至 50 只股票的受管固定快照。
+              试算前，请先准备包含至少 2 只股票的受管固定快照。
+              已保存公式也可在新建研究中选择历史成分或全市场行情。
             </p>
           ) : null}
           <Flex gap={8} wrap className="formula-actions">
@@ -617,6 +683,15 @@ function FormulaEditor({
                 {entry ? "保存修改" : "保存公式"}
               </Button>
             ) : null}
+            {editable && entry && clean && !readOnly && !busy ? (
+              <AppLink
+                to={paths.researchFromFormula(entry.id, entry.revision)}
+                button={{}}
+                focusHeading
+              >
+                用此公式新建研究
+              </AppLink>
+            ) : null}
             {editable && entry ? (
               <Button
                 danger
@@ -639,7 +714,7 @@ function FormulaEditor({
                 error.includes("财务版本") ? (
                   <Button onClick={sampleState.reload}>刷新财务版本</Button>
                 ) : entry ? (
-                  <Button onClick={refresh}>刷新版本</Button>
+                  <Button onClick={() => refresh()}>刷新版本</Button>
                 ) : undefined
               }
             />

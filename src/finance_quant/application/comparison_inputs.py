@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import pandas as pd
 
+from finance_quant.application.factor_workflow import fixed_signal_visibility
 from finance_quant.application.historical_workflow import load_research_input
 from finance_quant.provenance import fingerprint
 from finance_quant.research.fundamentals import fundamentals_for
@@ -17,15 +18,15 @@ def candidate_config(config, candidate):
     if override.industry_version and override.industry_version != version:
         raise ValueError("所有方案必须使用同一历史行业版本")
     neutral = NeutralizationConfig(override.mode, version, override.industry_level, config.neutralization.allow_latest)
-    return replace(config, factors=candidate.factors, neutralization=neutral)
+    return replace(config, factors=candidate.factors, neutralization=neutral, allocation=candidate.allocation)
 
 
 def validate_comparison_inputs(config, plan, request, *, expected_sha=None, frozen_snapshot=None):
     """Check calendars and warmup here; expensive sample scoring belongs to the worker."""
     for candidate in plan.candidates:
-        candidate_config(config, candidate)
+        current = candidate_config(config, candidate)
         _, _, sessions, _ = load_research_input(
-            request,
+            {**request, "allocation": current.allocation} if current.allocation else request,
             config.data.root,
             candidate.factors,
             config.backtest,
@@ -50,6 +51,7 @@ def _sample(config, candidate, request, expected_sha, allowed=None, *, frozen_sn
         expected_sha=expected_sha,
         frozen_snapshot=frozen_snapshot,
     )
+    fixed = request["data"]["mode"] == "snapshot" and "filters" not in request["data"]
     members: dict[str, set[str]] = {}
 
     def capture(path, rows):
@@ -62,7 +64,8 @@ def _sample(config, candidate, request, expected_sha, allowed=None, *, frozen_sn
             market,
             meta["id"],
             candidate.factors,
-            dynamic_context=meta,
+            dynamic_context=None if fixed else meta,
+            visible=fixed_signal_visibility(market, meta, sessions, candidate.factors) if fixed else None,
             exchange_calendar=sessions,
             row_sink=capture,
             neutralization=current.neutralization,
@@ -76,6 +79,13 @@ def _sample(config, candidate, request, expected_sha, allowed=None, *, frozen_sn
 
 
 def prepare_comparison(config, plan, request, *, expected_sha=None, frozen_snapshot=None):
+    # Compute intersection membership during the full estimation window too.
+    policies = [c.allocation for c in plan.candidates if c.allocation]
+    if policies:
+        window = max(policy["rules"]["window_sessions"] for policy in policies)
+        warm = min(policy.get("weight_start", config.backtest.start) for policy in policies)
+        request = {**request, "allocation": {"rules": {"window_sessions": window}, "weight_start": warm}}
+
     def sample(candidate, allowed=None):
         return _sample(config, candidate, request, expected_sha, allowed, frozen_snapshot=frozen_snapshot)
 
@@ -97,16 +107,18 @@ def prepare_comparison(config, plan, request, *, expected_sha=None, frozen_snaps
     days = sessions[start - 1 : finish].strftime("%Y-%m-%d").tolist()
     allowed = {day: sorted(common.get(day, ())) for day in days}
     if plan.comparison.sample_mode == "common":
-        if not any(len(values) >= 2 for values in allowed.values()):
+        if policies:
+            allowed.update({day: sorted(values) for day, values in common.items() if day < days[0]})
+        if not any(len(allowed[day]) >= 2 for day in days):
             raise ValueError("各方案没有至少两只股票的共同可评分样本，请扩大股票池或调整配置")
         # Re-ranking on the intersection can remove an entire day if industry
         # residuals have no variation. Such a day must be removed for EVERY plan.
         for candidate in plan.candidates:
             members, _, _ = sample(candidate, allowed)
-            for day in days:
+            for day in allowed:
                 if set(members.get(day, ())) != set(allowed[day]):
                     allowed[day] = []
-        if not any(len(values) >= 2 for values in allowed.values()):
+        if not any(len(allowed[day]) >= 2 for day in days):
             raise ValueError("共同样本在行业处理后没有有效区分，请扩大股票池或调整因子")
     daily = [
         {

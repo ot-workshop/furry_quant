@@ -84,11 +84,6 @@ def validate_market_request(document, data_root, backtest, factors, evaluation, 
         from_coverage = option["security_by_code"]
         for key in ("st_coverage", "listing_coverage"):
             option[key] = {"covered": sum(from_coverage[code][key] for code in codes), "total": len(codes)}
-    filters = (
-        validate_pool_filters(document["filters"], option, backtest, factors, calendar)
-        if "filters" in document
-        else None
-    )
     if not option["start"] <= backtest.start <= backtest.end <= option["end"]:
         raise ValueError("回测区间超出股票池行情范围")
     sessions = pd.DatetimeIndex(calendar.loc[calendar.is_open, "date"])
@@ -99,6 +94,12 @@ def validate_market_request(document, data_root, backtest, factors, evaluation, 
     if backtest.topk > min(300, option["codes_count"]) or backtest.initial_cash > 1e12:
         raise ValueError("目标持股不能超过行情覆盖或300只，资金不超过一万亿元")
     validate_warmup(option["data_start"], option["end"], backtest.start, factors, calendar)
+    # Match index pools: diagnose the formula window before the independent screening window.
+    filters = (
+        validate_pool_filters(document["filters"], option, backtest, factors, calendar)
+        if "filters" in document
+        else None
+    )
     return (
         {
             "mode": "market_warehouse",

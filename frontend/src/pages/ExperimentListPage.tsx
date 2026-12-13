@@ -36,7 +36,7 @@ export default function ExperimentListPage() {
         type="info"
         showIcon
         title="为什么要分段？"
-        description="同一段历史上反复挑选因子组合会高估效果。方案比较在验证段锁定选择后，才在测试段运行一次，用来检查选择是否稳健。"
+        description="同一段历史上反复挑选因子组合会高估效果。方案比较在训练段锁定选择后，才在验证段运行一次，用来检查选择是否稳健。"
         closable
       />
       <Section

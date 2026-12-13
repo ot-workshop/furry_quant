@@ -354,7 +354,8 @@
 }
 
 .alpha-search-fold label,
-.alpha-search-budget label {
+.alpha-search-budget > label,
+.alpha-training-device {
   display: flex;
   flex-direction: column;
   gap: 4px;

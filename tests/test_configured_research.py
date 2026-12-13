@@ -48,6 +48,7 @@ def test_nondefault_benchmark_and_execution_config_reach_native_qlib(tmp_path):
     assert config["exchange_kwargs"]["open_cost"] == 0.002
     assert result["trades"] and result["equity"][-1]["cash"] >= 0
     assert all(trade["cost"] >= 8 for trade in result["trades"])
+    assert [trade["side"] for trade in result["trades"]] == ["buy"]  # No rotation when n_drop is zero.
 
 
 @pytest.fixture

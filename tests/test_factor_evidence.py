@@ -460,6 +460,15 @@ def test_http_evidence_route_read_only_and_requires_cutoff_when_end_missing(tmp_
     assert payload["counts"]["paired_observations"]["max"] == 120
     assert payload["financials"]["status"] == "missing_binding"
     assert payload["financials"]["status_label"] == "未绑定"
+    shortened = client.get(
+        "/api/v1/evaluations/eval-http-1/evidence",
+        params={"horizon": 5, "factor": "momentum", "end": dates[9]},
+    )
+    assert shortened.status_code == 200, shortened.text
+    that_range = shortened.json()
+    assert that_range["range"]["end"] == dates[9]
+    assert that_range["counts"]["valid_rank_ic_dates"] == 10
+    assert that_range["rank_ic"]["mean"] == pytest.approx(sum(vals[:10]) / 10)
     assert store.path("evaluations", "eval-http-1").read_bytes() == original_bytes
     assert code_sha256() == before_sha
     json.dumps(payload, allow_nan=False)

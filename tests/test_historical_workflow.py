@@ -359,3 +359,28 @@ def test_qlib_exchange_enforces_star_minimum_tplusone_and_odd_lot_full_exit(tmp_
     odd = Position(cash=100.0, position_dict={"SH688001": {"amount": 17.0, "price": 10.0, "count_day": 1}})
     sell = order(17, Order.SELL, days[1])
     assert exchange.deal_order(sell, position=odd)[0] > 0 and sell.deal_amount == 17
+
+
+def test_history_preloads_previous_memberships_without_extending_account(tmp_path):
+    root = tmp_path / "warehouse"
+    warehouse_fixture(root)
+    plan = request()
+    plan["backtest"]["start"] = "2024-01-22"
+    plan["factors"] = [
+        {"name": "momentum", "weight": 0.5, "window": 2},
+        {"name": "volatility", "weight": 0.5, "window": 2},
+    ]
+    plan["allocation"] = {
+        "frequency": "daily",
+        "rules": {"window_sessions": 8, "minimum_common_days": 2, "minimum_common_stocks": 2},
+    }
+    output = run_historical_research(plan, root, tmp_path / "runs")
+    folder = tmp_path / "runs" / "backtests" / output["backtest_run_id"]
+    account = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+    periods = account["metadata"]["allocation"]["periods"]
+    assert periods[0]["first_execution"] == "2024-01-22"
+    assert periods[0]["signal_date"] == "2024-01-19"
+    assert len(periods) == 8
+    assert account["equity"][0]["date"] == "2024-01-19"
+    assert account["trades"] and all(row["date"] >= "2024-01-22" for row in account["trades"])
+    assert all(row["instrument"] != "SH600000" for row in account["trades"])

@@ -69,6 +69,10 @@ class ArtifactReader:
             if category == "backtests" and not isinstance(result.get("summary"), dict):
                 raise ValueError("Invalid backtest")
             target = "summary" if category == "backtests" else "metadata"
+            if category == "backtests":
+                stored_id = result["summary"].get("id")
+                if stored_id is not None and stored_id != identifier:
+                    raise HTTPException(409, "保存的回测编号与所选记录不一致，请重新运行该配置")
             result[target] = {**result[target], "id": identifier}
             return result
         except FileNotFoundError:
@@ -98,6 +102,7 @@ def factor_metadata(result: dict) -> dict:
     if metadata.get("source_label") and isinstance(name := metadata.get("name"), str):
         metadata["name"] = factor_source_name(name, metadata)
     metadata.pop("industry_coverage_by_date", None)
+    metadata.pop("allocation", None)
     if result.get("tables"):
         for key in [
             "membership_by_execution_date",

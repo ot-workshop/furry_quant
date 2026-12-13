@@ -92,12 +92,24 @@ def test_reference_versions_survive_a_newer_publish(workspace_ref, industry_pres
     store = ResultStore(service.runs_root)
     saved = store.get("experiments", task["result"]["experiment_run_id"], hydrate=False)
     assert saved["metadata"]["provenance"].get("financial_version") == financial
-    assert len(saved["rows"]) == 5
+    assert len(saved["rows"]) == 3
     for entry in saved["rows"]:
         provenance = store.get("factors", entry["factor_run_id"], hydrate=False)["metadata"]["provenance"]
         assert provenance.get("industry_version") == industry
         if entry["candidate_id"] == "value":
             assert provenance.get("financial_version") == financial
+
+
+def test_explicit_financial_version_must_match_before_experiment_admission(workspace_ref):
+    service, client, document = workspace_ref
+    financial, _ = publish_a(service)
+    document["financial_version"] = financial
+    first = submit(client, document)
+    assert first.status_code == 202, first.text
+    publish_b(service)
+    assert submit(client, document).json()["id"] == first.json()["id"]
+    rejected = submit(client, document, "stale-displayed-financials")
+    assert rejected.status_code == 409 and rejected.json()["code"] == "financial_version_changed"
 
 
 def test_missing_financial_version_is_not_filled_by_later_publish(workspace_ref):
@@ -269,7 +281,7 @@ def test_scoring_and_filter_industries_stay_separate(workspace_ref, pin_scoring,
     assert task["status"] == "succeeded", task["error"]
     store = ResultStore(service.runs_root)
     saved = store.get("experiments", task["result"]["experiment_run_id"], hydrate=False)
-    assert len(saved["rows"]) == 5
+    assert len(saved["rows"]) == 3
     expected_members = {SYMBOLS[0], SYMBOLS[2]} if pin_filter else set(SYMBOLS)
     for entry in saved["rows"]:
         factor = store.get("factors", entry["factor_run_id"])

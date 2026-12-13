@@ -16,7 +16,7 @@ from finance_quant.research.market_factors import calculate_factor_values
 from finance_quant.research.neutralization import NeutralizationConfig
 from finance_quant.research.registry import EvaluationConfig, FactorConfig, FactorSpec
 
-SEGMENTS = ("train", "validation", "test")
+SEGMENTS = ("train", "validation")
 HOLDING_SESSIONS = 1
 MIN_STOCKS = 3
 MIN_DAYS = 2
@@ -57,7 +57,7 @@ def trading_windows(raw_folds, sessions) -> list[dict]:
     folds: list[dict] = []
     for raw in raw_folds:
         if not isinstance(raw, dict) or set(raw) != set(SEGMENTS):
-            raise ValueError("Each fold requires train, validation and test signal ranges")
+            raise ValueError("Each fold requires only training and validation signal ranges")
         fold: dict = {}
         for name in SEGMENTS:
             first, last = raw[name]
@@ -65,11 +65,11 @@ def trading_windows(raw_folds, sessions) -> list[dict]:
             if start > end or (fold and start <= list(fold.values())[-1]["end_index"]):
                 raise ValueError("Signal ranges must be ordered and disjoint within each fold")
             fold[name] = {"start_index": start, "end_index": end, "days": days[start : end + 1]}
-        if fold["test"]["end_index"] + 1 >= len(days):
-            raise ValueError("A test signal has no next-session entry")
+        if fold["validation"]["end_index"] + 1 >= len(days):
+            raise ValueError("A validation signal has no next-session entry")
         folds.append(fold)
-    if folds[0]["test"]["end_index"] >= folds[1]["test"]["start_index"]:
-        raise ValueError("The two test ranges must be ordered and disjoint")
+    if folds[0]["validation"]["end_index"] >= folds[1]["validation"]["start_index"]:
+        raise ValueError("The two validation ranges must be ordered and disjoint")
     if any(len(folds[0][name]["days"]) != len(folds[1][name]["days"]) for name in SEGMENTS):
         raise ValueError("Corresponding segments must have equal trading-session lengths")
     return folds

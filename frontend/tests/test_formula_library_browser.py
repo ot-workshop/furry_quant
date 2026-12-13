@@ -13,10 +13,13 @@ from playwright.sync_api import expect
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "tests" / "integration")]
 
-from test_formula_library_postgres import ORIGINAL, URL  # noqa: E402
+from test_dynamic_experiments import pool  # noqa: E402
+from test_formula_library_postgres import ORIGINAL, URL, post, ready  # noqa: E402
 from test_formula_library_postgres import library as library  # noqa: E402
 from test_forward_registration_browser import activate, screen, serve  # noqa: E402
 from test_forward_registration_browser import browser as browser  # noqa: E402
+from test_mixed_research_postgres import FORMULA, publish_four_stocks, submit  # noqa: E402
+from test_mixed_research_postgres import mixed as mixed  # noqa: E402
 from test_postgres_runtime import engine as engine  # noqa: E402
 
 from finance_quant.persistence.maintenance import write_gate  # noqa: E402
@@ -31,6 +34,20 @@ def formula_sample_id():
 
 def button(page, name):
     return page.get_by_role("button", name=name, exact=True)
+
+
+def first_revision_option(page, mobile):
+    version = page.get_by_role("combobox", name="保存版本")
+    if mobile:
+        activate(page, page.locator(".formula-select").filter(has=version), mobile)
+    else:
+        version.click()
+    expect(version).to_have_attribute("aria-expanded", "true")
+    old = page.get_by_role("option", name="第 1 版", exact=True)
+    expect(old).to_be_visible()
+    expect(old).to_have_attribute("aria-selected", "false")
+    # Resolve the touch target at tap time, after the popup has settled.
+    return old
 
 
 def fit(page):
@@ -234,19 +251,13 @@ def test_formula_library_primary_paths(engine, library, tmp_path, browser, width
             expect(page.get_by_role("link", name="查看回测")).to_be_visible()
         expression.fill("rolling_mean(close, 2)")
         activate(page, button(page, "保存修改"), mobile)
-        expect(page.get_by_text("第 2 版", exact=True).first).to_be_visible()
+        expect(page.locator(".formula-version-row").get_by_text("第 2 版", exact=True)).to_be_visible()
         versions = client.get(f"{URL}/{entry}").json()["versions"]
         assert [version["revision"] for version in versions] == [2, 1]
         assert versions[0]["formula_id"] != versions[1]["formula_id"]
-        version = page.get_by_role("combobox", name="保存版本")
-        version.click()
-        old_version = page.get_by_role("option", name="第 1 版", exact=True)
+        old_version = first_revision_option(page, mobile)
         if mobile:
-            old_version.scroll_into_view_if_needed()
-            bounds = old_version.bounding_box()
-            assert bounds
-            # Selection can synchronously replace the editor and detach this option.
-            page.touchscreen.tap(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2)
+            old_version.tap()
         else:
             old_version.click()
         expect(page).to_have_url(saved_url + "?revision=1")
@@ -256,6 +267,11 @@ def test_formula_library_primary_paths(engine, library, tmp_path, browser, width
         expect(expression).to_have_value(ORIGINAL["expression"])
         page.goto(saved_url)
 
+        # The latest revision and its samples load independently. Enabling preview
+        # between Shift+Tab and Tab would change the preceding keyboard stop.
+        expect(expression).to_have_value("rolling_mean(close, 2)")
+        expect(button(page, "试算")).to_be_enabled()
+        expect(button(page, "保存修改")).to_be_disabled()
         activate(page, button(page, "删除公式"), mobile)
         dialog = page.get_by_role("dialog", name="删除公式")
         expect(dialog).to_be_visible()
@@ -303,6 +319,55 @@ def test_formula_library_primary_paths(engine, library, tmp_path, browser, width
         assert errors == []
 
 
+@pytest.mark.parametrize("width", (1440, 390))
+def test_formula_switch_while_edited_history_is_pending(engine, library, tmp_path, browser, width):
+    mobile = width == 390
+    client, *_ = library
+    original = ready(post(client, "", ORIGINAL, "before-delayed-history"), 201)
+    identifier = original["id"]
+    with (
+        serve(engine, tmp_path, data_root=tmp_path / "data") as origin,
+        browser.new_context(
+            viewport={"width": width, "height": 800 if mobile else 900},
+            is_mobile=mobile,
+            has_touch=mobile,
+            reduced_motion="reduce",
+        ) as context,
+    ):
+        page = context.new_page()
+        page.set_default_timeout(8000)
+        saved_url = f"{origin}/formulas/{identifier}"
+        history_url = f"{origin}{URL}/{identifier}"
+        page.goto(saved_url)
+        expression = page.get_by_role("textbox", name="表达式", exact=True)
+        expect(expression).to_have_value(ORIGINAL["expression"])
+        # Reproduce the fast list / slow history order without mocking the saved revisions.
+        pending = []
+        page.route(history_url, lambda route: pending.append(route), times=1)
+        expression.fill("rolling_mean(close, 2)")
+        with page.expect_request(history_url):
+            activate(page, button(page, "保存修改"), mobile)
+        expect(page.locator(".formula-list").get_by_text("第 2 版", exact=True)).to_be_visible()
+        expect(page.locator(".formula-version-row").get_by_text("第 2 版", exact=True)).to_be_visible()
+        expect(button(page, "保存修改")).to_be_disabled()
+        old = first_revision_option(page, mobile)
+        with page.expect_response(history_url) as history:
+            pending.pop().continue_()
+        versions = history.value.json()["versions"]
+        assert [row["revision"] for row in versions] == [2, 1]
+        assert versions[0]["formula_id"] != original["formula_id"]
+        if mobile:
+            old.tap()
+        else:
+            old.click()
+        expect(page).to_have_url(saved_url + "?revision=1")
+        expect(expression).to_have_value(ORIGINAL["expression"])
+        expect(button(page, "保存修改")).to_have_count(0)
+        expect(page.get_by_role("link", name="研究档案")).to_have_attribute(
+            "href", f"/formulas/{identifier}?revision=1&view=research"
+        )
+
+
 @pytest.mark.parametrize(("color", "pinned_latest"), (("light", False), ("dark", True)))
 def test_formula_library_keyboard_focus_after_mutations(engine, library, tmp_path, browser, color, pinned_latest):
     with (
@@ -317,8 +382,11 @@ def test_formula_library_keyboard_focus_after_mutations(engine, library, tmp_pat
 
         def focus_at(selector):
             page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
-            active = page.evaluate("""selector => document.activeElement.matches(selector)
-                ? selector : document.activeElement.tagName""", selector)
+            active = page.evaluate(
+                """selector => document.activeElement.matches(selector)
+                ? selector : document.activeElement.tagName""",
+                selector,
+            )
             print(f"Expected focus {selector}, observed {active}")
             return active == selector
 
@@ -329,7 +397,7 @@ def test_formula_library_keyboard_focus_after_mutations(engine, library, tmp_pat
 
         expression.fill("rolling_mean(close, 2)")
         button(page, "保存修改").press("Enter")
-        expect(page.get_by_text("第 2 版", exact=True).first).to_be_visible()
+        expect(page.locator(".formula-version-row").get_by_text("第 2 版", exact=True)).to_be_visible()
         edited = focus_at(".ant-card-head-title h2")
 
         version.press("Enter")
@@ -382,3 +450,260 @@ def test_formula_library_read_only_view(engine, library, tmp_path, browser):
             expect(button(page, label)).to_be_disabled()
         expect(button(page, "校验表达式")).to_be_enabled()
         screen(page, "read-only-390")
+
+
+@pytest.mark.parametrize(
+    "mode, label, width", [("index_warehouse", "沪深300历史成分", 1440), ("market_warehouse", "全市场", 390)]
+)
+def test_saved_formula_enters_warehouse_research(engine, mixed, tmp_path, browser, mode, label, width):
+    client, _, store, execute, _, source, _ = mixed
+    data, _, document = pool(tmp_path, mode, 7)
+    with (
+        serve(engine, tmp_path, data_root=data) as origin,
+        browser.new_context(viewport={"width": width, "height": 900}, reduced_motion="reduce") as context,
+    ):
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.set_default_timeout(8500)
+        page.goto(origin + "/formulas/" + source["id"])
+        page.get_by_text("用此公式新建研究", exact=True).click()
+        handoff = origin + "/research/new?formula=" + source["id"] + ".1"
+        expect(page).to_have_url(handoff)
+        page.get_by_text(label, exact=True).first.click()
+        expect(page.get_by_text(source["name"] + " · 第 1 版", exact=True).first).to_be_visible()
+        expect(page.locator(".saved-factor-select")).to_be_visible()
+        submit = page.get_by_role("button", name="提交研究")
+        expect(submit).to_be_enabled()
+        screen(page, mode + "-saved-formula")
+        task_id = queued(page, submit.click, "/research/tasks")
+        task = execute(task_id)
+        assert task["status"] == "succeeded", task.get("error")
+        assert task["request"]["data"]["mode"] == mode
+        assert task["request"]["data"]["warehouse_id"] == document["data"]["warehouse_id"]
+        (factor,) = task["request"]["factors"]
+        assert factor["saved_formula"]["formula_id"] == source["formula_id"] and factor["weight"] == 1
+        assert store.get("backtests", task["result"]["backtest_run_id"])["trades"]
+        page.goto(origin + "/backtests/" + task["result"]["backtest_run_id"])
+        page.get_by_text("用此配置新建研究", exact=True).click()
+        expect(page.get_by_text(source["name"] + " · 第 1 版", exact=True).first).to_be_visible()
+        expect(page.get_by_role("radio", name=label, exact=True)).to_be_checked()
+        ready(post(client, f"/{source['id']}/remove", {"revision": 1}, "retire-before-handoff"))
+        page.goto(handoff)
+        expect(page.get_by_text("所选公式已更新或删除", exact=False)).to_be_visible()
+        expect(page.get_by_role("button", name="提交研究")).to_have_count(0)
+        assert not errors
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_formula_research_profile(engine, mixed, tmp_path, browser, width):
+    client, queue, store, execute, _, saved, request = mixed
+    request["evaluation"]["horizons"] = [1, 3]
+    first = execute(ready(submit(client, request, "profile-first"), 202)["id"])
+    assert first["status"] == "succeeded", first.get("error")
+    evaluation = first["result"]["evaluation_run_id"]
+    report = store.get("evaluations", evaluation)
+    key = first["request"]["factors"][1]["id"]
+    diagnostics = report["factors"][key]["horizons"]
+    assert diagnostics["1"]["summary"]["rank_ic"]["mean"] != diagnostics["3"]["summary"]["rank_ic"]["mean"]
+    request["factors"] = [{**request["factors"][1], "weight": 1}]
+    second = execute(ready(submit(client, request, "profile-second"), 202)["id"])
+    assert second["status"] == "succeeded", second.get("error")
+    identifier = saved["id"]
+    ready(post(client, f"/{identifier}/edit", {**FORMULA, "name": "同式新版本", "revision": 1}, "profile-rename"))
+    with (
+        serve(engine, tmp_path, data_root=tmp_path / "data") as origin,
+        browser.new_context(viewport={"width": width, "height": 960}, reduced_motion="reduce") as context,
+    ):
+        page = context.new_page()
+        page.set_default_timeout(8500)
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(f"{origin}/formulas/{identifier}?revision=1")
+        page.get_by_text("研究档案", exact=True).click()
+        expect(page.get_by_text("单因子 Qlib 回测", exact=True)).to_be_visible()
+        expect(page.get_by_role("link", name="查看回测", exact=True)).to_have_attribute(
+            "href", "/backtests/" + second["result"]["backtest_run_id"]
+        )
+        expect(page.get_by_text("用此公式新建研究", exact=True)).to_have_count(0)
+        page.get_by_role("combobox", name="研究样本").click()
+        page.locator(".ant-select-dropdown:visible").get_by_text("组合内", exact=False).first.click()
+        expect(page.get_by_text("组合 Qlib 回测", exact=True)).to_be_visible()
+        expect(page.get_by_role("link", name="查看回测", exact=True)).to_have_attribute(
+            "href", "/backtests/" + first["result"]["backtest_run_id"]
+        )
+        for horizon in ("1", "3"):
+            page.get_by_text(horizon + " 日", exact=True).first.click()
+            stats = page.locator(".formula-report-stats .ant-statistic-content")
+            summary = diagnostics[horizon]["summary"]
+            for index, actual in enumerate([summary["rank_ic"]["mean"], summary["rank_ic"]["ir"], summary["ic"]["ir"]]):
+                expected = "—" if actual is None else f"{actual:.4f}".rstrip("0").rstrip(".")
+                expect(stats.nth(index)).to_have_text(expected)
+            group = diagnostics[horizon]["groups"][0]
+            expect(page.get_by_text(f"Q1 {group['mean_return']:.2%} · {group['dates']} 日", exact=True)).to_be_visible()
+        (peer,) = [p for p in report["correlations"]["pairs"] if p["first"] != p["second"]]
+        expect(page.locator("#formula-results .formula-research-row strong").first).to_have_text(
+            f"{peer['mean_rank_correlation']:.4f}".rstrip("0").rstrip(".")
+        )
+        assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1")
+        screen(page, f"formula-research-{width}")
+        page.get_by_role("link", name="完整评估").click()
+        expect(page).to_have_url(f"{origin}/evaluations/{evaluation}?horizon=3")
+        expect(page.get_by_role("radio", name="3 个交易日", exact=True)).to_be_checked()
+        page.locator(f'a[href*="/formulas/{identifier}?revision=1&view=research"]').first.click()
+        expect(page.get_by_role("radio", name="3 日", exact=True)).to_be_checked()
+        expect(page.get_by_text("组合 Qlib 回测", exact=True)).to_be_visible()
+        page.get_by_role("link", name="查看回测", exact=True).click()
+        shortcut = page.get_by_role("link", name="公式研究档案", exact=True)
+        expect(shortcut).to_be_visible()
+        if width <= 390:
+            shortcut.click()
+        else:
+            page.get_by_role("tab", name="参数与口径", exact=True).click()
+            details = page.get_by_role("link", name="查看研究档案", exact=True)
+            expect(details).to_have_attribute("href", shortcut.get_attribute("href"))
+            details.click()
+        expect(page.get_by_text("已定位来源账户。", exact=True)).to_be_visible()
+        expect(page.get_by_role("link", name="查看回测", exact=True)).to_have_attribute(
+            "href", "/backtests/" + first["result"]["backtest_run_id"]
+        )
+        page.get_by_role("combobox", name="档案版本").click()
+        page.locator(".ant-select-dropdown:visible").get_by_text("第 2 版", exact=True).click()
+        expect(page.get_by_text("该版本暂无已保存的因子评估", exact=False)).to_be_visible()
+        expect(page.get_by_text("用此公式新建研究", exact=True)).to_be_visible()
+        page.goto(f"{origin}/formulas/{identifier}?revision=2&view=research&evaluation={evaluation}&horizon=3")
+        expect(page.get_by_text("指定评估或持有期不属于这个公式版本。")).to_be_visible()
+        expect(page.locator(".formula-report-stats")).to_have_count(0)
+        assert not errors and queue.list()["total"] == 2
+
+
+def test_formula_profile_multi_account_chooser(engine, mixed, tmp_path, browser):
+    client, _, _, execute, _, source, request = mixed
+    extra = ready(post(client, "", {"name": "收盘变化", "expression": "close / lag(close, 2) - 1"}, "another"), 201)
+    request["factors"][0] = {"weight": 0.55, "saved_formula": {"id": extra["id"], "revision": 1}}
+    job = execute(ready(submit(client, request, "multi-profile-formulas"), 202)["id"])
+    assert job["status"] == "succeeded", job.get("error")
+    run = job["result"]["backtest_run_id"]
+    with (
+        serve(engine, tmp_path, data_root=tmp_path / "data") as origin,
+        browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True) as context,
+    ):
+        page = context.new_page()
+        page.set_default_timeout(8000)
+        for item in [source, extra]:
+            page.goto(f"{origin}/backtests/{run}")
+            page.get_by_role("button", name="公式研究档案").tap()
+            page.get_by_role("menuitem", name=item["name"] + " · 第 1 版", exact=True).tap()
+            expect(page).to_have_url(f"{origin}/formulas/{item['id']}?revision=1&view=research&account={run}")
+            expect(page.get_by_role("heading", name=item["name"], exact=True)).to_be_visible()
+            expect(page.get_by_text("已定位来源账户。", exact=True)).to_be_visible()
+            expect(page.get_by_role("link", name="查看回测", exact=True)).to_have_attribute("href", "/backtests/" + run)
+            assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1")
+
+
+def test_group_size_and_independent_holding_comparison(engine, mixed, tmp_path, browser):
+    client, _, store, execute, _, _, request = mixed
+    codes = [f"{600010 + i}.SH" for i in range(100)]
+    publish_four_stocks(tmp_path / "data", codes=codes, identifier="mixed-hundred", slope_step=0.00013)
+    request["name"] = "百股分组 · 合成样本"
+    request["data"].update(snapshot_id="mixed-hundred", codes=codes)
+    request["evaluation"] = {"horizons": [1], "auto_max_groups": 10}
+    auto = execute(ready(submit(client, request, "groups-hundred"), 202)["id"])
+    assert auto["status"] == "succeeded", auto.get("error")
+    first = store.get("evaluations", auto["result"]["evaluation_run_id"])
+    assert first["metadata"]["evaluation"]["groups"] == 5
+    assert first["methodology"]["grouping"]["basis"] == 100
+    with (
+        serve(engine, tmp_path, data_root=tmp_path / "data") as origin,
+        browser.new_context(viewport={"width": 1440, "height": 960}, reduced_motion="reduce") as context,
+    ):
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.set_default_timeout(10000)
+        url = origin + "/research/new?from=" + auto["id"]
+        page.goto(url)
+        page.get_by_text("5. 因子评估", exact=True).click()
+        maximum = page.get_by_label("自动分组上限", exact=True)
+        expect(maximum).to_have_value("10")
+        maximum.fill("25")
+        maximum.blur()
+        expect(maximum).to_have_value("25")
+        expect(page.get_by_text("5 组 · 每组约 20 只", exact=True)).to_be_visible()
+        maximum.fill("10")
+        maximum.blur()
+        page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        screen(page, "auto-groups", full_page=False)
+        page.get_by_text("手动", exact=True).last.click()
+        count = page.get_by_label("分组数", exact=True)
+        count.fill("20")
+        count.blur()
+        expect(page.get_by_text("20 组 · 每组约 5 只", exact=True)).to_be_visible()
+        task_id = queued(page, page.get_by_role("button", name="提交研究").click, "/research/tasks")
+        task = execute(task_id)
+        assert task["status"] == "succeeded", task.get("error")
+        assert task["request"]["evaluation"] == {"horizons": [1], "groups": 20, "min_cross_section": 3}
+        evaluation = task["result"]["evaluation_run_id"]
+        report = store.get("evaluations", evaluation)
+        groups = report["factors"]["composite"]["horizons"]["1"]["groups"]
+        assert len(groups) == 20 and all(row["observations"] > 0 for row in groups)
+        assert (
+            first["factors"]["composite"]["horizons"]["1"]["summary"]["rank_ic"]
+            == report["factors"]["composite"]["horizons"]["1"]["summary"]["rank_ic"]
+        )
+        page.goto(origin + "/evaluations/" + evaluation)
+        chart = page.locator(".chart-with-note").first
+        tags = chart.locator(".ant-tag")
+        expect(tags).to_have_count(10)
+        expect(tags.first).to_contain_text("Q11 ")
+        expect(tags.last).to_contain_text("Q20 ")
+        chart.evaluate("el=>el.scrollIntoView({block: 'center'})")
+        screen(page, "manual-groups", full_page=False)
+        chart.locator(".ant-pagination-item-1").click()
+        expect(tags.first).to_contain_text("Q1 ")
+        expect(tags.last).to_contain_text("Q10 ")
+        expect(tags).to_have_count(10)
+        page.set_viewport_size({"width": 390, "height": 900})
+        # The previous page's tags survive a viewport change. Wait for both the
+        # mobile shell and ECharts' ResizeObserver before measuring overflow.
+        expect(page.get_by_test_id("nav-toggle")).to_be_visible()
+        page.wait_for_function("""() => {
+            const plots = [...document.querySelectorAll(".chart-with-note .chart")];
+            return plots.length > 0 && plots.every(plot => {
+                const canvas = plot.querySelector("canvas");
+                return canvas && canvas.clientWidth > 0 && Math.abs(canvas.clientWidth - plot.clientWidth) <= 1;
+            });
+        }""")
+        expect(tags.last).to_contain_text("Q10 ")
+        assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1")
+        chart.evaluate("el=>el.scrollIntoView({block: 'center'})")
+        screen(page, "manual-groups-390", full_page=False)
+        page.set_viewport_size({"width": 1440, "height": 960})
+        page.goto(url)
+        button(page, "对照不同持股数").click()
+        page.get_by_label("目标持股数序列").fill("1, 3, 3")
+        submitted = []
+
+        def collect(response):
+            if response.request.method == "POST" and response.url.endswith("/research/tasks"):
+                submitted.append(response.json()["id"])
+
+        page.on("response", collect)
+        button(page, "提交 2 个独立账户").click()
+        expect(button(page, "刷新结果")).to_be_visible()
+        assert len(set(submitted)) == 2
+        results = [execute(identifier) for identifier in submitted]
+        assert all(row["status"] == "succeeded" for row in results), [r.get("error") for r in results]
+        assert [row["request"]["backtest"]["topk"] for row in results] == [1, 3]
+        assert len({row["result"]["factor_run_id"] for row in results}) == 1
+        ids = [row["result"]["backtest_run_id"] for row in results]
+        assert ids[0] != ids[1]
+        accounts = [store.get("backtests", value) for value in ids]
+        assert accounts[0]["equity"] != accounts[1]["equity"]
+        button(page, "刷新结果").click()
+        for k, account, identifier in zip((1, 3), accounts, ids, strict=True):
+            row = page.locator(f'.ant-modal tr[data-row-key="{k}"]')
+            expect(row.locator("td").nth(2)).to_have_text(f"{account['equity'][-1]['equity'] - 1:.2%}")
+            expect(row.get_by_role("link", name="查看回测")).to_have_attribute("href", "/backtests/" + identifier)
+        screen(page, "holdings-comparison", full_page=False)
+        assert not errors

@@ -2,15 +2,64 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from itertools import pairwise
 from operator import itemgetter
+from typing import TypedDict
 
 import numpy as np
 import pandas as pd
-from qlib.contrib.eva.alpha import calc_ic
+from scipy.stats import rankdata
 
+from finance_quant.integrations.qlib_metrics import calc_ic
 from finance_quant.research.factor_library import FACTOR_LIBRARY
 from finance_quant.research.registry import EvaluationConfig
+
+
+class _EvaluationOutput(TypedDict):
+    factors: dict[str, dict[str, dict[str, dict]]]
+    labels: dict[str, dict]
+    correlations: dict
+    evaluation: dict
+    signal_coverage: list[dict]
+    methodology: dict
+
+
+@dataclass(frozen=True)
+class RankICSummary:
+    mean: float | None
+    days: int
+    observations: int
+
+
+def daily_rank_correlations(values: np.ndarray, targets: np.ndarray, minimum: int) -> tuple[np.ndarray, np.ndarray]:
+    """Spearman correlations on pairwise finite rows, with average ranks for ties."""
+    if values.shape != targets.shape or values.ndim != 2:
+        raise ValueError("Rank inputs must be matching day-by-stock panels")
+    valid = np.isfinite(values) & np.isfinite(targets)
+    counts = valid.sum(axis=1)
+    keep = counts >= minimum
+    correlations = np.full(len(counts), np.nan)
+    if keep.any():
+        mask = valid[keep]
+        center = (counts[keep, None] + 1) / 2
+
+        def centered(panel):
+            ranks = rankdata(np.where(mask, panel[keep], np.nan), axis=1, nan_policy="omit")
+            return np.where(mask, ranks - center, 0.0)
+
+        x, y = centered(values), centered(targets)
+        norm = np.sqrt(np.sum(x * x, axis=1) * np.sum(y * y, axis=1))
+        good = norm > 0
+        correlations[np.flatnonzero(keep)[good]] = np.sum(x * y, axis=1)[good] / norm[good]
+    return correlations, counts
+
+
+def rank_ic_summary(values: np.ndarray, targets: np.ndarray, minimum: int = 2) -> RankICSummary:
+    daily, counts = daily_rank_correlations(values, targets, minimum)
+    good = np.isfinite(daily)
+    mean = float(np.clip(daily[good].mean(), -1, 1)) if good.any() else None
+    return RankICSummary(mean, int(good.sum()), int(counts[good].sum()))
 
 
 def _number(value) -> float | None:
@@ -147,9 +196,16 @@ def _diagnostics(section: pd.DataFrame, config: EvaluationConfig, *, min_std=1e-
             valid[usable.index.to_numpy()] = True
         # Do not split ties by ticker. Equal values receive the same group;
         # an absent end group means its spread is undefined.
-        if count >= config.min_cross_section and usable["prediction"].nunique() >= 2:
-            percentile = (usable["prediction"].rank(method="average") - 1) / (count - 1)
-            groups = (np.floor(percentile * config.groups).clip(0, config.groups - 1) + 1).astype(int)
+        # A finer display must not change the IC sample or any selection evidence.
+        if count >= max(config.groups, config.min_cross_section) and usable["prediction"].nunique() >= 2:
+            ranks = usable["prediction"].rank(method="average")
+            if config.percentiles:
+                # Midpoints prevent a tied block from being split across a cutoff.
+                top = (count - ranks + 0.5) * 100 / count
+                groups = config.groups - np.searchsorted(config.percentiles, top, side="left")
+            else:
+                positions = (ranks - 1) * config.groups / (count - 1)
+                groups = (np.floor(positions).clip(0, config.groups - 1) + 1).astype(int)
             for group, members in usable.groupby(groups):
                 record["group_returns"][str(group)] = float(members["forward_return"].mean())
                 record["group_counts"][str(group)] = len(members)
@@ -168,24 +224,35 @@ def _diagnostics(section: pd.DataFrame, config: EvaluationConfig, *, min_std=1e-
     ic_stats = _statistics(pd.Series([row["ic"] for row in daily], dtype=float), min_std=min_std)
     rank_stats = _statistics(pd.Series([row["rank_ic"] for row in daily], dtype=float), min_std=min_std)
     spread = pd.Series([row["high_minus_low"] for row in daily], dtype=float)
+    edges = (0, *config.percentiles, 100)
+    group_stats = []
+    for i in range(1, config.groups + 1):
+        returns = pd.Series([r["group_returns"][str(i)] for r in daily], dtype=float)
+        boundary = config.groups - i
+        group_stats.append(
+            {
+                "group": i,
+                "mean_return": _number(returns.mean()),
+                "dates": int(returns.count()),
+                "observations": sum(r["group_counts"][str(i)] for r in daily),
+                **({"band": f"{edges[boundary]:g}%–{edges[boundary + 1]:g}%"} if config.percentiles else {}),
+            }
+        )
+    means = pd.Series([g["mean_return"] for g in group_stats], dtype=float)
+    monotonicity = None
+    if means.count() == config.groups and means.nunique() > 1 and config.groups >= 3:
+        monotonicity = _number(means.rank().corr(pd.Series(means.index, dtype=float)))
     return {
         "summary": {
             "ic": ic_stats,
             "rank_ic": rank_stats,
             "mean_high_minus_low": _number(spread.mean()),
+            "group_monotonicity": monotonicity,
             "spread_dates": int(spread.notna().sum()),
             "signal_dates": len(daily),
             "label_observations": int(section["forward_return"].notna().sum()),
         },
-        "groups": [
-            {
-                "group": i,
-                "mean_return": _number(pd.Series([r["group_returns"][str(i)] for r in daily], dtype=float).mean()),
-                "dates": sum(r["group_returns"][str(i)] is not None for r in daily),
-                "observations": sum(r["group_counts"][str(i)] for r in daily),
-            }
-            for i in range(1, config.groups + 1)
-        ],
+        "groups": group_stats,
         "daily": daily,
     }
 
@@ -246,8 +313,26 @@ def evaluate_factors(
         opening = pd.Timestamp(row.entry_date).tz_localize("Asia/Shanghai") + pd.Timedelta(hours=9, minutes=30)
         if pd.isna(available) or available.tzinfo is None or available > opening:
             raise ValueError("Factor signal is not available before the next-session opening")
-    output = {"factors": {name: {"horizons": {}} for name in names + ["composite"]}, "labels": {}, "correlations": {}}
-    counts = predictions.groupby("date").size()
+    counts = predictions.groupby("date", sort=True).size()
+    eligible = counts[counts >= config.min_cross_section]
+    grouping = {}
+    if config.auto_max_groups is not None:
+        basis = int(eligible.iloc[0]) if not eligible.empty else 0
+        grouping = {
+            "auto_max_groups": config.auto_max_groups,
+            "basis": basis,
+            "signal_date": str(eligible.index[0]) if basis else None,
+        }
+        config = config.resolve_groups(basis)
+    config.validate_pool(int(market["instrument"].nunique()))
+    output: _EvaluationOutput = {
+        "factors": {name: {"horizons": {}} for name in names + ["composite"]},
+        "labels": {},
+        "correlations": {},
+        "evaluation": config.as_dict(),
+        "signal_coverage": [],
+        "methodology": {},
+    }
     output["signal_coverage"] = [
         {
             "signal_date": day.strftime("%Y-%m-%d"),
@@ -340,7 +425,10 @@ def evaluate_factors(
         "factor_values": "direction-aligned standardized industry residuals"
         if neutralized
         else "direction-aligned raw values",
-        "groups": "Q1 low to QG high; floor(((average_rank-1)/(N-1))*G)+1 capped at G; ties never split by ticker",
+        **({"grouping": grouping} if grouping else {}),
+        "groups": "按高分端排名中点百分比分段，同分不拆开，Q1 为低分组，空组不填零"
+        if config.percentiles
+        else "Q1 low to QG high; floor(((average_rank-1)/(N-1))*G)+1 capped at G; ties never split by ticker",
         "statistics": "Daily cross-sections have equal weight; IR = mean / sample std without annualization; undefined values are null",
         "missing_values": "Single-factor IC, groups and pairwise correlations exclude missing raw values; composite diagnostics include the configured missing-score policy. No imputed score is treated as an observed factor value.",
         "limitations": [
@@ -350,4 +438,4 @@ def evaluate_factors(
             "标签只进入评估，不进入因子计算或Qlib策略；未来价格不足的尾部不填充",
         ],
     }
-    return output
+    return dict(output)

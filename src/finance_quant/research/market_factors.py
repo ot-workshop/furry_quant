@@ -108,19 +108,28 @@ def _prepare_frame(market, config, dynamic_context, exchange_calendar, financial
 
 
 def calculate_factor_values(
-    market, config, *, dynamic_context=None, exchange_calendar=None, financials=None, industry_history=None
+    market,
+    config,
+    *,
+    dynamic_context=None,
+    exchange_calendar=None,
+    financials=None,
+    industry_history=None,
+    on_factor=None,
 ):
     """Calculate causal raw values; callers decide which cross-section to score or inspect."""
     frame, calendar, fundamental = _prepare_frame(market, config, dynamic_context, exchange_calendar, financials)
     if any(spec.name == "gross_margin_ttm" for spec in config.specs):
         frame = classify_frame(frame, industry_history, calendar)
-    for spec in config.specs:
+    for number, spec in enumerate(config.specs, 1):
         if isinstance(version := spec.formula_version, ExpressionVersion):
             frame["factor_" + spec.key], frame["expression_reason_" + spec.key] = evaluate_expression(
                 frame, version.expression
             )
         else:
             frame["factor_" + spec.key] = FACTOR_LIBRARY[spec.name].calculator(frame, spec)
+        if on_factor is not None:
+            on_factor(number, len(config.specs))
     return frame, calendar, fundamental
 
 
@@ -137,6 +146,9 @@ def market_factors(
     financials=None,
     scoring_universe=None,
     allow_empty_scores: bool = False,
+    allocation=None,
+    visible=None,
+    on_progress=None,
 ) -> dict:
     """Score a market frame.
 
@@ -160,6 +172,7 @@ def market_factors(
         exchange_calendar=exchange_calendar,
         financials=financials,
         industry_history=industry_history if neutralization.industry_version else None,
+        on_factor=(lambda done, total: on_progress("factors", done, total)) if on_progress else None,
     )
     specs = {spec.key: spec for spec in config.specs}
     descriptors = {key: describe_spec(spec) for key, spec in specs.items()}
@@ -170,8 +183,20 @@ def market_factors(
     history_count = 0
     as_of = None
     available_dates = []
-    for date, section in frame.groupby("date", sort=True):
+    if allocation:
+        visible = allocation.visible
+    groups = frame.groupby("date", sort=True)
+    count = (
+        sum(day.strftime("%Y-%m-%d") <= allocation.metadata["end"] for day in groups.groups)
+        if allocation and on_progress
+        else groups.ngroups
+    )
+    for number, (date, section) in enumerate(groups, 1):
         day = date.strftime("%Y-%m-%d")
+        if allocation and day > allocation.metadata["end"]:
+            break
+        if on_progress and number > 1:
+            on_progress("sessions", number - 1, count)
         if row_sink is not None:
             history, diagnostics = [], []
         if dynamic_context is not None:
@@ -183,6 +208,10 @@ def market_factors(
             members = scoring_universe.get(day, ())
             section = section.loc[section.instrument.isin(members)].copy()
             universe = len(members)
+        if visible is not None:
+            section = section.loc[section.instrument.map(lambda code, day=day: (day, code) in visible)]
+        elif "is_suspended" in section and section.is_suspended.hasnans:
+            section = section.loc[section.is_suspended.notna()]
         eligible, assigned, daily_availability, industry_coverage = section_eligibility(
             section,
             date,
@@ -219,7 +248,17 @@ def market_factors(
                 if "not_applicable_scored" in status:
                     status["not_applicable_scored"] = 0
             continue
-        ranked = rank_section(section, date, specs, assigned=assigned, neutralization=neutralization)
+        # Fixed and adaptive composites share the exact same vector arithmetic and tie handling.
+        if allocation:
+            allocation.advance(day)
+        ranked = rank_section(
+            section,
+            date,
+            specs,
+            assigned=assigned,
+            neutralization=neutralization,
+            weights=allocation.weights if allocation else None,
+        )
         if neutralization.mode == "industry":
             industry_days[day].update(ranked.industry)
         if ranked.excluded:
@@ -235,6 +274,8 @@ def market_factors(
             else:
                 row_sink("diagnostics", ranked.excluded)
             continue
+        if allocation:
+            allocation.record(day, ranked.rows)
         history.extend(ranked.rows)
         coverage[day] = {"eligible": len(section), "universe": universe}
         history_count += len(section)
@@ -242,6 +283,8 @@ def market_factors(
         available_dates.append(day)
         if row_sink is not None:
             row_sink("history", history)
+    if on_progress and count:
+        on_progress("sessions", count, count)
     if dynamic_context is not None and "universe_filters" in dynamic_context:
         for day, declared in dynamic_context["declared_universe"].items():
             availability.setdefault(
@@ -301,6 +344,22 @@ def market_factors(
         "history": history if row_sink is None else [],
         "diagnostics": diagnostics if row_sink is None else [],
     }
+    if allocation:
+        allocation.advance(allocation.metadata["end"])
+        result["metadata"]["allocation"] = {
+            **allocation.metadata,
+            "labels": {
+                key: (
+                    spec.saved_formula["name"]
+                    if spec.saved_formula
+                    else descriptors[key]["label"] + (f" · {spec.window}日" if spec.window else "")
+                )
+                + (f" ({key})" if spec.id and not spec.saved_formula else "")
+                for key, spec in specs.items()
+            },
+        }
+        result["metadata"]["notes"][-1] = "行业仅作展示"
+        result["metadata"]["notes"].append("动态权重基于已兑现收益的滚动 Rank ICIR；初始权重与每期生效权重分别记录")
     if fundamental and financials is not None:
         result["metadata"]["financial_data"] = financials.metadata(frame.instrument.unique())
         result["metadata"]["notes"].append(
@@ -326,7 +385,7 @@ def market_factors(
             "L3": "三级",
         }[neutralization.industry_level]
         result["metadata"]["industry_coverage_by_date"] = industry_days
-        result["metadata"]["notes"][-1] = (
+        result["metadata"]["notes"][2] = (
             f"历史行业按保存版本的{result['metadata']['industry_data']['level_label']}行业与信号日区间匹配；"
             "实际公告时点未认证。"
         )

@@ -2,7 +2,6 @@ import type {
   BacktestDetail,
   BacktestList,
   DashboardSummary,
-  DynamicWeightDecision,
   DataStatus,
   EquityResponse,
   EvaluationAnalysis,
@@ -90,11 +89,7 @@ export const api = {
     request<BacktestList>(`/backtests${query({ state })}`, { signal }),
   backtest: (runId: string, signal?: AbortSignal) =>
     request<BacktestDetail>(`/backtests/${id(runId)}`, { signal }),
-  dynamicWeightDecision: (runId: string, date: string, signal?: AbortSignal) =>
-    request<DynamicWeightDecision>(
-      `/backtests/${id(runId)}/weight-decision${query({ date })}`,
-      { signal },
-    ),
+
   equity: (runId: string, signal?: AbortSignal) =>
     request<EquityResponse>(`/backtests/${id(runId)}/equity`, { signal }),
   positions: (
@@ -111,6 +106,11 @@ export const api = {
   trades: (runId: string, params: PageQuery, signal?: AbortSignal) =>
     request<TradeResponse>(
       `/backtests/${id(runId)}/trades${query({ ...params })}`,
+      { signal },
+    ),
+  orders: (runId: string, params: PageQuery, signal?: AbortSignal) =>
+    request<TradeResponse>(
+      `/backtests/${id(runId)}/orders${query({ ...params })}`,
       { signal },
     ),
   executionEvents: (runId: string, params: PageQuery, signal?: AbortSignal) =>

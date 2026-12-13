@@ -129,7 +129,7 @@ def test_real_search_preview_save_and_restore(empty_databases, workdir, monkeypa
         "window_not_allowlisted",
     }
     by_id = {c["formula_id"]: c for c in outcome["candidates"]}
-    winners = [by_id[fold["held_out"]["winner"]] for fold in outcome["folds"]]
+    winners = [by_id[fold["validation_result"]["winner"]] for fold in outcome["folds"]]
     assert [(item["template"], item["window"]) for item in winners] == [("momentum", 3), ("momentum", 2)]
     for index, winner in enumerate(winners):
         assert winner["folds"][index]["common_valid_dates"] == 4
@@ -198,6 +198,12 @@ def test_real_search_preview_save_and_restore(empty_databases, workdir, monkeypa
     assert ready(post(client, "", save, "save"), 201) == saved
     assert post(client, "", {**save, "name": "new intent"}, "save").status_code == 409
 
+    duplicate = {"name": "rediscovered", "expression": "(close)", "source": "model"}
+    assert ready(post(client, "", duplicate, "rediscovery"), 201) == edited
+    versions_before = ready(client.get(FORMULAS + path))["versions"]
+    assert versions_before[0]["discoveries"][0]["source"] == "model"
+    assert versions_before[1:] == [renamed, saved]
+
     backup_dir = tmp_path / "b"
     archived = backup.create(backup_dir, root=root, engine=engine)
     assert "data/formula-search/" + SAMPLE_ID + "/availability.json" in archived["files"]
@@ -208,7 +214,8 @@ def test_real_search_preview_save_and_restore(empty_databases, workdir, monkeypa
     restored_client, restored_runs, restored_data = service(monkeypatch, restored, restore_engine)
     assert task_detail(restored_client, search) == completed
     assert task_detail(restored_client, preview) == preview_done
-    assert ready(restored_client.get(FORMULAS + path))["versions"] == [edited, renamed, saved]
+    assert ready(restored_client.get(FORMULAS + path))["versions"] == versions_before
+    assert ready(post(restored_client, "", duplicate, "rediscovery"), 201) == edited
     again = ready(post(restored_client, "/preview", source_ref, "after-restore"), 202)
     drain(restore_engine, restored, restored_runs, restored_data)
     assert task_detail(restored_client, again)["result"] == preview_done["result"]
@@ -243,7 +250,7 @@ def test_sample_changes_timeout_and_no_comparable_results(empty_databases, workd
     evidence.write_bytes(original_evidence)
 
     timed = ready(post(client, "/search", SEARCH, "deadline"), 202)
-    # Inject only the holdout computation in an actual child. All 12 validation slots
+    # Inject only the validation computation in an actual child. All 12 training slots
     # must already be durable when the supervisor reaches its configured hard deadline.
     script = tmp_path / "delayed.py"
     script.write_text(
@@ -298,10 +305,10 @@ def test_restart_reads_interrupted_search_ledger(empty_databases, workdir, monke
     script.write_text(
         "import time\nfrom pathlib import Path\n"
         "from finance_quant.application import rolling_validation, task_worker\n"
-        "def holdout(*args):\n"
+        "def validation_stage(*args):\n"
         f"    Path({str(marker)!r}).touch()\n"
         "    time.sleep(90)\n"
-        "rolling_validation._test_fold = holdout\n"
+        "rolling_validation._test_fold = validation_stage\n"
         "task_worker.main()\n",
         encoding="utf-8",
     )
@@ -325,7 +332,7 @@ def test_restart_reads_interrupted_search_ledger(empty_databases, workdir, monke
                 deadline = monotonic() + 40
                 while not marker.exists() and child.poll() is None and monotonic() < deadline:
                     sleep(0.05)
-                assert marker.exists(), "Worker did not reach the holdout stage"
+                assert marker.exists(), "Worker did not reach the validation_stage stage"
                 assert task_detail(client, task)["stage"] == "backtest"
                 with monkeypatch.context() as nonblocking:
                     nonblocking.setattr(task_persistence, "FORMULA_SEARCH_SECONDS", 0)

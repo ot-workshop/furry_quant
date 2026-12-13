@@ -1,4 +1,3 @@
-import type { AlphaSelection } from "./alphaSearch";
 import { request } from "./http";
 import type { ResearchTask } from "./research";
 
@@ -31,7 +30,32 @@ export type DraftResult =
     })
   | { kind: "clarification"; question: string };
 
+export interface FormulaDiscovery {
+  source: string;
+  formula_id: string;
+  expression: FormulaInput;
+  training_source?: {
+    model_id: string;
+    training_model_id: string;
+    selected_goal: string | null;
+    selection_sha256: string;
+    first_batch?: number | null;
+  };
+}
+
+export function formulaOrigin(
+  item: Pick<FormulaDiscovery, "source" | "training_source">,
+) {
+  if (item.training_source)
+    return item.training_source.selected_goal ? "训练入选" : "探索候选";
+  if (item.source === "model") return "模型草稿";
+  if (item.source === "template") return "自动生成候选";
+  return "手写";
+}
+
 export interface SavedFormula extends ValidatedFormula {
+  discoveries?: FormulaDiscovery[];
+  training_source?: FormulaDiscovery["training_source"];
   id: string;
   revision: number;
   name: string;
@@ -43,6 +67,7 @@ export interface SavedFormula extends ValidatedFormula {
 }
 
 export interface FormulaSource {
+  training_source?: FormulaDiscovery["training_source"];
   id: string;
   revision: number;
   name: string;
@@ -51,6 +76,74 @@ export interface FormulaSource {
   expression: FormulaInput;
   template_source?: SavedSearchSource;
 }
+
+export interface CandidateValidationSource {
+  kind: "candidate_validation";
+  model_id: string;
+  formula_id: string;
+  task_id?: string;
+}
+
+export interface FormulaAccount {
+  id: string;
+  net: number | null;
+  turnover: number | null;
+  drawdown: number | null;
+  filled: boolean;
+}
+
+export interface FormulaEvaluation {
+  id: string;
+  factor_key: string;
+  factor_run_id: string;
+  single: boolean;
+  start: string;
+  end: string;
+  horizons: number[];
+  scope: string;
+  sample_size: number;
+  filtered: boolean;
+  data_version: string;
+  financial_version: string | null;
+  industry_version: string | null;
+  neutralized: boolean;
+  dataset_id: string | null;
+  uses: Array<{
+    task_id: string;
+    name: string;
+    candidate_id: string | null;
+    sample: string | null;
+    period: string | null;
+    account: FormulaAccount | null;
+  }>;
+}
+
+export interface FormulaResearch {
+  id: string;
+  revision: number;
+  formula_id: string;
+  fields: Array<{
+    field: string;
+    label: string;
+    unit: string;
+    source: "price" | "valuation" | "financial";
+  }>;
+  meaning: string;
+  unavailable: number;
+  evaluations: FormulaEvaluation[];
+  tasks: Array<{
+    id: string;
+    name: string;
+    status: string;
+    created_at: string;
+    experiment_id: string | null;
+  }>;
+  validations: Array<
+    FormulaAccount & { model_id: string; task_id: string | null }
+  >;
+}
+
+export type ArtifactFormulaSource = FormulaSource | CandidateValidationSource;
 
 export interface FormulaPreview {
   formula_id: string;
@@ -153,8 +246,7 @@ export interface FormulaSearchResult extends FormulaSearchInputs {
     fold: number;
     train: [string, string];
     validation: [string, string];
-    test: [string, string];
-    held_out: {
+    validation_result: {
       winner: string | null;
       reason?: string;
       metrics?: { total_return?: number | null; max_drawdown?: number | null };
@@ -209,6 +301,10 @@ export const formulaApi = {
     request<{ items: SavedFormula[] }>("/formulas", { signal }),
   syntax: (signal: AbortSignal) =>
     request<FormulaSyntax>("/formulas/syntax", { signal }),
+  research: (id: string, revision: number, signal: AbortSignal) =>
+    request<FormulaResearch>(`${entry(id)}/revisions/${revision}/research`, {
+      signal,
+    }),
   history: (id: string, signal: AbortSignal) =>
     request<{ versions: SavedFormula[] }>(entry(id), { signal }),
   health: (signal: AbortSignal) =>
@@ -219,10 +315,14 @@ export const formulaApi = {
     request<SearchOptions>("/formulas/search/options", { signal }),
   startSearch: (sampleId: string, key: string) =>
     write<ResearchTask>("/formulas/search", { sample_id: sampleId }, key),
-  generateDraft: (description: string, signal: AbortSignal) =>
+  generateDraft: (
+    description: string,
+    signal: AbortSignal,
+    fields?: string[],
+  ) =>
     request<DraftResult>("/formulas/draft", {
       method: "POST",
-      body: { description },
+      body: { description, ...(fields ? { fields } : {}) },
       signal,
     }),
   validate: (expression: FormulaInput) =>
@@ -230,10 +330,25 @@ export const formulaApi = {
       method: "POST",
       body: { expression },
     }),
+  fromTraining: (
+    modelId: string,
+    ids: string[],
+    key: string,
+    allowExploratory = false,
+  ) =>
+    write<{ items: SavedFormula[] }>(
+      "/formulas/from-training",
+      {
+        model_id: modelId,
+        candidate_ids: ids,
+        ...(allowExploratory ? { allow_exploratory: true } : {}),
+      },
+      key,
+    ),
   save: (
     body:
       | FormulaMutation
-      | ((FormulaSearchSelection | AlphaSelection) & {
+      | (FormulaSearchSelection & {
           name: string;
           preview_task_id: string;
         }),
@@ -253,8 +368,7 @@ export const formulaApi = {
           snapshot_id: string;
           financial_version?: string | null;
         }
-      | FormulaSearchSelection
-      | AlphaSelection,
+      | FormulaSearchSelection,
     key: string,
   ) => write<ResearchTask>("/formulas/preview", body, key),
   run: (

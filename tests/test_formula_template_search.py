@@ -27,6 +27,19 @@ def _plan(source, data, *, future=False):
     return rolling_validation.plan_rolling(path, store=source, data_root=data, templates=True)["rolling_id"]
 
 
+def test_template_rejects_third_period_before_scoring(tmp_path):
+    data = tmp_path / "data"
+    source = ResultStore(tmp_path / "runs")
+    path = write_sample(data)
+    plan = _json(path)
+    for fold in plan["folds"]:
+        fold["test"] = fold["validation"]
+    atomic_json(path, plan)
+    with pytest.raises(ManualFormulaError, match="Fold bounds"):
+        rolling_validation.plan_rolling(path, store=source, data_root=data, templates=True)
+    assert not (source.root / "experiments").exists()
+
+
 def test_template_cli_rejects_before_reservation(tmp_path, capsys):
     data = tmp_path / "data"
     source = ResultStore(tmp_path / "runs")
@@ -77,6 +90,7 @@ def test_template_search_common_sample_and_real_sealed_winners_replay(tmp_path, 
     assert document["schema_version"] == 3 and trials["enumeration"] == entries
     assert [row["formula_id"] for row in trials["candidates"]] == list(versions) * 2
     assert {row["status"] for row in trials["candidates"]} == {"not_executed"}
+    assert trials["budget"]["unit"] == "formula_version_per_training_fold"
     assert trials["budget"]["required"] == trials["budget"]["available"] == 12
     assert all(source.exists("formulas", key) for key in versions)
 
@@ -104,15 +118,15 @@ def test_template_search_common_sample_and_real_sealed_winners_replay(tmp_path, 
     selected = source.read_experiment_record(identifier, "selection")
     assert result["selection_sha256"] == canonical_json_sha256(selected)
     for fold, limits in zip(selected["folds"], document["template_search"]["decision_limits"], strict=True):
-        for phase in ("train", "validation"):
-            assert fold[phase]["cutoff"] == limits[phase]["cutoff"]
-            for row in fold[phase]["rows"]:
-                if row["exclusion"] is None:
-                    assert row["label_available_at"] <= limits[phase]["cutoff"]
-                    assert row["exit_date"] < limits[phase]["previous_day"]
-                    assert row["scores"].keys() == versions.keys()
-            assert fold["choice"]["valid_dates"]
-    first = selected["folds"][0]["validation"]
+        assert set(fold) == {"train", "choice"}
+        assert fold["train"]["cutoff"] == limits["cutoff"]
+        for row in fold["train"]["rows"]:
+            if row["exclusion"] is None:
+                assert row["label_available_at"] <= limits["cutoff"]
+                assert row["exit_date"] < limits["previous_day"]
+                assert row["scores"].keys() == versions.keys()
+        assert fold["choice"]["valid_dates"]
+    first = selected["folds"][0]["train"]
     assert first["summary"]["exclusions"]["availability_unproven_at_cutoff"] > 0
     assert all(
         len({row["date"] for row in daily if row["rank_ic"] is not None}) >= 2
@@ -158,7 +172,7 @@ def test_absent_close_keeps_calendar_windows_and_common_sample(tmp_path):
     assert all((DAYS[index].strftime("%Y-%m-%d"), instrument) not in scores for index in range(missing, missing + 4))
     assert (DAYS[missing + 4].strftime("%Y-%m-%d"), instrument) in scores
     selected = rolling_validation._select(folds, market, sessions, instruments, versions, evidence)
-    rows = selected["folds"][0]["validation"]["rows"]
+    rows = selected["folds"][0]["train"]["rows"]
     date = DAYS[missing + 2].strftime("%Y-%m-%d")
     row = next(row for row in rows if row["date"] == date and row["instrument"] == instrument)
     assert row["label_exclusion"] is None and row["exclusion"] == "missing_candidate_score"

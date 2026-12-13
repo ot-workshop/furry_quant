@@ -12,7 +12,9 @@ from finance_quant.paths import frontend_dist as default_dist
 FRONTEND_ROUTES = {
     "",
     "research",
+    "strategies",
     "formulas",
+    "factor-research",
     "forward-registrations",
     "tasks",
     "factors",
@@ -22,7 +24,7 @@ FRONTEND_ROUTES = {
     "evaluations",
 }
 
-EXACT_FRONTEND_ROUTES = {"compare", "compare/", "factor-build/from-text", "factor-build/generate"}
+EXACT_FRONTEND_ROUTES = {"compare", "compare/", "factor-build/from-text"}
 
 
 def mount_frontend(app: FastAPI, frontend_dist: Path | None) -> None:

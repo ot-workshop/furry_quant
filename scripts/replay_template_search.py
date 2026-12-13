@@ -75,7 +75,7 @@ class StageTimings:
             (rolling_maturity, "_score_sections", "cross_sectional_scoring"),
             (market_factors, "rank_section", "cross_sectional_scoring"),
             (market_factors, "section_eligibility", "cross_sectional_scoring"),
-            (rolling_validation, "choose", "validation_selection"),
+            (rolling_validation, "choose", "training_selection"),
             (qlib_runner, "backtest", "matching"),
             (qlib_runner, "write_features", "disk_writes"),
             (ResultStore, "publish", "disk_writes"),

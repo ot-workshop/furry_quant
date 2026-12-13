@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, newIdempotencyKey } from "../api/http";
 import {
   researchApi,
@@ -35,31 +35,38 @@ export function useExperimentSubmission(
     kind: "idle",
   });
 
-  function retire(attempt: Attempt) {
+  const retire = useCallback((attempt: Attempt) => {
     if (current.current !== attempt) return false;
     current.current = null;
     clearTimeout(attempt.timer);
     return true;
-  }
+  }, []);
 
-  function stop(attempt: Attempt, reason: "stopped" | "timeout") {
-    if (!retire(attempt)) return;
-    setState({ kind: "unconfirmed", reason, fingerprint: attempt.fingerprint });
-    // Cancels fetch and response-body reads, not the server task.
-    attempt.controller.abort();
-  }
+  const stop = useCallback(
+    (attempt: Attempt, reason: "stopped" | "timeout") => {
+      if (!retire(attempt)) return;
+      setState({
+        kind: "unconfirmed",
+        reason,
+        fingerprint: attempt.fingerprint,
+      });
+      // Cancels fetch and response-body reads, not the server task.
+      attempt.controller.abort();
+    },
+    [retire],
+  );
 
   useLayoutEffect(() => {
     const attempt = current.current;
     if (!active && attempt) stop(attempt, "stopped");
-  }, [active]);
+  }, [active, stop]);
 
   useLayoutEffect(() => {
     return () => {
       const attempt = current.current;
       if (attempt && retire(attempt)) attempt.controller.abort();
     };
-  }, []);
+  }, [retire]);
 
   async function submit(request: ExperimentRequest | null) {
     // A render's disabled flag alone cannot guard rapid or concurrent clicks.

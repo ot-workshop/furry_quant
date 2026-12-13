@@ -1,3 +1,4 @@
+import { allocationFrequency } from "../research/form";
 import { poolLabel } from "../utils/format";
 import ReturnComparisonDetail from "./ReturnComparisonDetail";
 import {
@@ -50,9 +51,8 @@ const PERIODS: Array<{
   label: string;
   note: string;
 }> = [
-  { key: "development", label: "开发段", note: "仅供观察，不参与选择" },
-  { key: "validation", label: "验证段", note: "按收益差选出方案并锁定" },
-  { key: "test", label: "测试段", note: "只运行锁定的方案" },
+  { key: "train", label: "训练段", note: "按收益差选出方案并锁定" },
+  { key: "validation", label: "验证段", note: "只运行锁定的方案" },
 ];
 
 export default function ExperimentDetailPage({ id }: { id: string }) {
@@ -74,6 +74,10 @@ export default function ExperimentDetailPage({ id }: { id: string }) {
     );
   if ("comparisons" in detail.data)
     return <ReturnComparisonDetail result={detail.data} />;
+  if (!detail.data.plan.periods.train || !detail.data.plan.periods.validation)
+    return (
+      <ErrorState message="方案区间无效，请按训练和验证两段重新创建比较。" />
+    );
   return <ExperimentView result={detail.data} />;
 }
 
@@ -133,7 +137,7 @@ function ExperimentView({ result }: { result: ExperimentResult }) {
     </Flex>
   );
   const chosen = plan.candidates.find((c) => c.id === selection.candidate_id);
-  const test = row(rows, selection.candidate_id, "test");
+  const test = row(rows, selection.candidate_id, "validation");
   return (
     <>
       <PageHeader
@@ -213,7 +217,7 @@ function ExperimentView({ result }: { result: ExperimentResult }) {
       ) : null}
       <Card>
         <Steps
-          current={3}
+          current={PERIODS.length}
           items={PERIODS.map((period) => ({
             title: period.label,
             content: `${plan.periods[period.key].start} ~ ${plan.periods[period.key].end}`,
@@ -225,7 +229,7 @@ function ExperimentView({ result }: { result: ExperimentResult }) {
         <Alert
           type="warning"
           showIcon
-          title="验证段没有方案跑赢基准"
+          title="训练段没有方案跑赢基准"
           description="选定方案只是候选中收益差最高的一个，不代表已通过有效性检验。"
         />
       ) : null}
@@ -256,10 +260,13 @@ function ExperimentView({ result }: { result: ExperimentResult }) {
                     ) : null}
                   </Typography.Text>
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {candidate.allocation
+                      ? `动态权重 · ${allocationFrequency(candidate.allocation)} · 初始 `
+                      : "固定权重 · "}
                     {candidate.factors
                       .map(
                         (f) =>
-                          `${factorLabel(f.name)}${f.window ? `${f.window}日` : ""} ${formatPercent(f.weight, 0)}`,
+                          `${f.saved_formula?.name ?? factorLabel(f.name)}${f.window ? `${f.window}日` : ""} ${formatPercent(f.weight, 0)}`,
                       )
                       .join(" + ")}
                   </Typography.Text>
@@ -286,10 +293,10 @@ function ExperimentView({ result }: { result: ExperimentResult }) {
               },
             ]),
             {
-              title: "验证段收益差",
+              title: "训练段收益差",
               align: "right",
               render: (_, candidate) => {
-                const item = row(rows, candidate.id, "validation");
+                const item = row(rows, candidate.id, "train");
                 return item ? (
                   <Signed
                     value={item.metrics.excess_return}
@@ -301,20 +308,19 @@ function ExperimentView({ result }: { result: ExperimentResult }) {
               },
             },
             {
-              title: "验证段回撤",
+              title: "训练段回撤",
               align: "right",
               render: (_, candidate) =>
                 formatPercent(
-                  row(rows, candidate.id, "validation")?.metrics.max_drawdown,
+                  row(rows, candidate.id, "train")?.metrics.max_drawdown,
                 ),
             },
             {
-              title: "验证段费用",
+              title: "训练段费用",
               align: "right",
               render: (_, candidate) =>
                 formatMoney(
-                  row(rows, candidate.id, "validation")?.metrics
-                    .total_cost_amount,
+                  row(rows, candidate.id, "train")?.metrics.total_cost_amount,
                 ),
             },
           ]}
@@ -324,8 +330,8 @@ function ExperimentView({ result }: { result: ExperimentResult }) {
         title="分段结果明细"
         description={
           shared.universe
-            ? "各分段独立从空仓开始。股票池按当时资格变化，测试段只运行已锁定方案。"
-            : "各分段独立从空仓开始。各方案共用同一固定股票池，测试段只运行已锁定方案。"
+            ? "各分段独立从空仓开始。股票池按当时资格变化，验证段只运行已锁定方案。"
+            : "各分段独立从空仓开始。各方案共用同一固定股票池，验证段只运行已锁定方案。"
         }
       >
         {narrow ? (
@@ -383,8 +389,8 @@ function ExperimentView({ result }: { result: ExperimentResult }) {
       </Section>
       {test ? (
         <Section
-          title="测试段（选定方案）"
-          description="测试段结果不参与选择，仅用于复核"
+          title="验证段（选定方案）"
+          description="验证段结果不参与选择，仅用于复核"
         >
           <Descriptions
             size="small"

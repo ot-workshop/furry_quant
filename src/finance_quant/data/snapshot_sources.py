@@ -20,6 +20,7 @@ _SUPPLIER_LABELS = {
     "official_tushare_historical_warehouse": "Tushare 行情",
     "tushare_baostock": "联合数据",
     "third_party_tushare_compatible": "Tushare 兼容数据",
+    "baostock": "BaoStock 行情",
 }
 UNKNOWN_SOURCE = "unknown"
 _OFFICIAL_PROVIDER_ID = sha256_text(DEFAULT_HTTP_URL)

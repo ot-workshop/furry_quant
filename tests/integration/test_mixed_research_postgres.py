@@ -28,19 +28,20 @@ ENTRY = "2025-03-10"
 FORMULA = {"name": "开盘动量", "expression": "open / lag(open, 1) - 1"}
 
 
-def publish_four_stocks(root):
+def publish_four_stocks(root, *, codes=CODES, identifier="mixed-four", slope_step=0.0):
     base, benchmark = sample_market()
     sessions = pd.bdate_range("2025-03-03", "2025-03-21")
     template = base.iloc[[0] * len(sessions)].reset_index(drop=True)
     market = []
-    for index, code in enumerate(CODES):
+    for offset, code in enumerate(codes):
+        index = offset % 4
         frame = template.copy()
         frame["date"] = sessions
         frame["instrument"] = to_qlib(code)
         frame["name"] = code
         frame["pe_ttm"] = frame["pe"]
         close = [10.0] * 4 + [[10.40, 10.10, 10.30, 10.20][index]]
-        close.extend(10.0 + (0.02 + index * 0.007) * day for day in range(10))
+        close.extend(10.0 + (0.02 + index * 0.007 + slope_step * offset) * day for day in range(10))
         frame["close"] = close
         frame["open"] = close
         frame.loc[frame.date == SIGNAL, "open"] = [9.90, 10.35, 10.25, 10.15][index]
@@ -49,17 +50,17 @@ def publish_four_stocks(root):
         market.append(frame)
     baseline = benchmark.iloc[[0] * len(sessions)].reset_index(drop=True)
     baseline["date"] = sessions
-    leaf = root / "research" / "subsets" / "mixed-four"
+    leaf = root / "research" / "subsets" / identifier
     leaf.mkdir(parents=True)
     manifest = {
         "schema_version": "market-v2",
-        "id": "mixed-four",
+        "id": identifier,
         "universe_type": "fixed_user_selection",
         "source": "synthetic-mixed-research",
         "is_synthetic": True,
         "start": "20250303",
         "end": "20250321",
-        "codes": CODES,
+        "codes": codes,
         "benchmark": "000300.SH",
         "trading_days": len(sessions),
         "files": write_market_snapshot_files(
@@ -178,11 +179,11 @@ def test_mixed_rejects_change_to_parent_after_queueing(mixed):
     assert "排队期间" in str(task["error"])
 
 
-@pytest.mark.parametrize("case", ("filters", "warehouse", "field", "warmup", "duplicate", "weight", "inline"))
+@pytest.mark.parametrize("case", ("invalid_filters", "warehouse", "field", "warmup", "duplicate", "weight", "inline"))
 def test_mixed_public_request_rejects_unsupported_or_invalid_inputs(mixed, case):
     client, queue, _, _, _, source, request = mixed
-    if case == "filters":
-        request["data"]["filters"] = {}
+    if case == "invalid_filters":
+        request["data"]["filters"] = {"boards": []}
     elif case == "warehouse":
         request["data"]["mode"] = "market_warehouse"
     elif case == "field":
@@ -204,3 +205,214 @@ def test_mixed_public_request_rejects_unsupported_or_invalid_inputs(mixed, case)
     if case == "field":
         assert "amount" in reply.json()["detail"]
     assert queue.list()["total"] == 0
+
+
+def test_research_capabilities_match_filtered_submission(mixed):
+    client, queue, _, _, _, _, request = mixed
+    options = ready(client.get("/api/v1/research/options"))
+    caps = options["capabilities"]
+    assert caps["snapshot"]["early_allocation"] is None
+    assert caps["filtered"]["saved_formulas"] is None
+    assert caps["warehouse"]["saved_formulas"] is None
+    assert caps["warehouse"]["early_allocation"] == caps["filtered"]["early_allocation"]
+    request["data"]["filters"] = {"boards": ["main"], "exclude_st": False, "min_listing_days": 0}
+    request["allocation"] = {"frequency": "weekly", "weight_start": "2025-03-03", "rules": {"minimum_common_stocks": 2}}
+    rejected = submit(client, request, "early-filtered")
+    assert rejected.status_code == 422 and rejected.json()["detail"] == caps["filtered"]["early_allocation"]
+    assert queue.list()["total"] == 0
+
+
+def test_saved_formula_with_daily_board_filter(mixed, tmp_path):
+    client, _, store, execute, _, source, request = mixed
+    codes = [*CODES, "688001.SH"]
+    publish_four_stocks(tmp_path / "data", codes=codes, identifier="mixed-board")
+    request["data"].update(
+        snapshot_id="mixed-board", codes=codes, filters={"boards": ["main"], "exclude_st": False, "min_listing_days": 0}
+    )
+    unsupported = submit(client, request, "unsupported-board")
+    assert unsupported.status_code == 422 and "688001.SH" in unsupported.text
+    codes = [*CODES, "300001.SZ"]
+    publish_four_stocks(tmp_path / "data", codes=codes, identifier="mixed-chinext")
+    request["data"].update(snapshot_id="mixed-chinext", codes=codes)
+    request["backtest"]["risk_free_rate"] = 0.043
+    task = ready(submit(client, request), 202)
+    finished = execute(task["id"])
+    assert finished["status"] == "succeeded", finished
+    key = "saved_formula_" + source["id"].removeprefix("saved-formula-")
+    factors = store.get("factors", finished["result"]["factor_run_id"])
+    assert factors["metadata"]["factor_definitions"][key]["saved_formula"]["expression"] == FORMULA["expression"]
+    assert {r["instrument"] for r in factors["history"]} == {to_qlib(code) for code in CODES}
+    account = store.get("backtests", finished["result"]["backtest_run_id"])
+    assert account["trades"] and all(t["instrument"] != "SZ300001" for t in account["trades"])
+    assert account["performance"]["methodology"]["annual_risk_free_rate"] == 0.043
+
+
+def test_dynamic_saved_formula_pins_limits_and_one_native_account(mixed, factor_computations):
+    calls = factor_computations
+    client, _, store, execute, _, source, request = mixed
+    key = "saved_formula_" + source["id"].removeprefix("saved-formula-")
+    request["allocation"] = {
+        "frequency": "daily",
+        "limits": {
+            "momentum": {"minimum": 0.4, "maximum": 0.7},
+            key: {"minimum": 0.3, "maximum": 0.6, "frequency": "weekly"},
+        },
+        "rules": {"window_sessions": 8, "minimum_common_days": 2, "minimum_common_stocks": 3},
+    }
+    created = ready(submit(client, request), 202)
+    assert calls == []
+    task = execute(created["id"])
+    assert task["status"] == "succeeded", (task.get("error"), task.get("failure"))
+    assert len(calls) == 1 and calls[0] > 0
+    result = task["result"]
+    account = store.get("backtests", result["backtest_run_id"])
+    detail = ready(client.get("/api/v1/backtests/" + result["backtest_run_id"]))
+    periods = detail["allocation"]["periods"]
+    (origin,) = ready(client.get("/api/v1/backtests/" + result["backtest_run_id"] + "/research-sources"))["items"]
+    assert origin["request"] == created["request"] and origin["task_id"] == created["id"]
+    assert periods[0]["weights"] == {"momentum": 0.55, key: 0.45}
+    assert periods[1]["due"] == ["momentum"]
+    assert periods[1]["weights"] == periods[0]["weights"]
+    assert account["trades"][0]["instrument"] == "SH600519"
+    assert "dynamic_weight_variants" not in account
+    assert store.get("evaluations", result["evaluation_run_id"])["metadata"]["factor_run_id"] == result["factor_run_id"]
+    assert ready(submit(client, request), 202) == task
+
+
+def test_published_snapshot_bounds_the_single_account_pool(mixed, tmp_path):
+    client, _, store, execute, _, _, request = mixed
+    codes = [f"{600000 + i}.SH" for i in range(100)]
+    publish_four_stocks(tmp_path / "data", codes=codes, identifier="mixed-hundred")
+    request["data"].update(snapshot_id="mixed-hundred", codes=codes)
+    request["allocation"] = {"frequency": "weekly", "rules": {"window_sessions": 8, "minimum_common_days": 2}}
+    outside = deepcopy(request)
+    outside["data"]["codes"][-1] = "600999.SH"
+    assert submit(client, outside, "outside-pool").status_code == 422
+    created = ready(submit(client, request, "hundred-formula-research"), 202)
+    assert created["request"]["data"]["codes"] == codes
+    task = execute(created["id"])
+    assert task["status"] == "succeeded", task.get("error")
+    history = store.get("factors", task["result"]["factor_run_id"])["history"]
+    assert {r["instrument"] for r in history if r["date"] == SIGNAL} == {to_qlib(c) for c in codes}
+
+
+@pytest.mark.parametrize("filtered", [False, True])
+@pytest.mark.parametrize("paired", [False, True])
+def test_frozen_formula_and_dynamic_comparison_use_separate_native_accounts(mixed, tmp_path, paired, filtered):
+    client, _, store, execute, _, source, request = mixed
+    codes = [f"{600000 + i}.SH" for i in range(100)]
+    publish_four_stocks(tmp_path / "data", codes=codes, identifier="comparison-100")
+    request["data"].update(snapshot_id="comparison-100", codes=codes)
+    if filtered:
+        request["data"]["filters"] = {"exclude_st": False, "min_listing_days": 0, "boards": ["main"]}
+    factors = request.pop("factors")
+    request["backtest"] = {"topk": 2, "n_drop": 1, "initial_cash": 100000}
+    formula_key = "saved_formula_" + source["id"].removeprefix("saved-formula-")
+    policy = {
+        "frequency": "daily",
+        "rules": {"window_sessions": 6, "minimum_common_days": 2, "maximum_change": 0.08, "minimum_common_stocks": 80},
+        "limits": {"momentum": {"minimum": 0.35, "maximum": 0.70}, formula_key: {"minimum": 0.30, "maximum": 0.65}},
+    }
+    candidates = [
+        {"id": "dynamic", "name": "动态", "factors": factors, "allocation": policy},
+        {"id": "static", "name": "固定", "factors": factors},
+    ]
+    request["plan"] = {
+        "candidates": candidates,
+        "periods": {
+            "train": {"start": ENTRY, "end": "2025-03-17"},
+            "validation": {"start": "2025-03-18", "end": "2025-03-21"},
+        },
+    }
+    if paired:
+        request["plan"].update(
+            comparison={"baseline_id": "static", "sample_mode": "common"},
+            periods={"analysis": {"start": ENTRY, "end": "2025-03-21"}},
+        )
+
+    def send(body, key="compare-frozen-100"):
+        return client.post("/api/v1/research/experiments", json=body, headers={"Idempotency-Key": key})
+
+    invalid = deepcopy(request)
+    invalid["plan"]["candidates"][0]["factors"][1]["expression"] = "close"
+    assert send(invalid, "inline-not-allowed").status_code == 422
+    invalid = deepcopy(request)
+    invalid["data"]["codes"][-1] = "600999.SH"
+    assert send(invalid, "out-of-pool").status_code == 422
+    created = ready(send(request), 202)
+    pinned = created["request"]["plan"]["candidates"][0]["factors"]
+    assert all("formula_version" not in spec for spec in pinned)
+    assert next(spec["saved_formula"] for spec in pinned if "saved_formula" in spec)["revision"] == 1
+    ready(post(client, f"/{source['id']}/edit", {**FORMULA, "expression": "close", "revision": 1}, "compare-edit"))
+    assert ready(send(request), 202)["id"] == created["id"]
+    assert send(request, "compare-stale-reference").status_code == 409
+    task = execute(created["id"])
+    assert task["status"] == "succeeded", (task.get("error"), task.get("failure"))
+    result = store.get("experiments", task["result"]["experiment_run_id"])
+    assert len(result["shared_parameters"]["codes"]) == 100
+    assert len(result["rows"]) == (4 if paired else 3)
+    if not paired:
+        tests = [row for row in result["rows"] if row["period"] == "validation"]
+        assert len(tests) == 1 and tests[0]["candidate_id"] == result["selection"]["candidate_id"]
+    first_runs = {}
+    for row in result["rows"]:
+        account = store.get("backtests", row["backtest_run_id"])
+        sources = ready(client.get("/api/v1/backtests/" + row["backtest_run_id"] + "/research-sources"))["items"]
+        exact = next(
+            item
+            for item in sources
+            if item["task_id"] == created["id"] and item.get("common") == (row.get("sample") == "common")
+        )
+        restored = exact["request"]
+        assert restored["backtest"]["start"] == request["plan"]["periods"][row["period"]]["start"]
+        assert ("allocation" in restored) == (row["candidate_id"] == "dynamic")
+        assert restored["factors"][1]["saved_formula"]["revision"] == 1
+        assert row["factor_run_id"] == account["metadata"]["factor_run_id"]
+        assert account["trades"]
+        assert row["metrics"]["total_return"] == pytest.approx(account["equity"][-1]["equity"] - 1)
+        meta = store.get("factors", row["factor_run_id"], hydrate=False)["metadata"]
+        assert meta["factor_definitions"][formula_key]["saved_formula"]["expression"] == FORMULA["expression"]
+        if row["period"] in ("train", "analysis") and row.get("sample", "independent") == "independent":
+            first_runs[row["candidate_id"]] = row["backtest_run_id"]
+        if row["candidate_id"] == "static":
+            assert "allocation" not in account["metadata"]
+            continue
+        schedule = account["metadata"]["allocation"]["periods"]
+        assert len(schedule) == row["trading_days"]
+        assert all(0.30 <= d["weights"][formula_key] <= 0.65 for d in schedule)
+        if row["period"] == "validation":
+            assert all(
+                d["training_evidence_cutoff_at"][:10] < d["signal_date"] < d["first_execution"] for d in schedule
+            )
+        if paired and row["sample"] == "common":
+            assert any(d["valid_signal_days"] >= 2 for d in schedule)
+    assert len(set(first_runs.values())) == 2
+
+
+def test_formula_library_preview_and_research_accept_full_hundred_stock_snapshot(mixed, tmp_path):
+    client, _, store, execute, _, source, _ = mixed
+    codes = [f"{600000 + i}.SH" for i in range(100)]
+    publish_four_stocks(tmp_path / "data", codes=codes, identifier="library-100")
+    preview = ready(
+        post(client, "/preview", {"expression": FORMULA["expression"], "snapshot_id": "library-100"}, "large-preview"),
+        202,
+    )
+    task = execute(preview["id"])
+    assert task["status"] == "succeeded", task.get("error")
+    assert len(task["result"]["formula_preview"]["rows"]) > 0
+    run = ready(
+        post(
+            client,
+            f"/{source['id']}/run",
+            {"revision": 1, "snapshot_id": "library-100", "backtest": {"start": ENTRY, "end": "2025-03-21", "topk": 3}},
+            "large-library-run",
+        ),
+        202,
+    )
+    task = execute(run["id"])
+    assert task["status"] == "succeeded", task.get("error")
+    factors = store.get("factors", task["result"]["factor_run_id"])
+    assert {row["instrument"] for row in factors["history"] if row["date"] == SIGNAL} == {
+        to_qlib(code) for code in codes
+    }
+    assert store.get("backtests", task["result"]["backtest_run_id"])["trades"]

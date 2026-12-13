@@ -1,0 +1,10 @@
+{
+  "minLines": 25,
+  "minTokens": 150,
+  "maxLines": 10000,
+  "maxSize": "2mb",
+  "format": ["python", "typescript", "tsx", "css"],
+  "ignore": ["**/imbue/**", "**/.venv/**"],
+  "threshold": 0,
+  "reporters": ["console"]
+}

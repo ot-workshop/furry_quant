@@ -21,7 +21,6 @@ from sqlalchemy import text
 
 from finance_quant import paths as locations
 from finance_quant.api import create_app
-from finance_quant.application.alpha_sessions import advance_sessions
 from finance_quant.application.data_updates import enqueue_due, pause
 from finance_quant.application.formula_drafts import FormulaDraftInference
 from finance_quant.application.formula_search import search_failure_result
@@ -183,16 +182,14 @@ def consume(store, root, runs, data, stop, lock_connection):
 
     log = logging.getLogger(__name__)
     next_schedule = 0.0
-    next_alpha = 0.0
+
     while not stop.is_set():
         lock_connection.execute(text("SELECT 1"))
         lock_connection.commit()
         if time.monotonic() >= next_schedule:
             enqueue_due(store, data)
             next_schedule = time.monotonic() + 60
-        if isinstance(store, PgTaskStore) and time.monotonic() >= next_alpha:
-            advance_sessions(store)
-            next_alpha = time.monotonic() + 1
+
         identifier = store.claim()
         if not identifier:
             stop.wait(0.5)
@@ -223,9 +220,38 @@ def consume(store, root, runs, data, stop, lock_connection):
                 if is_search:
                     search_started = time.monotonic()
                     command.extend(("--search-started", str(search_started)))
-                process = subprocess.Popen(
-                    command, stdout=output, stderr=subprocess.STDOUT, start_new_session=os.name == "posix"
-                )
+                try:
+                    process = subprocess.Popen(
+                        command,
+                        executable=sys.executable,
+                        stdout=output,
+                        stderr=subprocess.STDOUT,
+                        start_new_session=os.name == "posix",
+                    )
+                except OSError:
+                    log.exception("Could not launch task process for %s", identifier)
+                    summary = "无法启动任务进程，请检查后台 Python 环境后用原配置重试"
+                    result = (
+                        search_failure_result(runs, task, round(time.monotonic() - search_started, 3))
+                        if search_started is not None
+                        else None
+                    )
+                    _finish_or_log(
+                        store,
+                        identifier,
+                        "failed",
+                        result=result,
+                        error=summary,
+                        error_details={
+                            "kind": "runtime",
+                            "code": "task_process_start_failed",
+                            "job_id": identifier,
+                            "issues": [],
+                            "stage": "prepare",
+                            "summary": summary,
+                        },
+                    )
+                    continue
                 if search_started is not None:
 
                     def expire_search(child=process, expired=search_expired):

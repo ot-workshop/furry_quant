@@ -9,18 +9,26 @@ import {
   Space,
   Typography,
 } from "antd";
-import { DeleteOutlined } from "@ant-design/icons";
+import {
+  AllocationSection,
+  WeightMode,
+} from "../research/sections/AllocationSection";
+import { CopyOutlined, DeleteOutlined } from "@ant-design/icons";
 import { FactorDataHint } from "./FactorDataHint";
 import { FactorMissingPolicy } from "./FactorMissingPolicy";
 import type {
   FactorDefinition,
   FinancialCoverage,
   ResearchOptions,
+  SavedResearchFormula,
 } from "../api/research";
 import {
   FAMILY_ORDER,
   FINANCIAL_VERSION_REQUIRED,
   factorAvailable,
+  savedFormulaRow,
+  canMixSavedFormulas,
+  equalWeights,
   type FactorRow,
   type FormState,
   weightTotal,
@@ -38,6 +46,9 @@ export function CandidateEditor({
   onChange,
   onRemove,
   individualIndustry = false,
+  formulas,
+  split = false,
+  onCopy,
 }: {
   value: Candidate;
   definitions: FactorDefinition[];
@@ -48,7 +59,24 @@ export function CandidateEditor({
   onChange: (value: Candidate) => void;
   onRemove: () => void;
   individualIndustry?: boolean;
+  formulas?: SavedResearchFormula[];
+  split?: boolean;
+  onCopy?: () => void;
 }) {
+  const rows = useMemo(() => {
+    if (!canMixSavedFormulas(form, options) || !formulas) return value.factors;
+    const present = new Set(
+      value.factors
+        .filter((row) => row.savedFormula)
+        .map((row) => row.savedFormula?.id),
+    );
+    return [
+      ...value.factors,
+      ...formulas
+        .filter((entry) => !present.has(entry.id))
+        .map((entry) => ({ ...savedFormulaRow(entry), enabled: false })),
+    ];
+  }, [form, options, formulas, value.factors]);
   const enabled = value.factors.filter((row) => row.enabled);
   const financialVersionHintId = useId();
   const weightHintId = useId();
@@ -96,6 +124,20 @@ export function CandidateEditor({
         })),
       }));
   }, [definitions, coverage, hasFinancialVersion, value.factors]);
+  const saved = rows.filter((row) => row.savedFormula);
+  const choices = saved.length
+    ? [
+        ...groups,
+        {
+          label: "已保存公式",
+          options: saved.map((row) => ({
+            label: `${row.savedFormula!.name} · 第 ${row.savedFormula!.revision} 版`,
+            value: row.key,
+            disabled: !row.enabled && !canMixSavedFormulas(form, options),
+          })),
+        },
+      ]
+    : groups;
   return (
     <Card
       size="small"
@@ -111,15 +153,22 @@ export function CandidateEditor({
         />
       }
       extra={
-        removable ? (
-          <Button
-            type="text"
-            danger
-            icon={<DeleteOutlined />}
-            onClick={onRemove}
-            aria-label="删除方案"
-          />
-        ) : null
+        <Space>
+          {onCopy && (
+            <Button type="text" icon={<CopyOutlined />} onClick={onCopy}>
+              复制方案
+            </Button>
+          )}
+          {removable ? (
+            <Button
+              type="text"
+              danger
+              icon={<DeleteOutlined />}
+              onClick={onRemove}
+              aria-label="删除方案"
+            />
+          ) : null}
+        </Space>
       }
     >
       {individualIndustry ? (
@@ -176,17 +225,19 @@ export function CandidateEditor({
         onChange={(keys: string[]) =>
           onChange({
             ...value,
-            factors: value.factors.map((row) => {
-              const selected = keys.includes(row.key);
-              return {
-                ...row,
-                enabled: selected,
-                weight: selected && keys.length === 1 ? 100 : row.weight,
-              };
-            }),
+            factors: rows
+              .filter((row) => !row.savedFormula || keys.includes(row.key))
+              .map((row) => {
+                const selected = keys.includes(row.key);
+                return {
+                  ...row,
+                  enabled: selected,
+                  weight: selected && keys.length === 1 ? 100 : row.weight,
+                };
+              }),
           })
         }
-        options={groups}
+        options={choices}
         optionFilterProp="label"
         optionRender={(option) => {
           const definition = definitions.find(
@@ -214,6 +265,32 @@ export function CandidateEditor({
       {!factorMenuOpen && financialVersionHint ? (
         <div style={{ marginTop: 6 }}>{financialVersionHint}</div>
       ) : null}
+      {options.allocation && (
+        <Flex wrap gap={8} justify="space-between" style={{ marginTop: 12 }}>
+          <WeightMode
+            dynamic={Boolean(value.allocation)}
+            onChange={(dynamic) =>
+              onChange({
+                ...value,
+                allocation: dynamic ? options.allocation : undefined,
+              })
+            }
+          />
+          <Button
+            size="small"
+            disabled={enabled.length < 2}
+            onClick={() =>
+              onChange({
+                ...value,
+                factors: equalWeights({ ...form, factors: value.factors })
+                  .factors,
+              })
+            }
+          >
+            设为等权
+          </Button>
+        </Flex>
+      )}
       <Typography.Paragraph
         id={weightHintId}
         type={invalidWeight ? "danger" : "secondary"}
@@ -237,7 +314,9 @@ export function CandidateEditor({
             wrap
           >
             <Space style={{ width: 145 }}>
-              <Typography.Text>{definition?.label ?? row.name}</Typography.Text>
+              <Typography.Text>
+                {row.savedFormula?.name ?? definition?.label ?? row.name}
+              </Typography.Text>
               {definition ? (
                 <FactorDataHint
                   definition={definition}
@@ -248,7 +327,7 @@ export function CandidateEditor({
               ) : null}
             </Space>
             <InputNumber
-              aria-label={`${definition?.label ?? row.name}权重`}
+              aria-label={`${row.savedFormula?.name ?? definition?.label ?? row.name}权重`}
               aria-describedby={weightHintId}
               size="small"
               min={0}
@@ -261,7 +340,7 @@ export function CandidateEditor({
             />
             {["value", "gross_margin_ttm"].includes(row.name) ? (
               <FactorMissingPolicy
-                label={definition?.label ?? row.name}
+                label={row.savedFormula?.name ?? definition?.label ?? row.name}
                 value={row.missingPolicy}
                 disabled={!available}
                 onChange={(missingPolicy) => setRow(row.key, { missingPolicy })}
@@ -286,6 +365,19 @@ export function CandidateEditor({
           </Flex>
         );
       })}
+      {value.allocation && (
+        <div style={{ marginTop: 16 }}>
+          <AllocationSection
+            form={{ ...form, factors: value.factors }}
+            options={options}
+            config={value.allocation}
+            split={split}
+            update={(patch) =>
+              onChange({ ...value, allocation: patch.allocation })
+            }
+          />
+        </div>
+      )}
     </Card>
   );
 }

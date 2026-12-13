@@ -19,7 +19,7 @@ from finance_quant.research.formula_templates import TEMPLATES, WINDOWS
 CODES = ("600000.SH", "000001.SZ", "600519.SH", "000002.SZ")
 DAYS = pd.bdate_range("2025-07-01", periods=40)
 FOLD_STARTS = (8, 25)
-SAMPLE_ID = "template-search-sample-v1"
+SAMPLE_ID = "template-search-sample-v2"
 SAMPLE_DIRECTORY = Path("formula-search", SAMPLE_ID)
 SAMPLE_SOURCE = "synthetic_template_search_v1"
 TRIALS = 12
@@ -48,7 +48,7 @@ def _row(code, day, opening, close):
 
 def write_sample(root: Path, *, future: bool = False) -> Path:
     """Publish generated bars, label availability and a plan request under a fresh root."""
-    version = "template-search-future-v1" if future else SAMPLE_ID
+    version = "template-search-future-v2" if future else SAMPLE_ID
     relative_leaf = snapshot_leaf(version)
     leaf = root / relative_leaf
     leaf.mkdir(parents=True)
@@ -119,9 +119,9 @@ def sample_plan(relative_leaf: Path) -> dict:
         "trial_budget": TRIALS,
         "folds": [
             {
-                "train": [dates[j - 5], dates[j - 1]],
-                "validation": [dates[j], dates[j + 6]],
-                "test": [dates[j + 7], dates[j + 9]],
+                # Earlier sessions are lookback history, outside the seven signal days scored per fold.
+                "train": [dates[j], dates[j + 6]],
+                "validation": [dates[j + 7], dates[j + 9]],
             }
             for j in FOLD_STARTS
         ],

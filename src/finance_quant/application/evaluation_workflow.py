@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from filelock import FileLock, Timeout
 
 from finance_quant.application.factor_workflow import (
+    allocation_binding,
     fingerprint,
     load_configured_snapshot,
     publish_factor_run,
@@ -19,7 +20,9 @@ from finance_quant.research.report import evaluation_markdown
 from finance_quant.storage import ResultStore
 
 
-def evaluate_configured(config, *, result_store=None, frozen_snapshot=None, replay_recipe=None) -> dict:
+def evaluate_configured(
+    config, *, result_store=None, frozen_snapshot=None, replay_recipe=None, scoring_universe=None
+) -> dict:
     market, _, calendar, manifest = load_configured_snapshot(config, frozen_snapshot=frozen_snapshot)
     factors = publish_factor_run(
         market,
@@ -29,6 +32,9 @@ def evaluate_configured(config, *, result_store=None, frozen_snapshot=None, repl
         config.neutralization,
         result_store=result_store,
         financials=config.financials,
+        allocation=allocation_binding(config),
+        scoring_universe=scoring_universe,
+        sessions=calendar.loc[calendar.is_open, "date"],
         frozen_snapshot=frozen_snapshot,
     )
     provenance = {
@@ -70,7 +76,7 @@ def evaluate_configured(config, *, result_store=None, frozen_snapshot=None, repl
                     "data_version": manifest["id"],
                     "factor_run_id": factors["metadata"]["id"],
                     "factor_config": config.factors.as_list(),
-                    "evaluation": config.evaluation.as_dict(),
+                    "evaluation": result.pop("evaluation"),
                     "start": config.backtest.start,
                     "end": config.backtest.end,
                     "sample_size": int(market["instrument"].nunique()),

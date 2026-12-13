@@ -13,6 +13,7 @@ from finance_quant.data.financials import FinancialBinding, FinancialStore, fina
 from finance_quant.data.industries import industry_root
 from finance_quant.research.factor_library import requires_financials, uses_financials
 from finance_quant.research.neutralization import parse_neutralization
+from finance_quant.task_contracts import FinancialVersionChanged
 
 REFERENCE_KEY = "reference_versions"
 _POINTER_LIMIT = 4096
@@ -70,13 +71,14 @@ def capture_experiment_references(document, plan, data_root) -> dict:
             industry = latest
         if need_filter and filter_version is None:
             filter_version = latest
+    financial = None
+    if any(uses_financials(item.factors) for item in plan.candidates):
+        financial = _pointer(financial_root(data_root), r"[0-9a-f]{24}", "财务")
+        if "financial_version" in document and document["financial_version"] != financial:
+            raise FinancialVersionChanged("当前财务版本已更新，请刷新财务版本并确认后重新提交。")
     return {
         "source": "submission",
-        "financial": (
-            _pointer(financial_root(data_root), r"[0-9a-f]{24}", "财务")
-            if any(uses_financials(item.factors) for item in plan.candidates)
-            else None
-        ),
+        "financial": financial,
         "industry": industry,
         "filter_industry": filter_version,
     }

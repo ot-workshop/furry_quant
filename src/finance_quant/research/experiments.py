@@ -1,4 +1,4 @@
-"""Strict plans and validation-only selection for retrospective split experiments."""
+"""Strict plans and training-only selection for retrospective split experiments."""
 
 from __future__ import annotations
 
@@ -10,12 +10,13 @@ from datetime import date
 from pathlib import Path
 
 from finance_quant.data.snapshot_sources import UNKNOWN_SOURCE
+from finance_quant.research.allocation import allocation_config
 from finance_quant.research.comparison import ComparisonSettings, comparison_markdown
 from finance_quant.research.neutralization import NeutralizationConfig, parse_neutralization
 from finance_quant.research.registry import FactorConfig, FactorSpec
 
-PERIODS = ("development", "validation", "test")
-SELECTION_METRIC = "validation_excess_return"
+PERIODS = ("train", "validation")
+SELECTION_METRIC = "train_excess_return"
 VALUATION_SOURCE_LIMITATION = "BaoStock 回退仅覆盖行情与复权；估值仍来自 Tushare，未独立核验估值披露时点。"
 
 
@@ -61,12 +62,20 @@ class Candidate:
     name: str
     factors: FactorConfig
     neutralization: NeutralizationConfig | None = None
+    allocation: dict | None = None
+
+    def period_allocation(self, period):
+        """Each account only uses its own dates and already realized evidence."""
+        if not self.allocation:
+            return None
+        return {k: v for k, v in self.allocation.items() if k != "holdout_start" or v <= period.end}
 
     def as_dict(self):
         return {
             "id": self.id,
             "name": self.name,
             "factors": self.factors.as_list(),
+            **({"allocation": self.allocation} if self.allocation else {}),
             **({"neutralization": self.neutralization.as_dict()} if self.neutralization is not None else {}),
         }
 
@@ -79,7 +88,7 @@ class ExperimentPlan:
     comparison: ComparisonSettings | None = None
 
     @classmethod
-    def from_dict(cls, document: dict) -> ExperimentPlan:
+    def from_dict(cls, document: dict, *, bound_factors: dict[str, FactorConfig] | None = None) -> ExperimentPlan:
         has_comparison = "comparison" in document
         _object(
             document,
@@ -101,7 +110,7 @@ class ExperimentPlan:
             obj = _object(periods_obj[key], {"start", "end"}, key)
             period = Period(key, _date(obj["start"]), _date(obj["end"]))
             if period.start > period.end or (periods and period.start <= periods[-1].end):
-                raise ValueError("开发、验证、测试区间须按时间先后排列且互不重叠")
+                raise ValueError("训练、验证区间须按时间先后排列且互不重叠")
             periods.append(period)
         candidate_list = document["candidates"]
         if not isinstance(candidate_list, list) or not 2 <= len(candidate_list) <= 8:
@@ -110,7 +119,9 @@ class ExperimentPlan:
         for item in candidate_list:
             _object(
                 item,
-                {"id", "name", "factors"} | ({"neutralization"} if comparison and "neutralization" in item else set()),
+                {"id", "name", "factors"}
+                | ({"allocation"} if isinstance(item, dict) and "allocation" in item else set())
+                | ({"neutralization"} if comparison and isinstance(item, dict) and "neutralization" in item else set()),
                 "Candidate",
             )
             identifier = item["id"]
@@ -118,21 +129,31 @@ class ExperimentPlan:
                 raise ValueError("候选方案编号只能使用小写字母、数字、连字符或下划线，并以字母开头")
             if not isinstance(item["factors"], list):
                 raise ValueError("候选方案的因子须为列表")
-            specs = []
-            for spec in item["factors"]:
-                if (
-                    not isinstance(spec, dict)
-                    or not {"name", "weight"}.issubset(spec)
-                    or set(spec) - {"name", "weight", "window", "skip", "baseline_window", "id", "missing_policy"}
-                ):
-                    raise ValueError("因子字段仅支持名称、权重与可选窗口参数")
-                specs.append(FactorSpec(**spec))
+            if bound_factors is not None and identifier in bound_factors:
+                factors = bound_factors[identifier]
+            else:
+                specs = []
+                for spec in item["factors"]:
+                    if (
+                        not isinstance(spec, dict)
+                        or not {"name", "weight"}.issubset(spec)
+                        or set(spec) - {"name", "weight", "window", "skip", "baseline_window", "id", "missing_policy"}
+                    ):
+                        raise ValueError("因子字段仅支持名称、权重与可选窗口参数")
+                    specs.append(FactorSpec(**spec))
+                factors = FactorConfig(tuple(specs))
+            policy = None
+            if "allocation" in item:
+                policy = allocation_config(item["allocation"], factors.weights, periods[0].start, periods[-1].end)
+                if not comparison and "holdout_start" in policy:
+                    raise ValueError("两段比较使用已兑现收益滚动调权，不接受额外留出起点")
             candidates.append(
                 Candidate(
                     identifier,
                     _name(item["name"], "Candidate name"),
-                    FactorConfig(tuple(specs)),
+                    factors,
                     parse_neutralization(item["neutralization"]) if "neutralization" in item else None,
+                    policy,
                 )
             )
         if len({item.id for item in candidates}) != len(candidates):
@@ -141,12 +162,15 @@ class ExperimentPlan:
             {
                 (
                     item.factors.scheme,
+                    json.dumps(item.allocation, sort_keys=True),
                     json.dumps(item.neutralization.as_dict(), sort_keys=True) if item.neutralization else None,
                 )
                 for item in candidates
             }
         ) != len(candidates):
             raise ValueError("候选方案的因子配置不能完全相同")
+        if bound_factors and not bound_factors.keys() <= {item.id for item in candidates}:
+            raise ValueError("已绑定公式与候选方案不一致")
         if comparison and comparison.baseline_id not in {item.id for item in candidates}:
             raise ValueError("基准方案不存在")
         return cls(name, tuple(periods), tuple(sorted(candidates, key=lambda item: item.id)), comparison)
@@ -178,25 +202,23 @@ def load_experiment_plan(path: Path) -> ExperimentPlan:
 
 
 def select_candidate(rows: list[dict], candidate_ids: list[str]) -> dict:
-    """No test or development rows enter selection, including missing-data checks."""
+    """Select only from training results, ignoring all validation rows."""
     if len(candidate_ids) < 2 or len(set(candidate_ids)) != len(candidate_ids):
         raise ValueError("选择至少需要两个不同的候选方案")
-    validation = [row for row in rows if row["period"] == "validation"]
-    if len(validation) != len(candidate_ids) or sorted(row["candidate_id"] for row in validation) != sorted(
-        candidate_ids
-    ):
-        raise ValueError("每个候选方案须恰好有一个验证区间结果")
+    train = [row for row in rows if row["period"] == "train"]
+    if len(train) != len(candidate_ids) or sorted(row["candidate_id"] for row in train) != sorted(candidate_ids):
+        raise ValueError("每个候选方案须恰好有一个训练区间结果")
     ranking = []
-    for row in validation:
+    for row in train:
         # Derive from actual net cumulative returns; do not trust a precomputed score.
         total, benchmark = row["metrics"]["total_return"], row["metrics"]["benchmark_return"]
         if any(
             isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in (total, benchmark)
         ):
-            raise ValueError("验证区间收益须为有限数值")
+            raise ValueError("训练区间收益须为有限数值")
         score = total - benchmark
         if not math.isfinite(score):
-            raise ValueError("验证区间得分须为有限数值")
+            raise ValueError("训练区间得分须为有限数值")
         ranking.append({"candidate_id": row["candidate_id"], "score": score})
     ranking.sort(key=lambda item: (-item["score"], item["candidate_id"]))
     return {
@@ -217,7 +239,7 @@ def experiment_markdown(result: dict) -> str:
         return comparison_markdown(result)
     """A portable record; separate accounts and prior data exposure stay explicit."""
     names = {c["id"]: c["name"] for c in result["plan"]["candidates"]}
-    periods = {"development": "开发", "validation": "验证", "test": "测试"}
+    periods = {"train": "训练", "validation": "验证"}
     source_label = result["metadata"].get("source_label") if result["shared_parameters"].get("universe") else None
     lines = [
         f"# {result['metadata']['name']}",
@@ -248,9 +270,9 @@ def experiment_markdown(result: dict) -> str:
     selection = result["selection"]
     lines += [
         "",
-        "规则：按验证区间累计净收益减基准累计收益从高到低选择；同分按候选 ID 升序。",
+        "规则：按训练区间累计净收益减基准累计收益从高到低选择；同分按候选 ID 升序。",
         f"锁定方案：{names[selection['candidate_id']]}（{selection['candidate_id']}）；锁定时间 {selection['locked_at']}。",
-        "开发区间仅供观察；测试区间只运行锁定方案。每段重置资金与持仓，不能拼接净值。",
+        "训练结束即冻结选择。验证区间只运行锁定方案。每段重置资金与持仓，不能拼接净值。",
         "",
         "## 共用配置",
         "",
@@ -262,6 +284,8 @@ def experiment_markdown(result: dict) -> str:
         "",
     ]
     for candidate in result["plan"]["candidates"]:
+        if candidate.get("allocation"):
+            lines.append(f"- {candidate['name']} 动态权重 `{json.dumps(candidate['allocation'], ensure_ascii=False)}`")
         lines.append(
             f"- {candidate['name']}（{candidate['id']}）：`{json.dumps(candidate['factors'], ensure_ascii=False)}`"
         )

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from numbers import Real
 
 import pandas as pd
 
+COST_MODES = ("legacy", "itemized")
+HISTORICAL_TAX_START = "2015-08-01"
 EXECUTION_FIELDS = (
     "rebalance_frequency",
     "cost_mode",
@@ -61,8 +64,14 @@ class ExecutionCosts:
     close_cost: float = 0.001
     min_cost: float = 5.0
 
+    @classmethod
+    def from_config(cls, config):
+        if isinstance(config, Mapping):
+            return cls(**{key: config[key] for key in cls.__dataclass_fields__ if key in config})
+        return cls(**{key: getattr(config, key) for key in cls.__dataclass_fields__})
+
     def __post_init__(self):
-        if self.cost_mode not in ("legacy", "itemized"):
+        if self.cost_mode not in COST_MODES:
             raise ValueError("费用模式须为legacy或itemized")
         if self.tax_mode not in ("historical", "fixed"):
             raise ValueError("税费模式须为historical或fixed")
@@ -94,7 +103,7 @@ class ExecutionCosts:
             raise ValueError("合计比例费用须小于100%")
 
     def validate_range(self, start):
-        if self.cost_mode == "itemized" and self.tax_mode == "historical" and str(start) < "2015-08-01":
+        if self.cost_mode == "itemized" and self.tax_mode == "historical" and str(start) < HISTORICAL_TAX_START:
             raise ValueError("历史税费表仅支持2015-08-01起；更早区间请使用自定义税费")
 
     def rates(self, day, sell):

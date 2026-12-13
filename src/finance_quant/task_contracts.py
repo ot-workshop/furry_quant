@@ -9,11 +9,11 @@ from finance_quant.checksums import sha256_text
 BACKTEST_PURGE_KIND = "backtest_purge"
 RESEARCH_ACTIVITY_KINDS = ("research", "experiment", BACKTEST_PURGE_KIND)
 FORMULA_PREVIEW_MODE = "formula_preview"
-ALPHA_SEARCH_MODE = "alpha_search"
+
 FORMULA_SEARCH_MODE = "formula_search"
+FORMULA_SEARCH_VERSION = 2
 FORMULA_SEARCH_SECONDS = 60
-MONTHLY_WEIGHT_MODE = "monthly"
-DYNAMIC_WEIGHT_MODE = "dynamic_weights"
+
 TASK_EXECUTION_LOCK = "tasks/execution.lock"
 FORWARD_SCORE_MODE = "forward_score"
 FORWARD_VERIFY_MODE = "forward_verify"

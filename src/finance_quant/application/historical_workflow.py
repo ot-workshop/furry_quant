@@ -10,24 +10,27 @@ from pathlib import Path
 import pandas as pd
 
 from finance_quant.application.benchmark_workflow import publish_benchmark_view
+from finance_quant.application.evaluation_workflow import evaluate_configured
 from finance_quant.application.factor_workflow import fingerprint, source_provenance
-from finance_quant.application.real_workflow import adjusted_quotes, financial_limitation
+from finance_quant.application.real_workflow import adjusted_quotes, financial_limitation, run_configured
 from finance_quant.configuration import BacktestConfig
 from finance_quant.data.china_a_rules import RULE_VERSION, apply_execution_rules
 from finance_quant.data.historical_warehouse import execution_market, load_historical_input, warehouse_header
 from finance_quant.data.industries import optional_industries
-from finance_quant.data.market_universe import load_market_input
-from finance_quant.data.pool_inputs import filter_input, load_snapshot_input
+from finance_quant.data.market_universe import load_market_input, market_header
+from finance_quant.data.pool_inputs import filter_input, load_snapshot_input, signal_history_start
 from finance_quant.data.snapshot_sources import snapshot_benchmark_name, snapshot_source_metadata
 from finance_quant.data.symbols import to_qlib
 from finance_quant.integrations.qlib_runner import run_qlib
 from finance_quant.provenance import report_code_sha256
+from finance_quant.research.allocation import SectionAllocation, account_allocation
 from finance_quant.research.evaluation import evaluate_factors
 from finance_quant.research.execution_policy import EXECUTION_FIELDS
 from finance_quant.research.fundamentals import financial_provenance, fundamentals_for
 from finance_quant.research.industry_exposure import attach_industry_exposure
 from finance_quant.research.market_factors import market_factors
 from finance_quant.research.neutralization import industry_context, parse_neutralization
+from finance_quant.research.performance import apply_reporting_rate
 from finance_quant.research.registry import EvaluationConfig, FactorConfig, FactorSpec
 from finance_quant.research.report import evaluation_markdown
 from finance_quant.research.universe import UniverseFilters, parse_filters
@@ -48,10 +51,23 @@ def load_research_input(request, warehouse_root, config, backtest, *, expected_s
         )
         filter_industry = optional_industries(filters.industry_version) if filters.industries else None
     lookback = max(s.lookback for s in config.specs)
+    window = (
+        request.get("allocation", {}).get("rules", {}).get("window_sessions", 126) if request.get("allocation") else 0
+    )
+    start = backtest.start
+    if window and data.get("mode") != "snapshot":
+        header, calendar, _ = (market_header if market_mode else warehouse_header)(
+            warehouse_root, expected_sha=expected_sha
+        )
+        exchange = pd.DatetimeIndex(calendar.loc[calendar.is_open, "date"])
+        required = (
+            max(lookback, filters.amount_window - 1 if filtered and filters.min_avg_amount is not None else 0) + 1
+        )
+        start = signal_history_start(exchange, start, window, required, header["data_start"], header["start"])
     if market_mode:
         market, benchmark, sessions, meta = load_market_input(
             warehouse_root,
-            backtest.start,
+            start,
             backtest.end,
             max(s.lookback for s in config.specs),
             filters=filters,
@@ -62,18 +78,20 @@ def load_research_input(request, warehouse_root, config, backtest, *, expected_s
     elif data.get("mode") == "snapshot":
         market, benchmark, sessions, meta = load_snapshot_input(
             warehouse_root,
-            backtest.start,
+            start,
             backtest.end,
             lookback,
             filters=filters,
             industry=filter_industry,
             codes=data.get("codes"),
             frozen_snapshot=frozen_snapshot,
+            weight_history=window,
+            weight_start=request["allocation"].get("weight_start") if window else None,
         )
     else:
         market, benchmark, sessions, meta = load_historical_input(
             warehouse_root,
-            backtest.start,
+            start,
             backtest.end,
             max(lookback, filters.amount_window - 1 if filtered and filters.min_avg_amount is not None else 0),
             expected_sha=expected_sha,
@@ -84,10 +102,12 @@ def load_research_input(request, warehouse_root, config, backtest, *, expected_s
                 warehouse_root,
                 warehouse_header(warehouse_root)[0],
                 filters,
-                backtest.start,
+                start,
                 backtest.end,
                 industry=filter_industry,
             )
+    if window:
+        meta["initial_date"] = sessions[sessions.get_loc(pd.Timestamp(backtest.start)) - 1].strftime("%Y-%m-%d")
     return market, benchmark, sessions, meta
 
 
@@ -103,10 +123,32 @@ def run_historical_research(
     scoring_universe=None,
     references_frozen=False,
     frozen_dataset_id: str | None = None,
+    fixed_config=None,
+    bound_factors=None,
+    frozen_snapshot=None,
 ):
+    # Unfiltered fixed candidates follow the same account and fee rules as their
+    # originating research. A common sample changes scoring, never the execution pool.
+    if fixed_config is not None:
+        if request["data"]["mode"] != "snapshot" or "filters" in request["data"]:
+            raise ValueError("固定池账户不可用于历史成分或条件筛选")
+        options = {
+            "result_store": result_store,
+            "frozen_snapshot": frozen_snapshot,
+            "scoring_universe": scoring_universe,
+        }
+        native = run_configured(fixed_config, **options)
+        diagnostic = evaluate_configured(fixed_config, **options)
+        if diagnostic["factor_run_id"] != native["factor_run_id"]:
+            raise ValueError("回测与评估使用的因子批次不一致")
+        return {
+            "backtest_run_id": native["run_id"],
+            "factor_run_id": native["factor_run_id"],
+            "evaluation_run_id": diagnostic["run_id"],
+        }
     stage = stage or (lambda *args: None)
     runs_root = Path(runs_root)
-    config = FactorConfig(tuple(FactorSpec(**s) for s in request["factors"]))
+    config = bound_factors or FactorConfig(tuple(FactorSpec(**s) for s in request["factors"]))
     backtest = BacktestConfig(**request["backtest"])
     evaluation = EvaluationConfig(**request["evaluation"])
 
@@ -119,7 +161,7 @@ def run_historical_research(
     market_mode = data.get("mode") == "market_warehouse"
     filtered = market_mode or "filters" in data or data.get("mode") == "snapshot"
     market, benchmark, sessions, meta = load_research_input(
-        request, warehouse_root, config, backtest, expected_sha=expected_sha
+        request, warehouse_root, config, backtest, expected_sha=expected_sha, frozen_snapshot=frozen_snapshot
     )
     source = snapshot_source_metadata(meta)
     provenance = {
@@ -135,6 +177,10 @@ def run_historical_research(
         **financial_provenance(financials, config),
     }
     provenance["neutralization"] = neutralization.as_dict()
+    allocation = None
+    if request.get("allocation"):
+        allocation = {"start": backtest.start, "end": backtest.end, "policy": request["allocation"]}
+        provenance["allocation"] = allocation
     if scoring_universe is not None:
         provenance["scoring_sample"] = {"policy": "signal_date_common_v1", "sha256": fingerprint(scoring_universe)}
     if filtered:
@@ -157,6 +203,7 @@ def run_historical_research(
                 dynamic_context=meta,
                 exchange_calendar=sessions,
                 row_sink=tables.append,
+                allocation=SectionAllocation(market, sessions, config, allocation, source) if allocation else None,
                 neutralization=neutralization,
                 industry_history=industry,
                 financials=fundamentals_for(financials, config, market),
@@ -207,6 +254,9 @@ def run_historical_research(
             benchmark=to_qlib(meta.get("benchmark", "000300.SH")),
             **{key: getattr(backtest, key) for key in EXECUTION_FIELDS},
         )
+        result = apply_reporting_rate(result, backtest.risk_free_rate)
+        if allocation:
+            result["metadata"]["allocation"] = account_allocation(factors["metadata"]["allocation"], backtest.start)
         result["summary"].update(id=run_id, name="沪深300历史成分股动态回测", is_synthetic=source["is_synthetic"])
         result["metadata"].update(
             provenance=run_provenance,
@@ -316,7 +366,7 @@ def run_historical_research(
             "factor_run_id": factor_id,
             "factor_config": config.as_list(),
             "factor_definitions": factors["metadata"]["factor_definitions"],
-            "evaluation": evaluation.as_dict(),
+            "evaluation": result.pop("evaluation"),
             "start": backtest.start,
             "end": backtest.end,
             "sample_size": int(market.instrument.nunique()),

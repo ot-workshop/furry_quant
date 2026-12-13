@@ -45,6 +45,47 @@ def _same_json_value(left, right):
     return left == right
 
 
+def formula_evaluations(connection, reference):
+    """Project only matching version records. Daily observations stay in the evaluation reader."""
+    runs = research_run.c
+    match = runs.metadata["formula_source"].contains(reference) | runs.metadata["factor_config"].contains(
+        [{"saved_formula": reference}]
+    )
+    query = (
+        select(runs.id, runs.metadata, runs.dataset_id)
+        .where(runs.category == "evaluations", match)
+        .order_by(runs.created_at.desc(), runs.id)
+    )
+    for row in connection.execute(query).mappings():
+        yield row["id"], row["dataset_id"], _unpack_metadata(row["metadata"])
+
+
+def visible_account_summaries(connection, run_ids, *, model_ids=(), formula_id=None):
+    """Only expose active accounts and their recorded fees-inclusive metrics."""
+    if not run_ids and not model_ids:
+        return {}
+    runs = research_run.c
+    match = runs.id.in_(run_ids)
+    source = runs.metadata["formula_source"]
+    if model_ids:
+        match |= source.contains({"kind": "candidate_validation", "formula_id": formula_id}) & source[
+            "model_id"
+        ].astext.in_(model_ids)
+    filled = select(run_trade.c.run_id).where(run_trade.c.run_id == runs.id).exists()
+    query = (
+        select(
+            runs.id,
+            runs.metadata["factor_run_id"].astext.label("factor_run_id"),
+            runs.summary["metrics"].label("metrics"),
+            filled.label("filled"),
+            source.label("source"),
+        )
+        .where(runs.category == "backtests", match, ~backtest_is_hidden())
+        .order_by(runs.created_at.desc(), runs.id)
+    )
+    return {row["id"]: row for row in connection.execute(query).mappings()}
+
+
 class PgResultStore(FileResultStore):
     """PostgreSQL-backed result repository with an explicit dataset binding."""
 
@@ -180,6 +221,11 @@ class PgResultStore(FileResultStore):
         if row is None:
             raise FileNotFoundError("结果不存在")
         return row
+
+    def account_metadata(self, run_id):
+        """Read provenance without hydrating positions, trades and the full equity curve."""
+        with self.engine.connect() as connection:
+            return _unpack_metadata(self._record("backtests", run_id, connection)["metadata"])
 
     def digest(self, category, run_id):
         with self.engine.connect() as connection:
@@ -401,7 +447,7 @@ class PgResultStore(FileResultStore):
         # facts and complete holdings each have one authoritative storage path.
         connection.execute(text("SELECT pg_advisory_xact_lock(663420122)"))
         self._validate_dataset(connection, dataset_id)
-        if category == "experiments":
+        if category in ("experiments", "alpha_archives"):
             check_experiment_backtests(connection, compact)
         connection.execute(
             research_run.insert().values(

@@ -1,3 +1,4 @@
+import { Disclosure } from "../components/Disclosure";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, Button, Card, Flex, Input, Select, Tag } from "antd";
 import {
@@ -20,8 +21,6 @@ import {
 import { useApiResource } from "../hooks/useApiResource";
 import { formatDuration, formatNumber, formatPercent } from "../utils/format";
 import { describeTaskFailure } from "../utils/taskFailure";
-import AlphaSessionPage from "./AlphaSessionPage";
-import AlphaSearchPage, { alphaMode, AlphaModeLinks } from "./AlphaSearchPage";
 import { FormulaPreviewValues } from "./FormulaPreviewValues";
 import "./formulaLibrary.css";
 
@@ -67,47 +66,26 @@ const reason = (value: string | null | undefined) =>
 export default function FormulaSearchPage({
   taskId,
   previewId,
-  searchMode,
-  sessionId,
 }: {
   taskId: string | null;
   previewId: string | null;
-  searchMode?: string | null;
-  sessionId?: string | null;
 }) {
-  if (sessionId)
-    return (
-      <AlphaSessionPage id={sessionId === "new" ? undefined : sessionId} />
-    );
-  const mode = alphaMode(searchMode ?? null);
-  if (mode)
-    return <AlphaSearchPage key={taskId ?? mode} mode={mode} taskId={taskId} />;
   return (
     <>
       <PageHeader
         title="自动生成候选"
         headingRef={(heading) => focusNavigationHeading(heading)}
         tags={<Tag>合成样例</Tag>}
-        extra={
-          taskId ? (
-            <AppLink to={paths.formulaGenerate()}>返回样例选择</AppLink>
-          ) : null
+        back={
+          taskId
+            ? { to: paths.formulaGenerate(), label: "返回样例选择" }
+            : { to: paths.alphaWorkspace(), label: "筛选任务" }
         }
       />
       {taskId ? (
         <SearchTask key={taskId} id={taskId} previewId={previewId} />
       ) : (
-        <>
-          <AppLink
-            to={paths.alphaSession()}
-            button={{ type: "primary" }}
-            focusHeading
-          >
-            新建或打开研究会话
-          </AppLink>
-          <AlphaModeLinks />
-          <SearchForm />
-        </>
+        <SearchForm />
       )}
     </>
   );
@@ -229,6 +207,8 @@ function SearchForm() {
             <Flex gap={8} wrap className="formula-actions">
               <Button
                 type="primary"
+                aria-label="开始生成候选"
+                aria-busy={search.pending}
                 loading={search.pending}
                 disabled={
                   health.data?.read_only !== false ||
@@ -341,11 +321,10 @@ function SampleBudget({ sample, budget }: FormulaSearchInputs) {
       </p>
       <p className="formula-muted">
         {budget.candidate_count} 条公式 · {budget.fold_count} 折 ·{" "}
-        {budget.trial_limit} 个验证名额 · 串行 · Worker 限时{" "}
+        {budget.trial_limit} 个训练名额 · 串行 · Worker 限时{" "}
         {budget.wall_seconds} 秒
       </p>
-      <details className="formula-search-evidence">
-        <summary>样例及预算版本</summary>
+      <Disclosure label="样例及预算版本">
         <ul>
           <li>
             样例 <code>{sample.data_version}</code>
@@ -363,7 +342,7 @@ function SampleBudget({ sample, budget }: FormulaSearchInputs) {
             规则版本 {budget.rules_version} · 预算版本 {budget.version}
           </li>
         </ul>
-      </details>
+      </Disclosure>
     </div>
   );
 }
@@ -447,8 +426,7 @@ function SearchResult({
               ? " · Worker 耗时未记录"
               : ` · Worker 耗时 ${formatNumber(result.elapsed_seconds, 3)} 秒`}
           </p>
-          <details className="formula-search-evidence">
-            <summary>封存摘要与排除记录</summary>
+          <Disclosure label="封存摘要与排除记录">
             <ul>
               <li>
                 滚动验证 <code>{result.rolling_id ?? "未记录"}</code>
@@ -468,7 +446,7 @@ function SearchResult({
                 </li>
               ))}
             </ul>
-          </details>
+          </Disclosure>
           {health.error ? (
             <ErrorState message={health.error} onRetry={health.reload} />
           ) : null}
@@ -574,29 +552,34 @@ function SearchResult({
         </Card>
       ) : null}
       {result.folds.length ? (
-        <Card title="留出段结果">
+        <Card title="验证段结果">
           <ul className="formula-search-list">
             {result.folds.map((fold) => {
               const winner = result.candidates.find(
-                (item) => item.formula_id === fold.held_out?.winner,
+                (item) => item.formula_id === fold.validation_result?.winner,
               );
               return (
                 <li key={fold.fold}>
                   <h4>第 {fold.fold} 折</h4>
                   <p>
                     训练 {fold.train.join(" 至 ")} · 验证{" "}
-                    {fold.validation.join(" 至 ")} · 留出{" "}
-                    {fold.test.join(" 至 ")}
+                    {fold.validation.join(" 至 ")}
                   </p>
                   {winner ? (
                     <p>
                       {label(winner)} · 总收益{" "}
-                      {formatPercent(fold.held_out?.metrics?.total_return)} ·
-                      最大回撤{" "}
-                      {formatPercent(fold.held_out?.metrics?.max_drawdown)}
+                      {formatPercent(
+                        fold.validation_result?.metrics?.total_return,
+                      )}{" "}
+                      · 最大回撤{" "}
+                      {formatPercent(
+                        fold.validation_result?.metrics?.max_drawdown,
+                      )}
                     </p>
                   ) : (
-                    <p>{reason(fold.held_out?.reason) || "未评估留出段"}</p>
+                    <p>
+                      {reason(fold.validation_result?.reason) || "未评估验证段"}
+                    </p>
                   )}
                 </li>
               );
@@ -640,6 +623,8 @@ function SaveCandidate({
       <Flex gap={8} wrap className="formula-actions">
         <Button
           type="primary"
+          aria-label="保存公式"
+          aria-busy={save.pending}
           loading={save.pending}
           disabled={!writable || !name.trim()}
           onClick={() => {

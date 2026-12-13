@@ -112,32 +112,30 @@ def _evidence(root, path, frozen, sessions, expected_sha=None):
 def _window_plan(raw_folds, sessions, backtest):
     folds = trading_windows(raw_folds, sessions)
     for fold in folds:
-        signal = fold["test"]
+        signal = fold["validation"]
         entry_start, entry_end = (
             sessions[signal[key] + 1].strftime("%Y-%m-%d") for key in ("start_index", "end_index")
         )
         if not backtest.start <= entry_start <= entry_end <= backtest.end:
-            raise ValueError("Test entries must fit within the configured backtest range")
+            raise ValueError("Validation entries must fit within the configured backtest range")
     return folds
 
 
 def _decision_limits(fold, session_days):
-    limits = {}
-    for name, next_name in zip(SEGMENTS[:-1], SEGMENTS[1:], strict=True):
-        next_start = fold[next_name]["start_index"]
-        limits[name] = {
-            "next_start": session_days[next_start],
-            "previous_day": session_days[next_start - 1],
-            "cutoff": f"{session_days[next_start - 1]}T18:00:00+08:00",
-        }
-    return limits
+    next_start = fold["validation"]["start_index"]
+    train_end = session_days[fold["train"]["end_index"]]
+    return {
+        "next_start": session_days[next_start],
+        "previous_day": session_days[next_start - 1],
+        "cutoff": f"{train_end}T18:00:00+08:00",
+    }
 
 
 def _template_inputs(frozen, evidence, folds, cutoff):
     if (
         frozen.inputs[3].get("is_synthetic") is not True
         or evidence["certification"] != "synthetic"
-        or aware(cutoff) < aware(f"{folds[-1]['test']['days'][-1]}T18:00:00+08:00")
+        or aware(cutoff) < aware(f"{folds[-1]['validation']['days'][-1]}T18:00:00+08:00")
     ):
         raise ValueError("Template search requires synthetic inputs and a report cutoff covering the final signal")
 
@@ -362,26 +360,25 @@ def _candidate_scores(market, sessions, instruments, through, version, days):
 
 
 def _fold_seal(fold):
-    return {"choice": fold["choice"], "validation_sha256": fold["validation"]["digest"]}
+    return {"choice": fold["choice"], "train_sha256": fold["train"]["digest"]}
 
 
 def _select(folds, market, sessions, instruments, versions, evidence, journal=None, original=None):
     selection = []
     session_days = sessions.strftime("%Y-%m-%d").tolist()
     for index, fold in enumerate(folds, 1):
-        # The later part of the snapshot is outside the inputs to validation, even before gating.
-        pretest = market.loc[market["date"].lt(pd.Timestamp(fold["test"]["days"][0]))]
-        labels = labels_for_pool(pretest, sessions, instruments)
-        through = fold["validation"]["days"][-1]
+        through = fold["train"]["days"][-1]
+        train_market = market.loc[market["date"].le(pd.Timestamp(through))]
+        labels = labels_for_pool(train_market, sessions, instruments)
         scores = {}
         candidate_failed = False
-        days = set(fold["train"]["days"] + fold["validation"]["days"])
+        days = set(fold["train"]["days"])
         for candidate, (key, version) in enumerate(versions.items(), 1):
             if journal is None:
-                scores[key] = causal_scores(pretest, sessions, instruments, through, version)
+                scores[key] = causal_scores(train_market, sessions, instruments, through, version)
                 continue
 
-            compute = partial(_candidate_scores, pretest, sessions, instruments, through, version, days)
+            compute = partial(_candidate_scores, train_market, sessions, instruments, through, version, days)
             prior = original.state(index, candidate)[1] if original is not None else None
             checkpoint = journal.evaluate(index, candidate, compute, prior)
             if prior is not None and prior != checkpoint:
@@ -392,22 +389,20 @@ def _select(folds, market, sessions, instruments, versions, evidence, journal=No
             else:
                 scores[key] = {}
                 candidate_failed = True
-        phases = {}
-        for name, limits in _decision_limits(fold, session_days).items():
-            cutoff = aware(limits["cutoff"])
-            rows = with_scores(
-                gated_labels(
-                    labels,
-                    fold[name]["days"],
-                    evidence,
-                    cutoff,
-                    next_start=limits["next_start"],
-                    previous_day=limits["previous_day"],
-                ),
-                scores,
-            )
-            phases[name] = {"cutoff": cutoff.isoformat(), "summary": row_summary(rows), "rows": rows}
-        validation = phases["validation"]
+        limits = _decision_limits(fold, session_days)
+        cutoff = aware(limits["cutoff"])
+        rows = with_scores(
+            gated_labels(
+                labels,
+                fold["train"]["days"],
+                evidence,
+                cutoff,
+                next_start=limits["next_start"],
+                previous_day=limits["previous_day"],
+            ),
+            scores,
+        )
+        train = {"cutoff": cutoff.isoformat(), "summary": row_summary(rows), "rows": rows}
         if candidate_failed:
             choice: dict[str, Any] = {
                 "winner": None,
@@ -417,14 +412,33 @@ def _select(folds, market, sessions, instruments, versions, evidence, journal=No
                 "daily": {key: [] for key in versions},
             }
         else:
-            choice = choose(validation["rows"], tuple(versions))
-        retained = [row for row in validation["rows"] if row["exclusion"] is None]
-        validation["digest"] = canonical_json_sha256({"retained": retained, "choice": choice})
-        sealed = {**phases, "choice": choice}
+            choice = choose(rows, tuple(versions))
+        retained = [row for row in rows if row["exclusion"] is None]
+        train["digest"] = canonical_json_sha256({"retained": retained, "choice": choice})
+        sealed = {"train": train, "choice": choice}
         if journal is not None:
             journal.publish(f"selection-{index}", _fold_seal(sealed))
         selection.append(sealed)
     return {"folds": selection}
+
+
+def formula_period_backtest(
+    config, frozen, sessions, signal, cutoff, version, *, store=None, formula_source=None, risk_free_rate=None
+):
+    """Run the configured single-formula portfolio on the next sessions of a research window."""
+    first, last = (sessions[signal[key] + 1].strftime("%Y-%m-%d") for key in ("start_index", "end_index"))
+    if cutoff is not None:
+        last = min(last, aware(cutoff).strftime("%Y-%m-%d"))
+    configured = replace(
+        config,
+        backtest=replace(config.backtest, start=first, end=last),
+        factors=formula_config(version),
+        neutralization=PRICE_ONLY,
+    )
+    options = {"formula_source": formula_source} if formula_source is not None else {}
+    if risk_free_rate is not None:
+        options["risk_free_rate"] = risk_free_rate
+    return run_configured(configured, result_store=store, frozen_snapshot=frozen, **options)
 
 
 def _test_fold(
@@ -444,19 +458,11 @@ def _test_fold(
     horizon_id=None,
     financials=None,
 ):
-    test = fold["test"]
+    test = fold["validation"]
     market = frozen.inputs[0]
-    first, last = (sessions[test[key] + 1].strftime("%Y-%m-%d") for key in ("start_index", "end_index"))
-    if horizon_id is not None:
-        cutoff_day = aware(plan["report_cutoff"]).strftime("%Y-%m-%d")
-        last = min(last, cutoff_day)
-    configured = replace(
-        config,
-        backtest=replace(config.backtest, start=first, end=last),
-        factors=formula_config(version),
-        neutralization=PRICE_ONLY,
+    result = formula_period_backtest(
+        config, frozen, sessions, test, plan["report_cutoff"] if horizon_id is not None else None, version, store=store
     )
-    result = run_configured(configured, result_store=store, frozen_snapshot=frozen)
     labels = labels_for_pool(market, sessions, instruments, horizon_id=horizon_id)
     args = (market, sessions, instruments, test["days"][-1], version)
     scores = causal_scores(*args, financials=financials) if horizon_id is not None else causal_scores(*args)
@@ -535,20 +541,20 @@ def _sealed_records(identifier, store, journal, document, plan):
 
 
 def run_rolling(
-    identifier: str, *, store: ResultStore, data_root: Path, output: Path | None = None, on_holdout=None
+    identifier: str, *, store: ResultStore, data_root: Path, output: Path | None = None, on_validation=None
 ) -> dict:
     """Run a sealed plan, or replay a completed plan and its original selections."""
     with formula_stage("selection", "selection_failed", "Unable to run the frozen validation plan."):
         try:
             with _plan_lock(identifier, store):
-                return _run_locked(identifier, store, data_root, output, on_holdout)
+                return _run_locked(identifier, store, data_root, output, on_validation)
         except Timeout as error:
             raise ManualFormulaError(
                 "selection", "rolling_plan_busy", "This rolling plan is already running."
             ) from error
 
 
-def _run_locked(identifier, store, data_root, output, on_holdout):
+def _run_locked(identifier, store, data_root, output, on_validation):
     target = ResultStore(output) if output is not None else store
     plan, config, frozen, sessions, folds, versions, evidence = _load_plan(identifier, store, data_root, target.root)
     instruments = set(frozen.inputs[0]["instrument"])
@@ -566,7 +572,7 @@ def _run_locked(identifier, store, data_root, output, on_holdout):
 
     def execute(destination: ResultStore) -> dict:
         journal = TrialJournal(destination, identifier, budget) if budget is not None else None
-        with formula_stage("selection", "selection_failed", "Unable to seal the mature validation candidates."):
+        with formula_stage("selection", "selection_failed", "Unable to seal the mature training candidates."):
             destination.publish_experiment_record(identifier, "plan", plan)
             if plan["schema_version"] == TEMPLATE_SCHEMA and output is not None:
                 for version in versions.values():
@@ -598,8 +604,8 @@ def _run_locked(identifier, store, data_root, output, on_holdout):
                     raise ValueError("Replay trial summary differs from the original")
                 journal.publish("trials", trials)
                 trials_sha = canonical_json_sha256(trials)
-        if on_holdout is not None:
-            on_holdout()
+        if on_validation is not None:
+            on_validation()
         with formula_stage(
             "test", "rolling_test_failed", "Unable to test the sealed winners or reproduce their results."
         ):

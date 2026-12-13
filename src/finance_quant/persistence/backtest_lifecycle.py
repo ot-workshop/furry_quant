@@ -7,6 +7,8 @@ from uuid import uuid4
 from sqlalchemy import func, literal_column, select, text
 from sqlalchemy.dialects.postgresql import JSONB, insert
 
+from finance_quant.alpha_lab.resources import legacy_references
+
 from .schema import backtest_lifecycle as lifecycle
 from .schema import backtest_lifecycle_audit as audit
 from .schema import backtest_purge, backtest_purge_item, research_run
@@ -135,6 +137,40 @@ def experiment_references(connection, run_id: str) -> list[dict[str, Any]]:
     ]
 
 
+def backtest_references(connection, run_id: str, root=None) -> list[dict[str, Any]]:
+    result = experiment_references(connection, run_id)
+    rows = research_run.c.payload.op("->", return_type=JSONB)(literal_column("'rows'"))
+    matches = connection.execute(
+        select(research_run.c.id, research_run.c.name, research_run.c.metadata)
+        .where(research_run.c.category == "alpha_archives", rows.contains([{"backtest_run_id": run_id}]))
+        .order_by(research_run.c.id)
+    )
+    seen = set()
+    for identifier, name, meta in matches:
+        seen.add((meta["kind"], meta["owner"]))
+        result.append(
+            {
+                "id": identifier,
+                "name": name,
+                "validation_kind": meta["kind"],
+                "model_id": meta["model_id"],
+                "owner": meta["owner"],
+                "formula_id": meta.get("formula_id"),
+            }
+        )
+    if root is not None:
+        related = {
+            run_id,
+            *connection.scalars(
+                select(research_run.c.id).where(
+                    research_run.c.category == "backtests", research_run.c.metadata["execution_run_id"].astext == run_id
+                )
+            ),
+        }
+        result.extend(legacy_references(root, related, seen))
+    return result
+
+
 def purge_plan(connection, run_id: str):
     return connection.execute(select(backtest_purge).where(backtest_purge.c.run_id == run_id)).mappings().one_or_none()
 
@@ -182,7 +218,7 @@ def record_lifecycle_action(
 
 
 def change_lifecycle(
-    connection, run_id: str, action: str, version: int, retention_days: int
+    connection, run_id: str, action: str, version: int, retention_days: int, *, root=None
 ) -> tuple[int, dict[str, Any]]:
     found = lock_backtests(connection, [run_id])
     current = lifecycle_state(connection, run_id)
@@ -217,13 +253,15 @@ def change_lifecycle(
             409,
             {"code": "purge_in_progress", "detail": "此回测已进入彻底删除流程，无法恢复。"},
         )
-    elif action == "hide" and (references := experiment_references(connection, run_id)):
+    elif action == "hide" and (references := backtest_references(connection, run_id, root)):
         outcome, status, body = (
             "referenced",
             409,
             {
                 "code": "referenced",
-                "detail": "此回测已被存档的方案比较引用，无法移出。",
+                "detail": "此回测被因子研究档案引用，无法移出。"
+                if any("model_id" in item for item in references)
+                else "此回测已被存档的方案比较引用，无法移出。",
                 "references": references,
             },
         )

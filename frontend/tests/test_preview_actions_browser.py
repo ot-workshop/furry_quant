@@ -113,7 +113,7 @@ def test_preview_action_layout_and_navigation(engine, tmp_path, browser, width, 
         expect(validate).to_be_enabled()
         expect(save).to_be_enabled()
         expect(preview).to_be_disabled()
-        expect(page.get_by_text("请先准备包含 2 至 50 只股票的受管固定快照。")).to_be_visible()
+        expect(page.get_by_text("请先准备包含至少 2 只股票的受管固定快照。")).to_be_visible()
         assert measure(save)["background"] == reference["background"]
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         screen(page, f"formula-{width}-{theme}", full_page=False)

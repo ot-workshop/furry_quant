@@ -1,28 +1,32 @@
 import { useEffect, useRef, useState, type FocusEvent } from "react";
 import {
+  Alert,
   Button,
   Card,
   Descriptions,
+  Dropdown,
   Flex,
   Statistic,
   Tabs,
   Tag,
   Typography,
 } from "antd";
-import { DownloadOutlined } from "@ant-design/icons";
+import { DownloadOutlined, DownOutlined } from "@ant-design/icons";
 import {
   BACKTEST_STATES,
   loadBacktestLifecycle,
   type BacktestLifecycleReceipt,
 } from "../api/backtestLifecycle";
 import { api } from "../api/client";
+import { trainingDestination } from "../research/trainingDraft";
+import { describeError } from "../api/http";
 import { expressionText } from "../api/formulas";
 import { navigate, paths } from "../app/routes";
 import { TemporalAuditPanel } from "../components/audit";
 import { FormulaArtifactSource } from "../components/FormulaArtifactSource";
 import { BacktestLifecyclePanel } from "../components/BacktestLifecyclePanel";
-import { DynamicWeightResult } from "../components/DynamicWeightResult";
-import { MonthlyWeightResult } from "../components/MonthlyWeightResult";
+import { AllocationResult } from "../components/AllocationResult";
+
 import { UniversePanel } from "../components/UniversePanel";
 import {
   CostsPanel,
@@ -74,6 +78,19 @@ export default function BacktestDetailPage({
   id: string;
   tab: string;
 }) {
+  const [transferring, setTransferring] = useState(false);
+  const [transferError, setTransferError] = useState("");
+  async function reuseCandidate(modelId: string, formulaId: string) {
+    setTransferring(true);
+    setTransferError("");
+    try {
+      navigate(await trainingDestination(modelId, [formulaId], "research"));
+    } catch (error) {
+      setTransferError(describeError(error));
+    } finally {
+      setTransferring(false);
+    }
+  }
   const lifecycle = useApiResource(
     (signal) => loadBacktestLifecycle(id, signal),
     [id],
@@ -276,6 +293,16 @@ export default function BacktestDetailPage({
     },
   ];
 
+  const origin = data.formula_source;
+  const saved = origin
+    ? []
+    : (data.provenance?.factors ?? []).flatMap((factor) =>
+        factor.saved_formula ? [factor.saved_formula] : [],
+      );
+  const entries = saved.map((formula) => ({
+    label: formula.name + " · 第 " + formula.revision + " 版",
+    key: paths.formulaResearch(formula.id, formula.revision, { account: id }),
+  }));
   return (
     <>
       <PageHeader
@@ -301,24 +328,53 @@ export default function BacktestDetailPage({
         }
         subtitle={`${data.start_date} ~ ${data.end_date} · ${REBALANCE_LABELS[data.rebalance_policy?.frequency ?? "daily"]}调仓 · 创建于 ${formatDateTime(data.created_at)}`}
         extra={
-          <Button
-            icon={<DownloadOutlined />}
-            href={api.backtestDownloadUrl(id)}
-            download={`backtest-${id}.json`}
-          >
-            下载 JSON
-          </Button>
+          <Flex gap={8} wrap>
+            {origin &&
+            "kind" in origin &&
+            origin.kind === "candidate_validation" ? (
+              <Button
+                loading={transferring}
+                onClick={() =>
+                  void reuseCandidate(origin.model_id, origin.formula_id)
+                }
+              >
+                保存公式并新建研究
+              </Button>
+            ) : (
+              <AppLink to={paths.reuseAccount(id)} button={{}}>
+                用此配置新建研究
+              </AppLink>
+            )}
+            {entries.length === 1 ? (
+              <AppLink to={entries[0].key} button={{}}>
+                公式研究档案
+              </AppLink>
+            ) : entries.length > 1 ? (
+              <Dropdown
+                trigger={["click"]}
+                menu={{ items: entries, onClick: ({ key }) => navigate(key) }}
+              >
+                <Button>
+                  公式研究档案 <DownOutlined />
+                </Button>
+              </Dropdown>
+            ) : null}
+            <Button
+              icon={<DownloadOutlined />}
+              href={api.backtestDownloadUrl(id)}
+              download={`backtest-${id}.json`}
+            >
+              下载 JSON
+            </Button>
+          </Flex>
         }
       />
+      {transferError && <Alert type="error" title={transferError} />}
       {data.formula_source ? (
-        <FormulaArtifactSource source={data.formula_source} />
+        <FormulaArtifactSource source={data.formula_source} runId={id} />
       ) : null}
-      {data.dynamic_weights && (
-        <DynamicWeightResult runId={id} result={data.dynamic_weights} />
-      )}
-      {data.monthly_weights && (
-        <MonthlyWeightResult result={data.monthly_weights} />
-      )}
+      {data.allocation && <AllocationResult data={data.allocation} />}
+
       <Card className="kpi-card">
         <div className="kpi-grid">
           {KPIS.map((key) => {
@@ -444,9 +500,20 @@ function SettingsPanel({ detail }: { detail: BacktestDetail }) {
                 <Flex gap={8} wrap>
                   <span>{formatWeight(factor.weight)}</span>
                   {factor.saved_formula ? (
-                    <Typography.Text code>
-                      {expressionText(factor.saved_formula.expression)}
-                    </Typography.Text>
+                    <>
+                      <Typography.Text code>
+                        {expressionText(factor.saved_formula.expression)}
+                      </Typography.Text>
+                      <AppLink
+                        to={paths.formulaResearch(
+                          factor.saved_formula.id,
+                          factor.saved_formula.revision,
+                          { account: detail.id },
+                        )}
+                      >
+                        查看研究档案
+                      </AppLink>
+                    </>
                   ) : null}
                 </Flex>
               ),

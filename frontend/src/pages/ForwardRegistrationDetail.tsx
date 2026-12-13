@@ -1,3 +1,4 @@
+import { Disclosure } from "../components/Disclosure";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { Alert, Tag } from "antd";
@@ -398,9 +399,10 @@ export function ForwardRegistrationDetail({ id }: { id: string }) {
     canRefresh.current = Boolean(detail);
   }, [detail]);
 
+  const { reload } = state;
   const refreshAfterAction = useCallback(() => {
-    if (canRefresh.current) state.reload();
-  }, [state.reload]);
+    if (canRefresh.current) reload();
+  }, [reload]);
   const score = useForwardActionSubmission(id, "score", refreshAfterAction);
   const verify = useForwardActionSubmission(id, "verify", refreshAfterAction);
 
@@ -508,8 +510,7 @@ export function ForwardRegistrationDetail({ id }: { id: string }) {
                   ["标签快照", detail.versions.label_snapshot ?? "尚未绑定"],
                 ]}
               />
-              <details className="forward-audit">
-                <summary>审计信息</summary>
+              <Disclosure className="forward-audit" label="审计信息">
                 <Fields
                   items={[
                     ["登记封存时间", moment(detail.confirmed_at)],
@@ -525,7 +526,7 @@ export function ForwardRegistrationDetail({ id }: { id: string }) {
                       ]),
                   ]}
                 />
-              </details>
+              </Disclosure>
             </Section>
           </div>
           <Attempts attempts={detail.attempts} />

@@ -23,12 +23,11 @@ from finance_quant.application.market_requests import (
     validate_market_request,
     validate_pool_filters,
 )
-from finance_quant.application.research_readiness import validate_warmup
-from finance_quant.application.warehouse_comparison_limits import comparison_limits
+from finance_quant.application.research_readiness import validate_score_coverage, validate_warmup
 from finance_quant.checksums import file_sha256, sha256_bytes, sha256_text
 from finance_quant.configuration import BacktestConfig, DataConfig, ResearchConfig
 from finance_quant.data.benchmarks import benchmark_options
-from finance_quant.data.execution_universe import validate_execution_universe
+from finance_quant.data.execution_universe import is_fixed_snapshot, validate_execution_universe, validate_snapshot_pool
 from finance_quant.data.financials import FinancialBinding, FinancialStore, covered_codes, financial_root
 from finance_quant.data.historical_warehouse import warehouse_header, warehouse_option
 from finance_quant.data.industries import optional_industries
@@ -49,8 +48,12 @@ from finance_quant.data.shared_market import validation_counts
 from finance_quant.data.snapshot_sources import snapshot_source, snapshot_source_label
 from finance_quant.data.symbols import to_qlib
 from finance_quant.data.validation_config import CrosscheckConfig
+from finance_quant.research.allocation import allocation_config
+from finance_quant.research.dynamic_weights import MIN_DYNAMIC_FACTORS
+from finance_quant.research.execution_policy import COST_MODES, HISTORICAL_TAX_START
 from finance_quant.research.factor_expression import VALUATION_INPUTS
 from finance_quant.research.factor_library import FACTOR_LIBRARY, requires_financials, uses_financials
+from finance_quant.research.financial_features import FEATURES
 from finance_quant.research.fundamentals import fundamentals_for
 from finance_quant.research.manual_formula import MANUAL_FORMULA, ExpressionVersion
 from finance_quant.research.market_factors import market_factors
@@ -59,7 +62,6 @@ from finance_quant.research.registry import EvaluationConfig, FactorConfig, Fact
 from finance_quant.research.universe import UniverseFilters
 from finance_quant.task_contracts import FinancialVersionChanged
 
-MAX_CODES = 50
 BENCHMARKS = [
     {"code": "000300.SH", "name": "沪深300"},
     {"code": "000905.SH", "name": "中证500"},
@@ -271,6 +273,25 @@ def snapshot_registry(data_root: Path) -> dict:
     return found
 
 
+def pool_capabilities(mode, *, filtered=False, fixed=True):
+    """A null reason means supported. Only a plain fixed pool supports early evidence."""
+    snapshot = mode == "snapshot" and fixed
+    return {
+        "saved_formulas": (
+            None
+            if snapshot or mode in ("index_warehouse", "market_warehouse")
+            else "已保存公式需要受管固定快照、沪深300历史成分或全市场行情仓库"
+        ),
+        "early_allocation": None if snapshot and not filtered else "提前调权或提前冻结证据需要未筛选的固定股票池",
+    }
+
+
+def validate_allocation_scope(data, policy, start, *, fixed=True):
+    reason = pool_capabilities(data["mode"], filtered="filters" in data, fixed=fixed)["early_allocation"]
+    if reason and ("weight_start" in policy or policy.get("holdout_start", start) < start):
+        raise ValueError(reason)
+
+
 def research_options(
     data_root: Path,
     runs_root: Path,
@@ -296,7 +317,7 @@ def research_options(
                 "label": f"{source_label} · {len(codes)}只 · {_iso(manifest['start'])} 至 {_iso(manifest['end'])}",
                 "start": _iso(manifest["start"]),
                 "end": _iso(manifest["end"]),
-                "trading_days": manifest["trading_days"],
+                "trading_days": manifest.get("trading_days", int(calendar.is_open.sum())),
                 "trading_dates": calendar.loc[
                     calendar.is_open
                     & calendar.date.between(pd.Timestamp(manifest["start"]), pd.Timestamp(manifest["end"])),
@@ -306,6 +327,8 @@ def research_options(
                 .tolist(),
                 "benchmark": manifest.get("benchmark", "000300.SH"),
                 "is_subset": "projection" in manifest,
+                "fixed_pool": is_fixed_snapshot(manifest),
+                "market_fields": sorted(map(str, market.columns)),
                 "is_synthetic": manifest.get("is_synthetic") is True
                 and manifest.get("universe_type") == "fixed_user_selection",
                 "codes": codes,
@@ -363,7 +386,7 @@ def research_options(
     else:
         start = str(int(end[:4]) - 1) + "-03-03"
     backtest = BacktestConfig(start, end, topk=min(3, len(data.get("codes", [])) or 3))
-    factors, evaluation = FactorConfig(), EvaluationConfig()
+    factors, evaluation = FactorConfig(), EvaluationConfig.automatic()
     neutralization = parse_neutralization()
 
     industry = optional_industries(industry_version) if industry_version or allow_latest_references else None
@@ -373,6 +396,17 @@ def research_options(
         else None
     )
     return {
+        "capabilities": {
+            "snapshot": pool_capabilities("snapshot"),
+            "filtered": pool_capabilities("snapshot", filtered=True),
+            "warehouse": pool_capabilities("market_warehouse"),
+            "financial_fields": None if financial else "当前没有已发布的财务版本",
+            "industry": None if industry else "历史行业数据尚未准备，暂不能开启行业中性化。",
+            "allocation": None,
+            "minimum_dynamic_factors": MIN_DYNAMIC_FACTORS,
+            "historical_tax_start": HISTORICAL_TAX_START,
+            "cost_modes": list(COST_MODES),
+        },
         "snapshots": [
             {**row, "financial_coverage": coverage_row(financial, [code["code"] for code in row["codes"]], data_root)}
             for row in snapshots
@@ -412,8 +446,7 @@ def research_options(
             "evaluation": evaluation.as_dict(),
             **({"neutralization": neutralization.as_dict()} if neutralization.as_dict() != {"mode": "off"} else {}),
         },
-        "limits": {"max_codes": MAX_CODES, "max_queued_tasks": 20},
-        "comparison_limits": comparison_limits(),
+        "limits": {"max_codes": max((len(item["codes"]) for item in snapshots), default=0), "max_queued_tasks": 20},
     }
 
 
@@ -453,7 +486,14 @@ def coverage_row(financial: dict | None, codes, data_root: Path) -> dict | None:
         manifest = FinancialStore(financial_root(data_root)).version(financial["version"])
     except (OSError, ValueError, KeyError):
         return {"covered": 0, "total": len(set(codes))}
-    return {"covered": len(covered_codes(manifest, codes)), "total": len(set(codes))}
+    covered = covered_codes(manifest, codes)
+    total = len(set(codes))
+    # A partially covered dataset needs per-stock membership for the custom stock selector.
+    return {
+        "covered": len(covered),
+        "total": total,
+        **({"covered_codes": covered} if 0 < len(covered) < total else {}),
+    }
 
 
 def builtin_factor(item) -> FactorSpec:
@@ -462,12 +502,19 @@ def builtin_factor(item) -> FactorSpec:
     )
 
 
+def research_name(name):
+    if not isinstance(name, str) or not name.strip() or len(name) > 80 or any(ord(c) < 32 for c in name):
+        raise ValueError("研究名称须为1至80个字符，不含换行")
+    return name.strip()
+
+
 def validate_request(
     document: dict,
     data_root: Path,
     runs_root: Path,
     *,
     financials=None,
+    defer_scoring=False,
     references_frozen=False,
     frozen_snapshot: FrozenMarketSnapshot | None = None,
     warehouse_source: tuple[Path, str] | None = None,
@@ -476,7 +523,7 @@ def validate_request(
     _fields(
         document,
         ("name", "data", "backtest", "factors", "evaluation"),
-        ("neutralization", "financial_policy"),
+        ("neutralization", "financial_policy", "allocation", "financial_version"),
         label="研究",
     )
     neutralization = parse_neutralization(document.get("neutralization"))
@@ -494,20 +541,23 @@ def validate_request(
         neutralization = replace(
             neutralization, industry_version=neutral_extra["neutralization"].get("industry_version")
         )
-    name = document["name"]
-    if not isinstance(name, str) or not name.strip() or len(name) > 80 or any(ord(c) < 32 for c in name):
-        raise ValueError("研究名称须为1至80个字符，不含换行")
+    name = research_name(document["name"])
     _fields(document["backtest"], ("start", "end"), tuple(BacktestConfig.__dataclass_fields__)[2:], "回测")
     backtest = BacktestConfig(**document["backtest"])
     if neutralization.mode == "industry":
         industry.validate_range(backtest.end)
-    _fields(document["evaluation"], (), ("horizons", "groups", "min_cross_section"), "因子评估")
+    _fields(document["evaluation"], (), tuple(EvaluationConfig.__dataclass_fields__), "因子评估")
     evaluation = EvaluationConfig(**document["evaluation"])
     factor_list = document["factors"]
     if not isinstance(factor_list, list):
         raise ValueError("请选择因子并设置权重")
     factors = bound_factors or FactorConfig(tuple(builtin_factor(item) for item in factor_list))
-    binding = financials if financials is not None or references_frozen else pin_financials(factors, data_root)
+    if "financial_version" in document and not references_frozen and financials is None:
+        binding = pin_displayed_financials(factors, data_root, document["financial_version"])
+        if not uses_financials(factors):
+            binding = None
+    else:
+        binding = financials if financials is not None or references_frozen else pin_financials(factors, data_root)
     if any(spec.name == "gross_margin_ttm" for spec in factors.specs) and not neutralization.industry_version:
         industry = industry_context(neutralization)
         if industry:
@@ -516,13 +566,20 @@ def validate_request(
             }
             neutralization = replace(neutralization, industry_version=industry.manifest["id"])
     financial_extra = {"financials": binding.as_dict()} if binding else {}
+    if "allocation" in document:
+        financial_extra["allocation"] = allocation_config(
+            document["allocation"], factors.weights, backtest.start, backtest.end
+        )
     obj = document["data"]
     if not isinstance(obj, dict) or obj.get("mode") not in {"snapshot", "index_warehouse", "market_warehouse"}:
-        raise ValueError("请选择数据集：固定股票池快照或沪深300历史成分仓库")
+        raise ValueError("请选择数据集：固定股票池快照、沪深300历史成分或全市场行情仓库")
+    policy = financial_extra.get("allocation", {})
+    validate_allocation_scope(obj, policy, backtest.start)
     if obj["mode"] == "market_warehouse":
         selected, pins, option = validate_market_request(
             obj, data_root, backtest, factors, evaluation, warehouse_source=warehouse_source
         )
+        evaluation.validate_pool(len(selected.get("codes") or option["codes"]))
         neutral_extra = pool_industry_display(selected, neutral_extra, neutralization)
         require_financial_coverage(binding, option["codes"], factors)
         if binding:
@@ -563,6 +620,7 @@ def validate_request(
             evaluation.horizons
         ):
             raise ValueError("回测交易日数须超过最长评估持有期")
+        evaluation.validate_pool(min(300, len(option["codes"])))
         if backtest.topk > 300 or backtest.initial_cash > 1e12:
             raise ValueError("目标持股最多300只，资金不超过一万亿元")
         validate_warmup(option["data_start"], option["end"], backtest.start, factors, calendar)
@@ -605,8 +663,12 @@ def validate_request(
         manifest.get("benchmark", "000300.SH"),
         CrosscheckConfig(manifest.get("cross_validation", {}).get("mode", "off")),
     )
-    if not set(data.codes).issubset(manifest["codes"]):
-        raise ValueError("所选股票不在该快照中；请先在数据管理中下载包含这些股票的行情")
+    validate_snapshot_pool(data.codes, manifest)
+    evaluation.validate_pool(len(data.codes))
+    if policy:
+        validate_allocation_scope(obj, policy, backtest.start, fixed=is_fixed_snapshot(manifest))
+    if bound_factors:
+        validate_expression_fields([factors], market.columns)
     execution = {
         "mode": "snapshot",
         "snapshot_dir": str(data.root),
@@ -615,13 +677,12 @@ def validate_request(
         **({"financials": binding.as_dict()} if binding else {}),
     }
     normalized_data = {"mode": "snapshot", "snapshot_id": identifier, "codes": sorted(data.codes)}
-    if len(data.codes) > MAX_CODES:
-        raise ValueError(f"单次研究最多选择{MAX_CODES}只股票")
-    validate_execution_universe(data.codes)
     if backtest.initial_cash > 1e12:
         raise ValueError("初始资金不能超过一万亿元")
     require_financial_coverage(binding, list(data.codes), factors)
-    config = ResearchConfig(data, backtest, runs_root, factors, evaluation, neutralization, binding)
+    config = ResearchConfig(
+        data, backtest, runs_root, factors, evaluation, neutralization, binding, financial_extra.get("allocation")
+    )
     if frozen_snapshot is not None:
         execution["manifest_sha256"] = frozen_snapshot.manifest_sha256
     if "filters" in obj:
@@ -644,7 +705,7 @@ def validate_request(
         normalized_data["filters"] = validate_pool_filters(obj["filters"], option, backtest, factors, calendar)
         neutral_extra = pool_industry_display(normalized_data, neutral_extra, neutralization)
     else:
-        validate_research_data(config, market, calendar)
+        validate_research_data(config, market, calendar, check_scores=not defer_scoring)
     return {
         "name": name.strip(),
         "data": normalized_data,
@@ -731,10 +792,23 @@ def request_config(
         EvaluationConfig(**request["evaluation"]),
         replace(parse_neutralization(request.get("neutralization")), allow_latest=not references_frozen),
         binding,
+        request.get("allocation"),
     )
 
 
-def validate_research_data(config: ResearchConfig, market, calendar) -> None:
+def validate_expression_fields(configs, columns):
+    fields = {
+        field
+        for config in configs
+        for spec in config.specs
+        if isinstance(spec.formula_version, ExpressionVersion)
+        for field in spec.formula_version.expression.market_fields
+    }
+    if missing := fields.difference(columns):
+        raise ValueError(f"所选因子缺少数据字段：{', '.join(sorted(missing))}")
+
+
+def validate_research_data(config: ResearchConfig, market, calendar, *, check_scores=True) -> None:
     validate_execution_universe(config.data.codes)
     sessions = pd.DatetimeIndex(calendar.loc[calendar.is_open, "date"])
     start, end = pd.Timestamp(config.backtest.start), pd.Timestamp(config.backtest.end)
@@ -748,9 +822,30 @@ def validate_research_data(config: ResearchConfig, market, calendar) -> None:
     if right - left + 1 <= max(config.evaluation.horizons):
         raise ValueError("回测交易日数须超过最长评估持有期；可延长回测或调小评估持有期")
     validate_warmup(config.data.start, config.data.end, config.backtest.start, config.factors, calendar)
+    if config.allocation:
+        first = config.allocation.get("weight_start", config.backtest.start)
+        holdout = config.allocation.get("holdout_start")
+        if first not in sessions or sessions.get_loc(first) < 2:
+            raise ValueError("调权起点须为交易日，且至少有两个前置交易日")
+        if holdout and (holdout not in sessions or not sessions.get_loc(holdout)):
+            raise ValueError("留出起点须为有前置历史的交易日")
+    # Inspect dependencies without calculating a panel or loading financial statements.
+    # A fillable earnings yield can score missing valuations. An expression still needs
+    # every market column it references, even when another factor permits imputation.
+    validate_expression_fields([config.factors], market.columns)
+    required: set[str] = set()
+    for spec in config.factors.specs:
+        if not isinstance(spec.formula_version, ExpressionVersion) and (
+            spec.name != "value" or spec.missing_policy == "exclude"
+        ):
+            required.update(set(FACTOR_LIBRARY[spec.name].required_fields).difference(FEATURES))
+    if missing := required.difference(market.columns):
+        raise ValueError(f"所选因子缺少数据字段：{', '.join(sorted(missing))}")
+    saved = any(spec.saved_formula is not None for spec in config.factors.specs)
+    if not check_scores and not saved:
+        return
     codes = {to_qlib(code) for code in config.data.codes}
     selected = market.loc[market.instrument.isin(codes)]
-    saved = [spec for spec in config.factors.specs if spec.saved_formula is not None]
     if saved:
         expected = sessions[(sessions >= pd.Timestamp(config.data.start)) & (sessions <= pd.Timestamp(config.data.end))]
         if (
@@ -759,11 +854,8 @@ def validate_research_data(config: ResearchConfig, market, calendar) -> None:
             or not selected.date.isin(expected).all()
         ):
             raise ValueError("公式混选要求每只所选股票覆盖固定快照的全部交易日")
-        for spec in saved:
-            version = spec.formula_version
-            assert isinstance(version, ExpressionVersion)
-            if missing := version.expression.market_fields.difference(selected.columns):
-                raise ValueError(f"所选因子缺少数据字段：{', '.join(sorted(missing))}")
+    if not check_scores:
+        return
     try:
         result = market_factors(
             selected,
@@ -779,24 +871,7 @@ def validate_research_data(config: ResearchConfig, market, calendar) -> None:
         ):
             raise
         raise ValueError("历史预热数据不足或所选因子没有有效值，请缩短窗口或延后回测开始日期") from None
-    coverage = result["metadata"]["coverage_by_date"]
-    for date in sessions[left - 1 : right].strftime("%Y-%m-%d"):
-        required = max(2, config.backtest.topk)
-        if coverage.get(date, {}).get("eligible", 0) < required:
-            if result["metadata"].get("industry_coverage_by_date", {}).get(date, {}).get("no_residual_variation"):
-                raise ValueError(f"{date}行业中性化后无行业内有效区分，请扩大股票池，或关闭中性化")
-            detail = result["metadata"]["availability_by_date"][date]
-            definitions = result["metadata"]["factor_definitions"]
-            missing = "、".join(
-                f"{definitions[key]['label']}[{key}] {count['valid']}/{detail['universe']}只"
-                for key, count in detail["factors"].items()
-                if count["missing"]
-            )
-            raise ValueError(
-                f"{date}有效评分不足：共同有效{detail['eligible']}/{detail['universe']}只，至少需要{required}只"
-                f"（目标持股{config.backtest.topk}只）；不足指标：{missing or '共同交集不足'}。"
-                "请检查指标公式、历史预热及停牌，或调整股票池、窗口、回测起点和持股数"
-            )
+    validate_score_coverage(config.backtest, sessions, result["metadata"])
 
 
 def project_snapshot(

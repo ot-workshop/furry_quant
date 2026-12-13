@@ -15,6 +15,7 @@ import type { MenuProps } from "antd";
 import {
   ApartmentOutlined,
   BarChartOutlined,
+  FolderOpenOutlined,
   DashboardOutlined,
   DatabaseOutlined,
   DiffOutlined,
@@ -54,6 +55,7 @@ function menuItems(section: Section): MenuProps["items"] {
       label: "研究",
       children: [
         { key: "research", icon: <PlusCircleOutlined />, label: "新建研究" },
+        { key: "strategies", icon: <FolderOpenOutlined />, label: "策略库" },
         { key: "experiments", icon: <ApartmentOutlined />, label: "方案比较" },
         { key: "compare", icon: <DiffOutlined />, label: "差异对照" },
         {
@@ -81,10 +83,10 @@ function menuItems(section: Section): MenuProps["items"] {
           label: factorLink("formula-from-text", "文字转因子"),
         },
         {
-          key: "formula-generate",
+          key: "factor-research",
           className: "factor-nav-item",
           icon: <ThunderboltOutlined />,
-          label: factorLink("formula-generate", "自动生成候选"),
+          label: factorLink("factor-research", "因子筛选"),
         },
       ],
     },
@@ -110,10 +112,11 @@ function menuItems(section: Section): MenuProps["items"] {
 const TARGETS: Record<Section, string> = {
   dashboard: paths.dashboard(),
   research: paths.newResearch(),
+  strategies: paths.strategies(),
   formulas: paths.formulas(),
   "formula-help": paths.formulaHelp(),
   "formula-from-text": paths.formulaFromText(),
-  "formula-generate": paths.formulaGenerate(),
+  "factor-research": paths.alphaWorkspace(),
   "forward-registrations": paths.forwardRegistrations(),
   tasks: paths.tasks(),
   backtests: paths.backtests(),
@@ -127,7 +130,7 @@ const FACTOR_SECTIONS = new Set<Section>([
   "formulas",
   "formula-help",
   "formula-from-text",
-  "formula-generate",
+  "factor-research",
 ]);
 
 function ThemeSwitch() {

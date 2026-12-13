@@ -1,4 +1,3 @@
-import type { AlphaSearchRequest, AlphaSearchResult } from "./alphaSearch";
 import type { SelectionReference } from "./factorSelection";
 import type { FormulaSource } from "./formulas";
 import { request } from "./http";
@@ -31,6 +30,8 @@ export interface SnapshotCode {
 }
 
 export interface Snapshot {
+  fixed_pool?: boolean;
+  market_fields?: string[];
   id: string;
   label: string;
   start: string;
@@ -72,6 +73,7 @@ export interface FactorDefinition {
 }
 
 export interface FinancialCoverage {
+  covered_codes?: string[];
   covered: number;
   total: number;
 }
@@ -109,10 +111,13 @@ export interface ResearchFactor {
 }
 
 export interface SavedResearchFormula extends FormulaSource {
+  fields?: string[];
+  financial_fields?: string[];
   lookback: number;
 }
 
 export interface ResearchBacktest {
+  risk_free_rate?: number;
   benchmark?: string | null;
   start: string;
   end: string;
@@ -136,6 +141,8 @@ export interface ResearchEvaluation {
   horizons: number[];
   groups: number;
   min_cross_section: number;
+  auto_max_groups?: number;
+  percentiles?: number[];
 }
 
 export interface SnapshotData {
@@ -211,7 +218,23 @@ export interface Neutralization {
   industry_level?: IndustryLevel;
 }
 
+export type WeightFrequency = "daily" | "weekly" | "monthly";
+export interface FactorLimit {
+  minimum?: number;
+  maximum?: number;
+  frequency?: WeightFrequency;
+}
+export interface Allocation {
+  weight_start?: string;
+  frequency: WeightFrequency;
+  holding_sessions: number;
+  holdout_start?: string;
+  rules: DynamicWeightRules;
+  limits: Record<string, FactorLimit>;
+}
 export interface ResearchRequest {
+  allocation?: Allocation;
+  financial_version?: string | null;
   financials?: {
     version: string;
     availability_policy?: string;
@@ -222,13 +245,6 @@ export interface ResearchRequest {
   factors: ResearchFactor[];
   backtest: ResearchBacktest;
   evaluation: ResearchEvaluation;
-}
-
-export interface MonthlyWeightRequest {
-  weight_mode: "monthly";
-  sample_id: string;
-  name: string;
-  backtest?: Partial<Omit<ResearchBacktest, "start" | "end" | "benchmark">>;
 }
 
 export interface DynamicWeightRules {
@@ -242,40 +258,8 @@ export interface DynamicWeightRules {
   maximum_change: number;
 }
 
-export interface DynamicWeightRequest {
-  weight_mode: "dynamic_weights";
-  financial_version?: string | null;
-  name: string;
-  data: SnapshotData;
-  backtest: ResearchBacktest;
-  factors: ResearchFactor[];
-  holding_sessions: number;
-  holdout_start?: string;
-  rules: DynamicWeightRules;
-}
-
-export interface MonthlyWeightOption {
-  sample: {
-    id: string;
-    start: string;
-    end: string;
-    history_start: string;
-    history_end: string;
-    trading_days: number;
-    stock_count: number;
-    rule_version: string;
-    backtest: {
-      initial_cash: number;
-      topk: number;
-      n_drop: number;
-      rebalance_frequency: "daily" | "monthly";
-      cost_mode: "itemized";
-    };
-  } | null;
-  reason: string | null;
-}
-
 export interface ExperimentCandidateInput {
+  allocation?: Allocation;
   id: string;
   name: string;
   factors: ResearchFactor[];
@@ -283,6 +267,7 @@ export interface ExperimentCandidateInput {
 }
 
 export interface ExperimentRequest {
+  financial_version?: string | null;
   factor_selection?: SelectionReference;
   name: string;
   data: ResearchRequest["data"];
@@ -290,10 +275,7 @@ export interface ExperimentRequest {
   plan:
     | {
         comparison?: undefined;
-        periods: Record<
-          "development" | "validation" | "test",
-          { start: string; end: string }
-        >;
+        periods: Record<"train" | "validation", { start: string; end: string }>;
         candidates: ExperimentCandidateInput[];
       }
     | {
@@ -309,7 +291,11 @@ export interface ExperimentRequest {
 }
 
 export interface ResearchResult {
-  alpha_search?: AlphaSearchResult;
+  validation_runs?: Record<string, string>;
+  validation_failures?: Record<string, string>;
+
+  alpha_lab_model?: string;
+  alpha_lab_portfolio?: string;
   formula_preview?: import("./formulas").FormulaPreview;
   formula_search?: import("./formulas").FormulaSearchResult;
   factor_as_of?: string;
@@ -350,6 +336,24 @@ export interface TaskErrorDetails {
 }
 
 export interface ResearchTask {
+  strategy_source?: { id: string; revision: number };
+  training_summary?: {
+    snapshot_id: string;
+    stock_count: number;
+    device: string;
+    batch_size: number;
+    updates: number;
+    train: string[];
+    validation: string[];
+    holdout: string[];
+    parent?: string | null;
+    vocabulary?: string;
+    completed?: number;
+    target?: number;
+    candidate_count?: number;
+    selected_count?: number;
+    checkpoint?: boolean;
+  };
   id: string;
   kind?: TaskKind;
   name: string;
@@ -362,12 +366,18 @@ export interface ResearchTask {
   progress: { completed: number; total: number };
   request:
     | ResearchRequest
-    | MonthlyWeightRequest
-    | DynamicWeightRequest
     | ExperimentRequest
     | ForwardTaskRequest
     | FormulaTaskRequest
-    | AlphaSearchTaskRequest
+    | {
+        name: string;
+        formula_action:
+          | "conditioned_alpha_training"
+          | "conditioned_alpha_reselect"
+          | "conditioned_alpha_validation";
+        model_id?: string;
+        candidate_ids?: string[];
+      }
     | { name: string; run_id: string };
   forward_stage?: "score" | "verify";
   forward_attempt_id?: string | null;
@@ -376,17 +386,6 @@ export interface ResearchTask {
   error: string | null;
   error_details?: TaskErrorDetails | null;
 }
-
-export interface AlphaSearchTaskRequest {
-  name: string;
-  formula_action: "alpha_search";
-  parameters: AlphaSearchRequest;
-  selection_task_id?: string;
-}
-
-export type AlphaSearchResearchTask = ResearchTask & {
-  request: AlphaSearchTaskRequest;
-};
 
 export interface FormulaTaskRequest {
   name: string;
@@ -405,32 +404,23 @@ export interface FormulaTaskRequest {
   };
 }
 
-export interface WarehouseComparisonLimits {
-  max_stocks: number;
-  max_calendar_days: number;
-  max_sessions: number;
-  max_plan_weight: number;
-  max_weighted_sessions: number;
-  independent_passes: number;
-  paired_or_split_passes: number;
-  long_range?: {
-    data_mode: "market_warehouse";
-    requires_explicit_codes: boolean;
-    comparison_kind: "return_comparison";
-    min_stocks: number;
-    max_stocks: number;
-    max_calendar_days: number;
-    max_sessions: number;
-    candidate_count: number;
-    factors_per_candidate: number;
-    factor_names: string[];
-  };
-}
-
+export type PoolCapabilities = {
+  saved_formulas: string | null;
+  early_allocation: string | null;
+};
 export interface ResearchOptions {
-  monthly_weights?: MonthlyWeightOption;
-  dynamic_weights?: { rules: DynamicWeightRules; holding_sessions: number };
-  comparison_limits?: WarehouseComparisonLimits;
+  capabilities?: Record<
+    "snapshot" | "filtered" | "warehouse",
+    PoolCapabilities
+  > & {
+    financial_fields: string | null;
+    industry: string | null;
+    allocation: string | null;
+    minimum_dynamic_factors: number;
+    cost_modes: string[];
+    historical_tax_start: string;
+  };
+  allocation?: Allocation;
   industry_data?: {
     id: string;
     source: string;
@@ -457,47 +447,65 @@ export interface ResearchOptions {
   limits: { max_codes: number; max_queued_tasks: number };
 }
 
+export type TaskFilter = "all" | "active" | "succeeded" | "paused" | "failed";
 export interface TaskList {
+  counts?: Record<TaskFilter, number>;
   items: ResearchTask[];
   total: number;
 }
 
 const id = encodeURIComponent;
 
+export function submittedFactors(factors: ResearchFactor[]) {
+  return factors.map(({ saved_formula, ...factor }) =>
+    saved_formula
+      ? {
+          saved_formula: {
+            id: saved_formula.id,
+            revision: saved_formula.revision,
+            formula_id: saved_formula.formula_id,
+          },
+          weight: factor.weight,
+        }
+      : factor,
+  );
+}
+
+export type ResearchSource = {
+  task_id: string;
+  label: string;
+  request: ResearchRequest;
+  common?: boolean;
+};
 export const researchApi = {
+  sources: (runId: string, signal?: AbortSignal) =>
+    request<{ items: ResearchSource[] }>(
+      `/backtests/${id(runId)}/research-sources`,
+      { signal },
+    ),
   options: (signal?: AbortSignal) =>
     request<ResearchOptions>("/research/options", { signal }),
+  taskPage: (
+    view: TaskFilter,
+    offset: number,
+    limit: number,
+    signal?: AbortSignal,
+  ) =>
+    request<TaskList>(
+      `/research/tasks?view=${view}&offset=${offset}&limit=${limit}`,
+      { signal },
+    ),
   tasks: (signal?: AbortSignal) =>
     request<TaskList>("/research/tasks", { signal }),
   task: (taskId: string, signal?: AbortSignal) =>
     request<ResearchTask>(`/research/tasks/${id(taskId)}`, { signal }),
-  submit: (
-    body: ResearchRequest | MonthlyWeightRequest | DynamicWeightRequest,
-    key: string,
-  ) =>
+  submit: (body: ResearchRequest, key: string) =>
     request<ResearchTask>("/research/tasks", {
       method: "POST",
-      body:
-        "factors" in body
-          ? {
-              ...body,
-              factors: body.factors.map(({ saved_formula, ...factor }) =>
-                saved_formula
-                  ? {
-                      saved_formula: {
-                        id: saved_formula.id,
-                        revision: saved_formula.revision,
-                        ...("weight_mode" in body &&
-                        body.weight_mode === "dynamic_weights"
-                          ? { formula_id: saved_formula.formula_id }
-                          : {}),
-                      },
-                      weight: factor.weight,
-                    }
-                  : factor,
-              ),
-            }
-          : body,
+      body: {
+        ...body,
+        factors: submittedFactors(body.factors),
+      },
       headers: { "Idempotency-Key": key },
     }),
   submitExperiment: (
@@ -507,7 +515,20 @@ export const researchApi = {
   ) =>
     request<ResearchTask>("/research/experiments", {
       method: "POST",
-      body,
+      body: !body.plan?.candidates?.some((c) =>
+        c.factors.some((f) => f.saved_formula),
+      )
+        ? body
+        : {
+            ...body,
+            plan: {
+              ...body.plan,
+              candidates: body.plan.candidates.map((candidate) => ({
+                ...candidate,
+                factors: submittedFactors(candidate.factors),
+              })),
+            },
+          },
       signal,
       headers: { "Idempotency-Key": key },
     }),
@@ -537,13 +558,7 @@ export function comparisonPrefill(
   | { request: ResearchRequest; reason?: never }
   | { request?: never; reason: string } {
   const { kind, request } = task;
-  if ("weight_mode" in request)
-    return {
-      reason:
-        request.weight_mode === "dynamic_weights"
-          ? "动态权重研究包含训练和留出设置，无法回填到收益来源对照。"
-          : "月度权重研究使用固定的样例配置，无法回填到收益来源对照。",
-    };
+
   if (
     (kind && kind !== "research") ||
     isForwardTask(task) ||

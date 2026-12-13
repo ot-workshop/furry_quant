@@ -184,13 +184,15 @@ def _factor_details(row, specs, *, scored):
     return {"factor_details": details} if details else {}
 
 
-def rank_section(section, date, specs, *, assigned, neutralization):
+def rank_section(section, date, specs, *, assigned, neutralization, weights=None):
     day = date.strftime("%Y-%m-%d")
     names = list(specs)
+    if weights is None:
+        weights = {key: spec.weight for key, spec in specs.items()}
     industry_summary = {}
     scores = {key: _scores(section["factor_" + key], specs[key], section) for key in names}
     before_scores = scores
-    before_composite = sum(scores[key] * specs[key].weight for key in names)
+    before_composite = sum(scores[key] * weights[key] for key in names)
     before_ranks = before_composite.rank(method="min", ascending=False).astype(int)
     processed = {}
     if neutralization.mode == "industry":
@@ -215,7 +217,7 @@ def rank_section(section, date, specs, *, assigned, neutralization):
             return SectionRanking([], excluded, {"no_residual_variation": True})
         scores = {key: _fill_scores(processed[key].rank(pct=True) * 100, specs[key], section) for key in names}
         industry_summary["singleton_stocks"] = int(groups.map(groups.value_counts()).eq(1).sum())
-    composite = sum(scores[key] * specs[key].weight for key in names)
+    composite = sum(scores[key] * weights[key] for key in names)
     ranks = composite.rank(method="min", ascending=False).astype(int)
     available_at = (date.tz_localize("Asia/Shanghai") + pd.Timedelta(hours=18)).isoformat()
     history = []
@@ -229,7 +231,7 @@ def rank_section(section, date, specs, *, assigned, neutralization):
                 "available_at": available_at,
                 "raw": {key: _number(row["factor_" + key]) for key in names},
                 "scores": {key: float(scores[key].loc[index]) for key in names},
-                "contributions": {key: float(scores[key].loc[index] * specs[key].weight) for key in names},
+                "contributions": {key: float(scores[key].loc[index] * weights[key]) for key in names},
                 "valuation_asof": str(row.valuation_asof) if pd.notna(row.get("valuation_asof")) else day,
                 "is_suspended": bool(row.get("is_suspended", False)),
                 **_factor_details(row, specs, scored=True),
@@ -241,7 +243,7 @@ def rank_section(section, date, specs, *, assigned, neutralization):
                         "processed": {key: _number(processed[key].loc[index]) for key in names},
                         "before_scores": {key: float(before_scores[key].loc[index]) for key in names},
                         "before_contributions": {
-                            key: float(before_scores[key].loc[index] * specs[key].weight) for key in names
+                            key: float(before_scores[key].loc[index] * weights[key]) for key in names
                         },
                         "before_composite": float(before_composite.loc[index]),
                         "before_rank": int(before_ranks.loc[index]),

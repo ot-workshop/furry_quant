@@ -104,6 +104,7 @@ def screen(page, name, *, full_page=True):
 
 
 def assert_fits(page):
+    page.wait_for_function("document.querySelector('.forward-page .ant-wave') === null")
     assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
     assert page.evaluate("""[...document.querySelectorAll('.forward-page .ant-card')].every(card =>
         card.scrollWidth <= card.clientWidth + 1)""")
@@ -493,7 +494,10 @@ def test_task_poll_keeps_user_page_after_initial_focus(engine, tmp_path, browser
     with serve(engine, tmp_path) as origin, browser.new_context() as context:
         page = context.new_page()
         page.clock.install()
-        page.route(f"**{TASKS}", lambda route: route.fulfill(json={"items": tasks, "total": len(tasks)}))
+        page.route(
+            f"**{TASKS}?view=all&offset=0&limit=20",
+            lambda route: route.fulfill(json={"items": tasks, "total": len(tasks)}),
+        )
         page.goto(f"{origin}/tasks?focus={first}")
         active_page = page.locator(".task-list-wrap .ant-pagination-item-active")
         expect(active_page).to_have_text("1")

@@ -242,11 +242,18 @@ def test_duplicate_hides_and_worker_reuse_after_rollback(engine, tmp_path, monke
     assert client.get(PATH + "/lifecycle").json()["retention_elapsed"] is True
 
     original = store.digest("backtests", RUN)
-    monkeypatch.setattr(task_worker, "_run_snapshot", lambda *args: {"backtest_run_id": RUN})
+    dispatched = []
+
+    def reuse_snapshot(context, request, execution):
+        assert execution["mode"] == request["data"]["mode"] == "snapshot"
+        dispatched.append(context.identifier)
+        return {"backtest_run_id": RUN}
+
+    monkeypatch.setattr(task_worker, "_run_snapshot", reuse_snapshot)
     result_ids = []
     for index in range(2):
         task = queue.create(
-            {"name": "reuse", "data": {"mode": "existing"}}, {"mode": "existing"}, f"lifecycle-reuse-{index}"
+            {"name": "reuse", "data": {"mode": "snapshot"}}, {"mode": "snapshot"}, f"lifecycle-reuse-{index}"
         )
         assert queue.claim() == task["id"]
         task_worker.run_task(
@@ -257,6 +264,7 @@ def test_duplicate_hides_and_worker_reuse_after_rollback(engine, tmp_path, monke
             failed = queue.get(task["id"])
             assert failed["status"] == "failed" and "已移出" in failed["error"] and failed["result"] is None
             assert mutate(client, "restore", 1).status_code == 200
+    assert dispatched == result_ids
     assert queue.get(result_ids[-1])["result"]["backtest_run_id"] == RUN
     assert queue.get(result_ids[-1])["status"] == "succeeded"
     assert store.digest("backtests", RUN) == original

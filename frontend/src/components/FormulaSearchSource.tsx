@@ -1,3 +1,4 @@
+import { Disclosure } from "./Disclosure";
 import { Tag } from "antd";
 import type { SearchSource } from "../api/formulas";
 import { paths } from "../app/routes";
@@ -16,13 +17,12 @@ export function FormulaSearchSource({
       <p className="formula-muted">
         <Tag>合成样例</Tag>
         {source.sample.data_version} · 预算版本 {source.budget.version} ·{" "}
-        {source.budget.trial_limit} 个验证名额
+        {source.budget.trial_limit} 个训练名额
       </p>
       <AppLink to={paths.formulaGenerate(source.search_task_id, previewId)}>
         查看原始候选任务
       </AppLink>
-      <details className="formula-search-evidence">
-        <summary>公式来源摘要</summary>
+      <Disclosure label="公式来源摘要">
         <ul>
           <li>
             快照 <code>{source.sample.snapshot_sha256}</code>
@@ -37,7 +37,7 @@ export function FormulaSearchSource({
             试验账本 <code>{source.trials_sha256}</code>
           </li>
         </ul>
-      </details>
+      </Disclosure>
     </div>
   );
 }

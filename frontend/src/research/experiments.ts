@@ -1,6 +1,8 @@
 import type { SelectionReference } from "../api/factorSelection";
 import type {
   ExperimentRequest,
+  Allocation,
+  SavedResearchFormula,
   ResearchOptions,
   Neutralization,
 } from "../api/research";
@@ -18,6 +20,16 @@ export interface ExperimentCandidateDraft {
   name: string;
   factors: FactorRow[];
   neutralization?: Neutralization;
+  allocation?: Allocation;
+}
+
+function financialVersion(
+  requests: ({ financial_version?: string | null } | null)[],
+) {
+  const source = requests.find(
+    (request) => request && "financial_version" in request,
+  );
+  return source ? { financial_version: source.financial_version } : {};
 }
 
 export function buildReturnComparison(
@@ -26,13 +38,9 @@ export function buildReturnComparison(
   candidates: ExperimentCandidateDraft[],
   baseline: string,
   common: boolean,
+  formulas?: SavedResearchFormula[],
 ) {
-  const advice = comparisonAdvice(
-    form,
-    options,
-    candidates,
-    common ? "common" : "independent",
-  );
+  const advice = comparisonAdvice(form, options, candidates);
   const errors = [...advice.errors];
   if (candidates.length < 2 || candidates.length > 8)
     errors.push("对照方案需为2–8个。");
@@ -43,6 +51,8 @@ export function buildReturnComparison(
     const state = {
       ...form,
       factors: candidate.factors,
+      dynamic: Boolean(candidate.allocation),
+      allocation: candidate.allocation,
       ...(neutral
         ? {
             neutralization: neutral.mode,
@@ -50,7 +60,7 @@ export function buildReturnComparison(
           }
         : {}),
     };
-    const result = buildRequest(state, options);
+    const result = buildRequest(state, options, formulas);
     errors.push(...result.errors.map((e) => `${candidate.name}：${e}`));
     if (!candidate.name.trim()) errors.push("请填写每个方案的名称。");
     return result.request;
@@ -58,6 +68,7 @@ export function buildReturnComparison(
   const fingerprints = built.filter(Boolean).map((r) =>
     JSON.stringify({
       factors: r!.factors,
+      allocation: r!.allocation,
       neutralization: r!.neutralization ?? { mode: "off" },
     }),
   );
@@ -76,6 +87,7 @@ export function buildReturnComparison(
       : {
           name: form.name,
           data: first.data,
+          ...financialVersion(built),
           evaluation: first.evaluation,
           backtest: Object.fromEntries(
             Object.entries(first.backtest).filter(
@@ -101,6 +113,9 @@ export function buildReturnComparison(
               id: c.id,
               name: c.name.trim(),
               factors: built[i]!.factors,
+              ...(built[i]!.allocation
+                ? { allocation: built[i]!.allocation }
+                : {}),
               neutralization: built[i]!.neutralization ?? { mode: "off" },
             })),
           },
@@ -112,30 +127,41 @@ export function buildExperiment(
   form: FormState,
   options: ResearchOptions,
   candidates: ExperimentCandidateDraft[],
-  splits: { validation: string; test: string },
+  splits: { validation: string; trainEnd?: string },
   selection?: SelectionReference,
+  formulas?: SavedResearchFormula[],
 ) {
-  const advice = comparisonAdvice(form, options, candidates, "split");
+  const advice = comparisonAdvice(form, options, candidates);
   const errors = [...advice.errors];
   const periodIssues: string[] = [];
   const dates = tradingDates(form, options);
   const previous = (day: string) =>
     dates.filter((value) => value < day).at(-1) ?? "";
   const periods =
-    form.start && form.end && splits.validation && splits.test
+    form.start && form.end && splits.validation
       ? {
-          development: { start: form.start, end: previous(splits.validation) },
-          validation: { start: splits.validation, end: previous(splits.test) },
-          test: { start: splits.test, end: form.end },
+          train: {
+            start: form.start,
+            end: splits.trainEnd || previous(splits.validation),
+          },
+          validation: { start: splits.validation, end: form.end },
         }
       : null;
-  if (!periods) periodIssues.push("请设置总区间以及验证段、测试段的开始日期。");
+  if (periods && periods.train.end >= periods.validation.start)
+    periodIssues.push("训练结束须早于验证开始。");
+  if (!periods) periodIssues.push("请设置总区间以及验证段的开始日期。");
   if (candidates.length < 2 || candidates.length > 8)
     errors.push("候选方案需为 2–8 个。");
   const built = candidates.map((candidate) => {
     const result = buildRequest(
-      { ...form, factors: candidate.factors },
+      {
+        ...form,
+        factors: candidate.factors,
+        dynamic: Boolean(candidate.allocation),
+        allocation: candidate.allocation,
+      },
       options,
+      formulas,
     );
     errors.push(
       ...result.errors.map(
@@ -156,9 +182,8 @@ export function buildExperiment(
       .at(-1) ?? null;
   const segments = periods
     ? [
-        { name: "开发", ...periods.development },
+        { name: "训练", ...periods.train },
         { name: "验证", ...periods.validation },
-        { name: "测试", ...periods.test },
       ].map((period) => ({
         ...period,
         count: dates.filter((day) => day >= period.start && day <= period.end)
@@ -181,7 +206,7 @@ export function buildExperiment(
   errors.push(...periodIssues);
   const fingerprints = built
     .filter(Boolean)
-    .map((request) => JSON.stringify(request!.factors));
+    .map((request) => JSON.stringify([request!.factors, request!.allocation]));
   if (new Set(fingerprints).size !== fingerprints.length)
     errors.push("候选方案的因子配置不能完全相同。");
   if (selection && form.start <= selection.parameters.cutoff)
@@ -193,6 +218,7 @@ export function buildExperiment(
           name: base.name,
           ...(selection ? { factor_selection: selection } : {}),
           data: base.data,
+          ...financialVersion(built),
           backtest: Object.fromEntries(
             Object.entries(base.backtest).filter(
               ([key]) => key !== "start" && key !== "end",
@@ -208,6 +234,11 @@ export function buildExperiment(
               id: candidate.id,
               name: candidate.name.trim(),
               factors: built[index]!.factors,
+              ...(built[index]!.allocation
+                ? {
+                    allocation: built[index]!.allocation,
+                  }
+                : {}),
             })),
           },
         };

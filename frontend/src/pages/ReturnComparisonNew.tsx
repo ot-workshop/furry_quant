@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type Ref } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Alert,
   App,
@@ -12,7 +12,11 @@ import {
   Typography,
 } from "antd";
 import { CopyOutlined } from "@ant-design/icons";
-import type { ResearchOptions, ResearchRequest } from "../api/research";
+import type {
+  ResearchOptions,
+  ResearchRequest,
+  SavedResearchFormula,
+} from "../api/research";
 import {
   ExperimentParameters,
   ExperimentSubmission,
@@ -45,31 +49,21 @@ import {
 export default function ReturnComparisonNew({
   options,
   research = null,
+  formulas,
   active = true,
   sourceRefresh,
-  dateGuideRef,
-  returnToSplit,
 }: {
   options: ResearchOptions;
   research?: ResearchRequest | null;
+  formulas?: SavedResearchFormula[];
   active?: boolean;
   sourceRefresh?: Pick<ApiState<unknown>, "reload" | "refreshing" | "error">;
-  dateGuideRef?: Ref<HTMLHeadingElement>;
-  returnToSplit?: () => void;
 }) {
   const { message } = App.useApp();
-  const restored = useMemo(() => {
-    if (!research) return null;
-    const restored = formFromRequest(research, options);
-    if (
-      research.financials &&
-      research.financials.version !== options.financial_data?.version
-    )
-      restored.warnings.push(
-        "原任务的财务版本与当前版本不同，本次各方案将使用当前可用财务数据重新计算；原结果保留。",
-      );
-    return restored;
-  }, [research, options]);
+  const restored = useMemo(
+    () => (research ? formFromRequest(research, options) : null),
+    [research, options],
+  );
   const [form, setForm] = useState<FormState>(() => ({
     ...(restored?.form ?? defaultForm(options)),
     name: "收益来源对照",
@@ -88,6 +82,7 @@ export default function ReturnComparisonNew({
           id: "base",
           name: "基准方案",
           factors: rows,
+          allocation: research?.allocation,
           neutralization: {
             mode: initial.neutralization,
             ...(initial.neutralization === "industry"
@@ -97,24 +92,40 @@ export default function ReturnComparisonNew({
         },
         {
           id: "control_1",
-          name: options.industry_data ? "行业处理对照" : alternative.label,
-          factors: options.industry_data
-            ? rows.map((row) => ({ ...row }))
-            : factorRows(
-                [
-                  {
-                    name: alternative.name,
-                    weight: 1,
-                    window: alternative.window,
-                  },
-                ],
-                options.factor_definitions,
-              ),
+          name: research?.allocation
+            ? "同因子固定权重"
+            : options.industry_data
+              ? "行业处理对照"
+              : research
+                ? "自选对照"
+                : alternative.label,
+          factors:
+            options.industry_data || research?.allocation
+              ? rows.map((row) => ({ ...row }))
+              : factorRows(
+                  research
+                    ? []
+                    : [
+                        {
+                          name: alternative.name,
+                          weight: 1,
+                          window: alternative.window,
+                        },
+                      ],
+                  options.factor_definitions,
+                ),
           neutralization: {
             mode:
-              options.industry_data && initial.neutralization !== "industry"
+              !research?.allocation &&
+              options.industry_data &&
+              initial.neutralization !== "industry"
                 ? "industry"
-                : "off",
+                : research?.allocation
+                  ? initial.neutralization
+                  : "off",
+            ...(research?.allocation && initial.industryLevel !== "L1"
+              ? { industry_level: initial.industryLevel }
+              : {}),
           },
         },
       ];
@@ -134,8 +145,16 @@ export default function ReturnComparisonNew({
   const update = (patch: Partial<FormState>) =>
     setForm((value) => ({ ...value, ...patch }));
   const built = useMemo(
-    () => buildReturnComparison(form, options, candidates, baseline, common),
-    [form, options, candidates, baseline, common],
+    () =>
+      buildReturnComparison(
+        form,
+        options,
+        candidates,
+        baseline,
+        common,
+        formulas,
+      ),
+    [form, options, candidates, baseline, common, formulas],
   );
   const suggestion = useMemo(
     () =>
@@ -182,17 +201,6 @@ export default function ReturnComparisonNew({
             update={update}
             earliest={built.earliest}
             comparison={built.advice}
-            dateGuideRef={dateGuideRef}
-            rangeAction={
-              returnToSplit && submission.state.kind !== "waiting" ? (
-                <Button
-                  className="comparison-range-action"
-                  onClick={returnToSplit}
-                >
-                  返回分段比较
-                </Button>
-              ) : undefined
-            }
           />
           <Card title="对照设置">
             <Flex vertical gap={16}>
@@ -250,16 +258,16 @@ export default function ReturnComparisonNew({
             <Typography.Paragraph type="secondary">
               复制方案后增减因子、调整权重、切换行业中性化或缺失处理。因子权重需合计100%；同时修改多个设置时，结果包含这些变化的共同影响。
             </Typography.Paragraph>
-            {built.advice.planIssues.map((issue) => (
-              <Typography.Paragraph key={issue} type="danger" role="status">
-                {issue}
-              </Typography.Paragraph>
-            ))}
             <Flex vertical gap={16}>
+              {research &&
+                candidates.some((c) => !c.factors.some((f) => f.enabled)) && (
+                  <Alert type="info" title="请为对照方案选择因子和权重。" />
+                )}
               {candidates.map((candidate) => (
                 <CandidateEditor
                   key={candidate.id}
                   value={candidate}
+                  formulas={formulas}
                   definitions={options.factor_definitions}
                   form={form}
                   options={options}
@@ -281,7 +289,7 @@ export default function ReturnComparisonNew({
             </Flex>
           </Card>
           <CostSection form={form} update={update} />
-          <EvaluationSection form={form} update={update} />
+          <EvaluationSection form={form} update={update} options={options} />
         </ExperimentParameters>
         <div className="aside-sticky">
           <Card title="检查">

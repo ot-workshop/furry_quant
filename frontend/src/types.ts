@@ -1,5 +1,3 @@
-import type { ResearchFactor } from "./api/research";
-
 export interface Overview {
   mode: string;
   notice: string;
@@ -212,10 +210,29 @@ export interface BacktestList {
 }
 
 export interface BacktestDetail {
+  allocation?: {
+    labels?: Record<string, string>;
+    initial_weights: Record<string, number>;
+    policy: import("./api/research").Allocation;
+    periods: {
+      signal_date: string;
+      first_execution: string;
+      last_execution: string;
+      training_evidence_cutoff_at: string;
+      valid_signal_days: number;
+      fallback_reason: string | null;
+      weights: Record<string, number>;
+      previous_weights: Record<string, number>;
+      due: string[];
+      statistics: Record<
+        string,
+        { icir: number | null; mean_rank_ic: number | null }
+      >;
+    }[];
+  };
   source_label?: string;
-  monthly_weights?: MonthlyWeightResult;
-  dynamic_weights?: DynamicWeightComparison;
-  formula_source?: import("./api/formulas").FormulaSource;
+
+  formula_source?: import("./api/formulas").ArtifactFormulaSource;
   universe_kind?: "market" | "index" | "custom";
   universe_label?: string;
   st_policy?: string;
@@ -276,35 +293,6 @@ export interface BacktestDetail {
   limitations?: string[] | null;
   metrics: BacktestMetrics | null;
   performance?: BacktestPerformance | null;
-}
-
-export interface MonthlyWeightResult {
-  plan_id: string;
-  rule_version: string;
-  snapshot_sha256: string;
-  availability_sha256: string;
-  signal_sha256: string;
-  months: Array<{
-    month: string;
-    first_execution: string;
-    cutoff_at: string;
-    training_evidence_cutoff_at: string;
-    weights: { momentum: number; volatility: number };
-    fallback_reason:
-      | "insufficient_common_days"
-      | "zero_positive_rank_ic"
-      | null;
-    valid_signal_days: number;
-    cost_yuan: number;
-    average_daily_turnover: number;
-  }>;
-  weight_switch_topk: Array<{
-    month: string;
-    signal_date: string;
-    execution_date: string;
-    added: string[];
-    removed: string[];
-  }>;
 }
 
 export interface TemporalAuditData {
@@ -377,6 +365,7 @@ export interface Trade {
   name?: string | null;
   side: string;
   amount: number | null;
+  requested_amount?: number | null;
   price: number | null;
   value: number | null;
   cost: number | null;
@@ -599,6 +588,7 @@ export interface EvaluationConfig {
   horizons: number[];
   groups: number;
   min_cross_section: number;
+  percentiles?: number[];
 }
 
 export interface EvaluationMetadata {
@@ -636,6 +626,7 @@ export interface ICStats {
 }
 
 export interface FactorGroupReturn {
+  band?: string;
   group: number;
   mean_return: number | null;
   dates: number;
@@ -657,6 +648,7 @@ export interface FactorDailyDiagnostic {
 
 export interface FactorDiagnostic {
   summary: {
+    group_monotonicity?: number | null;
     ic: ICStats;
     rank_ic: ICStats;
     mean_high_minus_low: number | null;
@@ -716,6 +708,11 @@ export interface EvaluationCorrelations {
 }
 
 export interface EvaluationMethodology {
+  grouping?: {
+    auto_max_groups: number;
+    basis: number;
+    signal_date: string | null;
+  };
   ic_engine: string;
   label: string;
   signal_range: string;
@@ -897,86 +894,4 @@ export interface EvaluationEvidence {
     detail?: string;
     [key: string]: unknown;
   } | null;
-}
-
-export interface DynamicWeightPeriod {
-  month: string;
-  first_execution: string;
-  last_execution: string;
-  signal_date: string;
-  cutoff_at: string;
-  training_evidence_cutoff_at: string;
-  training_start: string;
-  training_end: string;
-  valid_signal_days: number;
-  effective_sample_size: number;
-  common_stock_range: [number, number];
-  fallback_reason: "insufficient_common_days" | "no_positive_icir" | null;
-  static_weights: Record<string, number>;
-  previous_weights: Record<string, number>;
-  target_weights: Record<string, number>;
-  smoothed_weights: Record<string, number>;
-  weights: Record<string, number>;
-  statistics: Record<
-    string,
-    { mean_rank_ic: number | null; icir: number | null }
-  >;
-  rebalance_dates: string[];
-  first_rebalance: string | null;
-  topk_change: { added: string[]; removed: string[] };
-  account: {
-    opening_account_yuan: number;
-    opening_cash_yuan: number;
-    closing_account_yuan: number;
-    closing_cash_yuan: number;
-    cost_yuan: number;
-    average_daily_turnover: number;
-  };
-}
-
-export interface DynamicWeightComparison {
-  rule_version: string;
-  snapshot_sha256: string;
-  financial_version: string | null;
-  holdout_start: string;
-  weight_frequency: "monthly";
-  task_id: string | null;
-  rebalance_frequency: "daily" | "weekly" | "monthly";
-  configuration: {
-    factors: Array<Pick<ResearchFactor, "name" | "id" | "missing_policy">>;
-    factor_labels: Record<string, string>;
-    holding_sessions: number;
-  };
-  variants: Array<{
-    key: "equal" | "static" | "dynamic";
-    label: string;
-    metrics: BacktestMetrics;
-    equity: Array<Pick<EquityPoint, "date" | "equity">>;
-    holdout: { net_return: number; max_drawdown: number; cost_yuan: number };
-    account_sha256: string;
-  }>;
-  months: DynamicWeightPeriod[];
-}
-
-export interface DynamicWeightDecision {
-  date: string;
-  signal_date: string;
-  targets: Array<{
-    instrument: string;
-    name: string;
-    composite: number;
-    contributions: Record<string, number>;
-    held: boolean;
-    filled: boolean;
-    ordered: boolean;
-  }>;
-  orders: Array<{
-    instrument: string;
-    name: string;
-    side: "buy" | "sell";
-    requested_amount: number;
-    amount: number;
-    value: number;
-    cost: number;
-  }>;
 }

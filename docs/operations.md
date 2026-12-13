@@ -1,5 +1,7 @@
 # Linux 运维
 
+发布前按[测试指南](testing.md)核对候选提交的类型基线、依赖边界、模块复用表与跨模块测试结果。开发检查仅在开发环境和 CI 执行。
+
 生产环境由 Docker Compose 运行 PostgreSQL、FastAPI 和一个串行 worker。应用镜像由 GitHub Actions 构建并保存在私有 GHCR；服务器不编译源码，也不接受 GitHub 的自动部署连接。
 
 ## 镜像来源与发布约定
