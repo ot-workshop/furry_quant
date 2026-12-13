@@ -4,13 +4,14 @@ import {
   Button,
   Card,
   Descriptions,
+  Dropdown,
   Flex,
   Statistic,
   Tabs,
   Tag,
   Typography,
 } from "antd";
-import { DownloadOutlined } from "@ant-design/icons";
+import { DownloadOutlined, DownOutlined } from "@ant-design/icons";
 import {
   BACKTEST_STATES,
   loadBacktestLifecycle,
@@ -293,6 +294,15 @@ export default function BacktestDetailPage({
   ];
 
   const origin = data.formula_source;
+  const saved = origin
+    ? []
+    : (data.provenance?.factors ?? []).flatMap((factor) =>
+        factor.saved_formula ? [factor.saved_formula] : [],
+      );
+  const entries = saved.map((formula) => ({
+    label: formula.name + " · 第 " + formula.revision + " 版",
+    key: paths.formulaResearch(formula.id, formula.revision, { account: id }),
+  }));
   return (
     <>
       <PageHeader
@@ -335,6 +345,20 @@ export default function BacktestDetailPage({
                 用此配置新建研究
               </AppLink>
             )}
+            {entries.length === 1 ? (
+              <AppLink to={entries[0].key} button={{}}>
+                公式研究档案
+              </AppLink>
+            ) : entries.length > 1 ? (
+              <Dropdown
+                trigger={["click"]}
+                menu={{ items: entries, onClick: ({ key }) => navigate(key) }}
+              >
+                <Button>
+                  公式研究档案 <DownOutlined />
+                </Button>
+              </Dropdown>
+            ) : null}
             <Button
               icon={<DownloadOutlined />}
               href={api.backtestDownloadUrl(id)}
@@ -476,9 +500,20 @@ function SettingsPanel({ detail }: { detail: BacktestDetail }) {
                 <Flex gap={8} wrap>
                   <span>{formatWeight(factor.weight)}</span>
                   {factor.saved_formula ? (
-                    <Typography.Text code>
-                      {expressionText(factor.saved_formula.expression)}
-                    </Typography.Text>
+                    <>
+                      <Typography.Text code>
+                        {expressionText(factor.saved_formula.expression)}
+                      </Typography.Text>
+                      <AppLink
+                        to={paths.formulaResearch(
+                          factor.saved_formula.id,
+                          factor.saved_formula.revision,
+                          { account: detail.id },
+                        )}
+                      >
+                        查看研究档案
+                      </AppLink>
+                    </>
                   ) : null}
                 </Flex>
               ),

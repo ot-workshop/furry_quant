@@ -205,6 +205,20 @@ export const paths = {
     `${paths.newResearch()}?formula=${encode(id)}.${revision}`,
   formulas: (id?: string, revision?: number) =>
     `/formulas${id ? `/${encode(id)}` : ""}${revision ? `?revision=${revision}` : ""}`,
+  formulaResearch: (
+    id: string,
+    revision: number,
+    selection: { evaluation?: string; horizon?: string; account?: string } = {},
+  ): string => {
+    const query = new URLSearchParams({
+      revision: String(revision),
+      view: "research",
+    });
+    if (selection.evaluation) query.set("evaluation", selection.evaluation);
+    if (selection.horizon) query.set("horizon", selection.horizon);
+    if (selection.account) query.set("account", selection.account);
+    return paths.formulas(id) + "?" + query;
+  },
   formulaHelp: () => "/formulas/help",
   alphaWorkspace: () => factorResearchHome,
   alphaLabTraining: (id?: string) =>
@@ -256,7 +270,8 @@ export const paths = {
     return `/factors${search ? `?${search}` : ""}`;
   },
   evaluations: () => "/evaluations",
-  evaluation: (id: string) => `/evaluations/${encode(id)}`,
+  evaluation: (id: string, horizon?: string) =>
+    `/evaluations/${encode(id)}${horizon ? `?horizon=${encode(horizon)}` : ""}`,
   experiments: () => "/experiments",
   newExperiment: (selection?: string) =>
     `/experiments/new${selection ? `?selection=${encode(selection)}` : ""}`,

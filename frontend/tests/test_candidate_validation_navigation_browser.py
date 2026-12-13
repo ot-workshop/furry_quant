@@ -261,6 +261,18 @@ def test_candidate_qlib_backfill_opens_from_dashboard_and_links_back(engine, bro
         page.goto(f"{origin}{candidates_path}?candidate=other&validation={task_id}")
         expect(page.get_by_text("该公式不属于本次回测")).to_be_visible()
         expect(page.get_by_role("link", name="查看完整回测")).to_have_count(0)
+        (saved,) = page.request.get(f"{origin}/api/v1/formulas").json()["items"]
+        page.goto(f"{origin}/formulas/{saved['id']}?revision={saved['revision']}&view=research")
+        expect(page.get_by_text("训练来源与可行性", exact=True)).to_be_visible()
+        expect(page.get_by_text("大模型分析", exact=True)).to_be_visible()
+        expect(page.get_by_role("link", name="当前验证账户")).to_have_attribute(
+            "href", f"{candidates_path}?candidate={formula_id}&run={second_run}"
+        )
+        expect(page.get_by_role("link", name="历史验证账户")).to_have_attribute(
+            "href", f"{candidates_path}?candidate={formula_id}&run={run_id}"
+        )
+        expect(page.locator(f'a[href="{run_path}"]')).to_be_visible()
+        expect(page.locator(f'a[href="/backtests/{second_run}"]')).to_be_visible()
         assert not errors, errors
 
 

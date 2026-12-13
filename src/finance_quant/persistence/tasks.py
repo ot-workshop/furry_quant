@@ -90,6 +90,42 @@ def _current_workflows():
     )
 
 
+def formula_task_links(connection, reference, evaluation_ids):
+    """Match the submitted version or an exact replay result. Never return private execution data."""
+    jobs, runs = task.c, research_run.c
+    selected = {"saved_formula": reference}
+    requested = or_(
+        jobs.request["factors"].contains([selected]),
+        jobs.request["plan"]["candidates"].contains([{"factors": [selected]}]),
+        jobs.request.contains({"formula_entry": reference["id"], "parameters": {"revision": reference["revision"]}}),
+        jobs.result["evaluation_run_id"].astext.in_(evaluation_ids),
+    )
+    statement = (
+        select(
+            jobs.id,
+            jobs.name,
+            jobs.kind,
+            jobs.status,
+            jobs.created_at,
+            jobs.result,
+            runs.payload["rows"].label("accounts"),
+        )
+        .select_from(
+            task.outerjoin(
+                research_run,
+                and_(
+                    jobs.kind == "experiment",
+                    runs.category == "experiments",
+                    jobs.result["experiment_run_id"].astext == runs.id,
+                ),
+            )
+        )
+        .where(_current_workflows(), jobs.kind.in_(("research", "experiment")), requested)
+        .order_by(jobs.created_at.desc(), jobs.id)
+    )
+    return connection.execute(statement).mappings().all()
+
+
 class PgTaskStore:
     def __init__(self, root=None, *, engine=None):
         self.root = root

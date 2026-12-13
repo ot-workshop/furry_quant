@@ -171,3 +171,42 @@ test("preserve rates, refuse stale formula identity and show missing snapshot fi
   assert.equal(restored.form.riskFreeRate,4.25);
   assert.equal(restored.form.factors.find(row=>row.savedFormula).savedFormula.formula_id,"one");
 });
+
+test("auto grouping is adjustable, and manual counts above ten survive draft and account reuse", () => {
+  const opts = options();
+  const form = f.defaultForm(opts);
+  const built = f.buildRequest(form,opts);
+  assert.equal(built.request.evaluation.auto_max_groups,10);
+  assert.deepEqual([20,99,100,299,300,5000].map(n=>f.suggestedGroups(n,10)),[3,3,5,5,10,10]);
+  assert.equal(f.suggestedGroups(5000,25),25);
+  assert.equal(f.suggestedGroups(100,4),4);
+  const changed = f.buildRequest({...form,autoMaxGroups:40},opts);
+  assert.equal(f.formFromRequest(changed.request,opts).form.autoMaxGroups,40);
+  const errors=[];
+  const manual = f.buildEvaluation({...form,grouping:"manual",groups:20},errors,200);
+  assert.deepEqual(errors,[]);
+  assert.equal(manual.groups,20);
+  assert.equal(manual.min_cross_section,form.minCrossSection);
+  assert.ok(!("auto_max_groups" in manual));
+  assert.equal(f.mergeDraft(form,{groups:20},opts).grouping,"manual");
+  const restored=f.formFromRequest({...built.request,evaluation:manual},opts).form;
+  assert.equal(restored.grouping,"manual");
+  assert.equal(restored.groups,20);
+  assert.match(f.buildRequest(restored,opts).errors.join(),/仅有 3 只股票/);
+  assert.match(f.buildRequest({...form,autoMaxGroups:1},opts).errors.join(),/自动分组上限/);
+});
+
+test("head bands and Top-K have separate boundaries and do not alter the main account", () => {
+  const opts=options();
+  const form={...f.defaultForm(opts), grouping:"percentile",percentileText:"1， 10"};
+  const built=f.buildRequest(form,opts);
+  assert.deepEqual(built.request.evaluation.percentiles,[1,10]);
+  assert.equal(f.formFromRequest(built.request,opts).form.percentileText,"1, 10");
+  for (const percentileText of ["0,1","5,5","10,2","5,100","","bad"]) {
+    assert.match(f.buildRequest({...form,percentileText},opts).errors.join(),/分位边界/);
+  }
+  assert.deepEqual(f.parseHoldings("10， 50, 20, 10"),[10,20,50]);
+  assert.deepEqual(f.suggestedHoldings(10,300,35),[10,20,35,50,100]);
+  assert.deepEqual(f.suggestedHoldings(1,3,3),[1,2,3]);
+  assert.equal(built.request.backtest.topk,form.topk);
+});

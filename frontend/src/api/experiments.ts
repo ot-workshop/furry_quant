@@ -66,7 +66,7 @@ export interface ExperimentSharedParameters {
   };
   codes: string[];
   benchmark: string;
-  evaluation: { horizons: number[]; groups: number; min_cross_section: number };
+  evaluation: ResearchRequest["evaluation"];
 }
 
 export interface ExperimentSelection {

@@ -386,7 +386,7 @@ def research_options(
     else:
         start = str(int(end[:4]) - 1) + "-03-03"
     backtest = BacktestConfig(start, end, topk=min(3, len(data.get("codes", [])) or 3))
-    factors, evaluation = FactorConfig(), EvaluationConfig()
+    factors, evaluation = FactorConfig(), EvaluationConfig.automatic()
     neutralization = parse_neutralization()
 
     industry = optional_industries(industry_version) if industry_version or allow_latest_references else None
@@ -542,7 +542,7 @@ def validate_request(
     backtest = BacktestConfig(**document["backtest"])
     if neutralization.mode == "industry":
         industry.validate_range(backtest.end)
-    _fields(document["evaluation"], (), ("horizons", "groups", "min_cross_section"), "因子评估")
+    _fields(document["evaluation"], (), tuple(EvaluationConfig.__dataclass_fields__), "因子评估")
     evaluation = EvaluationConfig(**document["evaluation"])
     factor_list = document["factors"]
     if not isinstance(factor_list, list):
@@ -575,6 +575,7 @@ def validate_request(
         selected, pins, option = validate_market_request(
             obj, data_root, backtest, factors, evaluation, warehouse_source=warehouse_source
         )
+        evaluation.validate_pool(len(selected.get("codes") or option["codes"]))
         neutral_extra = pool_industry_display(selected, neutral_extra, neutralization)
         require_financial_coverage(binding, option["codes"], factors)
         if binding:
@@ -615,6 +616,7 @@ def validate_request(
             evaluation.horizons
         ):
             raise ValueError("回测交易日数须超过最长评估持有期")
+        evaluation.validate_pool(min(300, len(option["codes"])))
         if backtest.topk > 300 or backtest.initial_cash > 1e12:
             raise ValueError("目标持股最多300只，资金不超过一万亿元")
         validate_warmup(option["data_start"], option["end"], backtest.start, factors, calendar)
@@ -658,6 +660,7 @@ def validate_request(
         CrosscheckConfig(manifest.get("cross_validation", {}).get("mode", "off")),
     )
     validate_snapshot_pool(data.codes, manifest)
+    evaluation.validate_pool(len(data.codes))
     if policy:
         validate_allocation_scope(obj, policy, backtest.start, fixed=is_fixed_snapshot(manifest))
     if bound_factors:

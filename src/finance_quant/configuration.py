@@ -51,7 +51,7 @@ _DATA_FIELDS = frozenset({"root", "start", "end", "codes", "benchmark", "validat
 _FACTOR_FIELDS = frozenset(
     {"name", "weight", "window", "skip", "baseline_window", "id", "missing_policy", "formula_version"}
 )
-_EVALUATION_FIELDS = frozenset({"horizons", "groups", "min_cross_section"})
+_EVALUATION_FIELDS = frozenset(EvaluationConfig.__dataclass_fields__)
 _BACKTEST_FIELDS = frozenset(
     {
         "start",

@@ -39,7 +39,7 @@ from finance_quant.research.factor_expression import require_variable_expression
 from finance_quant.research.fundamentals import expression_financial_inputs, financial_provenance, fundamentals_for
 from finance_quant.research.manual_formula import MANUAL_FORMULA, ExpressionVersion, read_formula_version
 from finance_quant.research.market_factors import calculate_factor_values
-from finance_quant.research.registry import FactorConfig, FactorSpec
+from finance_quant.research.registry import EvaluationConfig, FactorConfig, FactorSpec
 from finance_quant.task_contracts import FORMULA_PREVIEW_MODE, TaskConflict
 
 PREVIEW = FORMULA_PREVIEW_MODE
@@ -265,6 +265,7 @@ def submit_formula_task(connection, service, result_store, mode, document, key, 
                 formula_source=json.dumps(source, ensure_ascii=False, allow_nan=False),
                 formula_version=json.dumps(row["formula_version"], allow_nan=False),
                 backtest=document["backtest"],
+                evaluation=EvaluationConfig.automatic().as_dict(),
             )
         elif mode == PREVIEW:
             execution["formula_version"] = json.dumps(draft["formula_version"], allow_nan=False)
@@ -354,7 +355,12 @@ def execute_formula_task(context: TaskContext, execution: dict) -> dict:
         CrosscheckConfig(manifest.get("cross_validation", {}).get("mode", "off")),
     )
     config = ResearchConfig(
-        data, BacktestConfig(**execution["backtest"]), context.runs_root, factors, financials=binding
+        data,
+        BacktestConfig(**execution["backtest"]),
+        context.runs_root,
+        factors,
+        evaluation=EvaluationConfig(**execution.get("evaluation", {})),
+        financials=binding,
     )
     _validate_inputs(config, frozen)
     dataset = register_snapshot_dataset(frozen.root, execution, context.repository, context.storage_root)

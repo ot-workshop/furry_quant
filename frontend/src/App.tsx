@@ -5,6 +5,7 @@ import { Loading } from "./components/ui";
 
 const DashboardPage = lazy(() => import("./pages/DashboardPage"));
 const ResearchNewPage = lazy(() => import("./pages/ResearchNewPage"));
+const FormulaResearchPage = lazy(() => import("./pages/FormulaResearchPage"));
 const FormulaLibraryPage = lazy(() => import("./pages/FormulaLibraryPage"));
 const FormulaHelpPage = lazy(() => import("./pages/FormulaHelpPage"));
 const FactorResearchPage = lazy(() => import("./pages/FactorResearchPage"));
@@ -55,6 +56,12 @@ function Page({
       return <FormulaHelpPage />;
     case "formulas":
     case "formula-from-text":
+      if (
+        route.section === "formulas" &&
+        first &&
+        route.search.get("view") === "research"
+      )
+        return <FormulaResearchPage id={first} search={route.search} />;
       return (
         <FormulaLibraryPage
           id={route.section === "formulas" ? first : undefined}
@@ -85,7 +92,10 @@ function Page({
       return <FactorsPage search={route.search} />;
     case "evaluations":
       return first ? (
-        <EvaluationDetailPage id={first} />
+        <EvaluationDetailPage
+          id={first}
+          initialHorizon={route.search.get("horizon")}
+        />
       ) : (
         <EvaluationListPage />
       );

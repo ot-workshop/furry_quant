@@ -18,6 +18,7 @@ import {
   type ResearchOptions,
   type ResearchSource,
 } from "../api/research";
+import { TopKComparison } from "../research/TopKComparison";
 import { navigate, paths } from "../app/routes";
 import {
   BacktestSection,
@@ -460,7 +461,7 @@ function ResearchForm({
             earliest={earliest}
           />
           <CostSection form={form} update={update} />
-          <EvaluationSection form={form} update={update} />
+          <EvaluationSection form={form} update={update} options={options} />
         </Flex>
         <div className="aside-sticky">
           <Card title="研究摘要">
@@ -583,6 +584,12 @@ function ResearchForm({
             >
               提交研究
             </Button>
+            <TopKComparison
+              request={
+                financialVersionChanged || submitting ? null : built.request
+              }
+              size={poolSize(form, options)}
+            />
           </Card>
         </div>
       </div>

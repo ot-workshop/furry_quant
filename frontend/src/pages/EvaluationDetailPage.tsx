@@ -25,6 +25,7 @@ import { TemporalAuditPanel } from "../components/audit";
 import { FormulaArtifactSource } from "../components/FormulaArtifactSource";
 import { GroupReturnsChart } from "../components/charts";
 import {
+  AppLink,
   EmptyState,
   ErrorState,
   Loading,
@@ -50,7 +51,13 @@ import {
   formatPercent,
 } from "../utils/format";
 
-export default function EvaluationDetailPage({ id }: { id: string }) {
+export default function EvaluationDetailPage({
+  id,
+  initialHorizon,
+}: {
+  id: string;
+  initialHorizon?: string | null;
+}) {
   const detail = useApiResource((signal) => api.evaluation(id, signal), [id]);
   if (detail.data === null)
     return detail.loading ? (
@@ -70,7 +77,13 @@ export default function EvaluationDetailPage({ id }: { id: string }) {
   if (isRollingEvaluation(detail.data))
     return <RollingEvaluationView result={detail.data} />;
   if (isStandardEvaluation(detail.data))
-    return <EvaluationView result={detail.data} />;
+    return (
+      <EvaluationView
+        key={id + ":" + initialHorizon}
+        result={detail.data}
+        initialHorizon={initialHorizon}
+      />
+    );
   return (
     <>
       <PageHeader
@@ -121,10 +134,19 @@ export function groupEmptyReason(
   return null;
 }
 
-function EvaluationView({ result }: { result: EvaluationResult }) {
+function EvaluationView({
+  result,
+  initialHorizon,
+}: {
+  result: EvaluationResult;
+  initialHorizon?: string | null;
+}) {
   const { metadata, methodology } = result;
   const [horizon, setHorizon] = useState(
-    String(metadata.evaluation.horizons[0] ?? ""),
+    initialHorizon &&
+      metadata.evaluation.horizons.map(String).includes(initialHorizon)
+      ? initialHorizon
+      : String(metadata.evaluation.horizons[0] ?? ""),
   );
   const [tab, setTab] = useState("factors");
   // Switching from the chart's coverage link also moves focus onto the shown tab,
@@ -177,6 +199,7 @@ function EvaluationView({ result }: { result: EvaluationResult }) {
           key={metadata.id}
           source={metadata.formula_source}
           evaluationId={metadata.id}
+          horizon={horizon}
         />
       ) : null}
       <Card>
@@ -220,7 +243,23 @@ function EvaluationView({ result }: { result: EvaluationResult }) {
                       columns={[
                         {
                           title: "因子",
-                          render: (_, row) => factorLabel(row.key, definitions),
+                          render: (_, row) => {
+                            const saved = definitions?.[row.key]?.saved_formula;
+                            const label = factorLabel(row.key, definitions);
+                            return saved ? (
+                              <AppLink
+                                to={paths.formulaResearch(
+                                  saved.id,
+                                  saved.revision,
+                                  { evaluation: metadata.id, horizon },
+                                )}
+                              >
+                                {label}
+                              </AppLink>
+                            ) : (
+                              label
+                            );
+                          },
                         },
                         ...icColumns<DiagnosticRow>(
                           "IC",
@@ -256,6 +295,8 @@ function EvaluationView({ result }: { result: EvaluationResult }) {
                         {diagnostic?.groups.length ? (
                           <GroupReturnsChart
                             groups={diagnostic.groups}
+                            grouping={methodology.grouping}
+                            monotonicity={diagnostic.summary.group_monotonicity}
                             reason={groupEmptyReason(
                               diagnostic.daily,
                               diagnostic.summary.signal_dates,

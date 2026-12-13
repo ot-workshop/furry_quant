@@ -1,6 +1,6 @@
 """Run paired independent/common-sample return controls without choosing a winner."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 
 from filelock import FileLock, Timeout
@@ -44,7 +44,17 @@ def run_comparison(
     source = prepared_sample.get("source_details") or snapshot_source_metadata(prepared_sample["meta"])
     data_version, manifest_sha256 = execution_source
     fixed = dynamic_request["data"]["mode"] == "snapshot" and "filters" not in dynamic_request["data"]
+    grouping = {}
+    if config.evaluation.auto_max_groups is not None:
+        sizes = (
+            row["common"] if plan.comparison.sample_mode == "common" else min(row["candidates"].values())
+            for row in prepared_sample["sample_days"]
+        )
+        basis = next((n for n in sizes if n >= config.evaluation.min_cross_section), 0)
+        grouping = {"auto_max_groups": config.evaluation.auto_max_groups, "basis": basis}
+        config = replace(config, evaluation=config.evaluation.resolve_groups(basis))
     provenance = {
+        **({"grouping": grouping} if grouping else {}),
         **source_provenance(),
         "data_version": data_version,
         "manifest_sha256": manifest_sha256,
@@ -88,6 +98,7 @@ def run_comparison(
                             **({"allocation": current.allocation} if current.allocation else {}),
                             "factors": candidate.factors.as_list(),
                             "backtest": asdict(current.backtest),
+                            "evaluation": current.evaluation.as_dict(),
                             "neutralization": current.neutralization.as_dict(),
                         }
                         completed = run_historical_research(

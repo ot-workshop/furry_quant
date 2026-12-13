@@ -441,6 +441,15 @@ function FormulaEditor({
                 }))}
               />
               <span className="formula-muted">{formulaOrigin(entry)}</span>
+              {!entry.removed && (
+                <AppLink
+                  to={paths.formulaResearch(entry.id, entry.revision)}
+                  button={{}}
+                  focusHeading
+                >
+                  研究档案
+                </AppLink>
+              )}
             </div>
           ) : null}
           {entry && (entry.training_source || entry.discoveries?.length) ? (

@@ -1,0 +1,64 @@
+.formula-research {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.formula-research .page-header {
+  margin-bottom: 0;
+}
+.formula-research .ant-card-head-title,
+.formula-research .ant-tag {
+  white-space: normal;
+  min-width: 0;
+}
+.formula-research-expression {
+  font-family: Consolas, monospace;
+  padding: 6px 10px;
+  background: var(--ant-color-fill-quaternary);
+  border-radius: 6px;
+  font-size: 15px;
+}
+.formula-research-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-block: 12px;
+}
+.formula-research-row + .formula-research-row {
+  border-top: 1px solid var(--ant-color-border-secondary);
+}
+.formula-research-row > * {
+  min-width: 0;
+}
+.formula-research .ant-btn {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 30px;
+}
+.formula-research .formula-context {
+  width: min(100%, 590px);
+}
+.formula-research .formula-report-stats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+.formula-research .ant-statistic-content {
+  font-variant-numeric: tabular-nums;
+  font-size: 22px;
+}
+#formula-results {
+  scroll-margin-top: 76px;
+}
+@media (max-width: 880px) {
+  .formula-research .formula-report-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .formula-research .ant-card-body {
+    padding: 14px;
+  }
+}

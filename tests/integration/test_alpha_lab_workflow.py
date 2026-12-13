@@ -156,6 +156,14 @@ def test_train_freeze_validate_reselect_and_resume(tmp_path, research):
     assert import_formulas({**payload, "candidate_ids": ids[::-1]}, "save-selected").status_code == 409
     assert saved[0]["training_source"]["model_id"] == task
     assert saved[0]["training_source"]["selected_goal"] == picks[0]["goal"]
+    for entry in saved:
+        archive_url = f"/api/v1/formulas/{entry['id']}/revisions/{entry['revision']}/research"
+        archive_response = client.get(archive_url)
+        assert archive_response.status_code == 200
+        (validation,) = archive_response.json()["validations"]
+        assert validation["model_id"] == task
+        assert validation["id"] == model["validation_runs"][entry["formula_id"]]
+        assert validation["net"] == account(validation["id"])["metrics"]["total_return"]
     other = {**payload, "candidate_ids": [unselected[0]["formula_id"]]}
     assert import_formulas(other, "unselected-rejected").status_code == 422
     exploratory = import_formulas({**other, "allow_exploratory": True}, "explore").json()["items"][0]

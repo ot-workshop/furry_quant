@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from numbers import Integral, Real
 from typing import Any
 
@@ -234,6 +234,25 @@ class EvaluationConfig:
     horizons: tuple[int, ...] = (1, 5, 10)
     groups: int = 3
     min_cross_section: int = 3
+    auto_max_groups: int | None = None
+    percentiles: tuple[float, ...] = ()
+
+    @classmethod
+    def automatic(cls) -> EvaluationConfig:
+        return cls(auto_max_groups=10)
+
+    def resolve_groups(self, scored: int) -> EvaluationConfig:
+        """Freeze the diagnostic scale once, before reading any return labels."""
+        if self.auto_max_groups is None:
+            return self
+        suggested = 3 if scored < 100 else 5 if scored < 300 else max(10, scored // 50)
+        groups = min(suggested, self.auto_max_groups)
+        return replace(self, groups=groups, auto_max_groups=None)
+
+    def validate_pool(self, size: int) -> None:
+        # The original three-group default permits two-stock accounts with no IC.
+        if self.auto_max_groups is None and self.groups > max(3, size):
+            raise ValueError(f"设置了 {self.groups} 组，超过股票池可提供的 {size} 只股票")
 
     def __post_init__(self) -> None:
         if isinstance(self.horizons, (str, bytes)) or not isinstance(self.horizons, (tuple, list)):
@@ -250,13 +269,26 @@ class EvaluationConfig:
             raise ValueError("horizons must be unique")
 
         groups = _integer(self.groups, "groups")
-        if not 2 <= groups <= 10:
-            raise ValueError("groups must be between 2 and 10")
+        if groups < 2:
+            raise ValueError("分组数至少为 2")
+        if self.auto_max_groups is not None:
+            if _integer(self.auto_max_groups, "auto_max_groups") < 2:
+                raise ValueError("自动分组上限至少为 2")
+            if groups != 3 or self.percentiles:
+                raise ValueError("自动分组不可同时指定手动分组或头部分位")
+        if not isinstance(self.percentiles, (list, tuple)):
+            raise ValueError("头部分位须为百分数列表")
+        cuts: list[float] = []
+        for cut in self.percentiles:
+            if isinstance(cut, bool) or not isinstance(cut, Real) or not (cuts[-1] if cuts else 0) < cut < 100:
+                raise ValueError("头部分位须在 0 与 100 之间严格递增")
+            cuts.append(float(cut))
+        if cuts and groups != len(cuts) + 1:
+            raise ValueError("分组数须等于分位边界数加一")
+        object.__setattr__(self, "percentiles", tuple(cuts))
         min_cross_section = _integer(self.min_cross_section, "min_cross_section")
         if not 3 <= min_cross_section <= 100000:
             raise ValueError("min_cross_section must be between 3 and 100000")
-        if min_cross_section < groups:
-            raise ValueError("min_cross_section must be at least groups")
 
         object.__setattr__(self, "horizons", tuple(sorted(horizons)))
         object.__setattr__(self, "groups", groups)
@@ -267,4 +299,6 @@ class EvaluationConfig:
             "horizons": list(self.horizons),
             "groups": self.groups,
             "min_cross_section": self.min_cross_section,
+            **({"auto_max_groups": self.auto_max_groups} if self.auto_max_groups is not None else {}),
+            **({"percentiles": list(self.percentiles)} if self.percentiles else {}),
         }

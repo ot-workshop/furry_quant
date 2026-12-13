@@ -92,6 +92,12 @@ def run_experiment(
         manifest, counts, candidate_coverage = dynamic_preflight(
             config, plan, dynamic_request, expected_sha=expected_sha
         )
+    requested_evaluation = config.evaluation
+    if requested_evaluation.auto_max_groups is not None:
+        # Fixed pools have full coverage. Dynamic pools use only each candidate's
+        # first eligible training signal. Validation cannot change the cutoffs.
+        basis = min(row["train"].get("first_scored", row["train"]["min_scored"]) for row in candidate_coverage.values())
+        config = replace(config, evaluation=requested_evaluation.resolve_groups(basis))
     # Pin the physical immutable directory once: another download may advance
     # the managed root's latest pointer while this multi-run experiment executes.
     frozen_config = replace(config, data=replace(config.data, root=Path(manifest["snapshot_dir"])))
@@ -102,6 +108,8 @@ def run_experiment(
         "benchmark": config.backtest.benchmark or config.data.benchmark,
         "evaluation": config.evaluation.as_dict(),
     }
+    if requested_evaluation.auto_max_groups is not None:
+        shared["grouping"] = {"auto_max_groups": requested_evaluation.auto_max_groups, "training_basis": basis}
     shared["neutralization"] = config.neutralization.as_dict()
     if dynamic_request is not None:
         shared["universe_label"] = manifest.get("universe_label", "沪深300历史成分（动态股票池）")
@@ -165,6 +173,7 @@ def run_experiment(
                             **({"allocation": research.allocation} if research.allocation else {}),
                             "factors": candidate.factors.as_list(),
                             "backtest": asdict(research.backtest),
+                            "evaluation": research.evaluation.as_dict(),
                         }
                         completed = run_historical_research(
                             document,

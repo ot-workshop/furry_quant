@@ -184,5 +184,9 @@ def dynamic_preflight(config, plan, request, *, expected_sha=None, frozen_snapsh
                 label = {"train": "训练", "validation": "验证"}[period]
                 raise ValueError(f"候选方案 {candidate.id} 在{label}区间没有可用评分，请检查筛选条件与预热")
             coverage[candidate.id][period] = _coverage(eligible, declared)
+            if config.evaluation.auto_max_groups is not None and period == "train":
+                coverage[candidate.id][period]["first_scored"] = next(
+                    (n for n in eligible if n >= config.evaluation.min_cross_section), 0
+                )
         metadata = meta
     return metadata, counts, coverage

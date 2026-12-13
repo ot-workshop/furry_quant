@@ -141,6 +141,8 @@ export interface ResearchEvaluation {
   horizons: number[];
   groups: number;
   min_cross_section: number;
+  auto_max_groups?: number;
+  percentiles?: number[];
 }
 
 export interface SnapshotData {

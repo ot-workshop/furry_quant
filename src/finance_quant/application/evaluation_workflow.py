@@ -76,7 +76,7 @@ def evaluate_configured(
                     "data_version": manifest["id"],
                     "factor_run_id": factors["metadata"]["id"],
                     "factor_config": config.factors.as_list(),
-                    "evaluation": config.evaluation.as_dict(),
+                    "evaluation": result.pop("evaluation"),
                     "start": config.backtest.start,
                     "end": config.backtest.end,
                     "sample_size": int(market["instrument"].nunique()),

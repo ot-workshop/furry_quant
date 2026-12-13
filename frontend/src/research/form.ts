@@ -101,6 +101,9 @@ export interface FormState {
   impactCost: number;
   minCost: number;
   horizons: number[];
+  grouping: "auto" | "manual" | "percentile";
+  autoMaxGroups: number;
+  percentileText: string;
   groups: number;
   minCrossSection: number;
 }
@@ -499,6 +502,9 @@ export function defaultForm(options: ResearchOptions): FormState {
     end: dateOnly(defaults.backtest.end),
     ...backtestFields(defaults.backtest),
     horizons: defaults.evaluation.horizons,
+    grouping: "auto",
+    autoMaxGroups: defaults.evaluation.auto_max_groups ?? 10,
+    percentileText: "1, 5, 10, 20, 50",
     groups: defaults.evaluation.groups,
     minCrossSection: defaults.evaluation.min_cross_section,
   };
@@ -567,6 +573,15 @@ export function formFromRequest(
     end: dateOnly(request.backtest.end),
     ...backtestFields(request.backtest),
     horizons: request.evaluation.horizons,
+    grouping:
+      request.evaluation.auto_max_groups != null
+        ? "auto"
+        : request.evaluation.percentiles?.length
+          ? "percentile"
+          : "manual",
+    autoMaxGroups: request.evaluation.auto_max_groups ?? 10,
+    percentileText:
+      request.evaluation.percentiles?.join(", ") ?? "1, 5, 10, 20, 50",
     groups: request.evaluation.groups,
     minCrossSection: request.evaluation.min_cross_section,
   };
@@ -887,21 +902,91 @@ export function buildBacktest(
   };
 }
 
-export function buildEvaluation(form: FormState, errors: string[]) {
+export function parseHoldings(text: string) {
+  return [
+    ...new Set(
+      text
+        .trim()
+        .split(/[,，\s]+/)
+        .map(Number),
+    ),
+  ].sort((a, b) => a - b);
+}
+
+export function suggestedHoldings(
+  minimum: number,
+  maximum: number,
+  current: number,
+) {
+  const options = maximum <= 20 ? [1, 2, 3, 5, 10] : [5, 10, 20, 50, 100];
+  const sizes = options.filter((k) => k >= minimum && k <= maximum);
+  return [
+    ...new Set([
+      current,
+      ...sizes,
+      ...(sizes.length < 2 ? [minimum, maximum] : []),
+    ]),
+  ].sort((a, b) => a - b);
+}
+
+// The server resolves the final size from signal coverage, never from future labels.
+export function suggestedGroups(size: number, maximum: number) {
+  return Math.min(
+    maximum,
+    size < 100 ? 3 : size < 300 ? 5 : Math.max(10, Math.floor(size / 50)),
+  );
+}
+
+export function percentileCuts(text: string) {
+  return text
+    .trim()
+    .split(/[,，\s]+/)
+    .map(Number);
+}
+
+export function buildEvaluation(
+  form: FormState,
+  errors: string[],
+  size?: number,
+): ResearchRequest["evaluation"] {
   if (!form.horizons.length) errors.push("请至少填写一个评估持有期。");
   if (form.horizons.some((h) => !Number.isInteger(h) || h < 1 || h > 252))
     errors.push("评估持有期需为 1–252 的整数。");
-  if (!Number.isInteger(form.groups) || form.groups < 2 || form.groups > 10)
-    errors.push("分组数需为 2–10 的整数。");
+  const auto = form.grouping === "auto";
+  const cuts =
+    form.grouping === "percentile"
+      ? percentileCuts(form.percentileText)
+      : undefined;
   if (
-    !Number.isInteger(form.minCrossSection) ||
-    form.minCrossSection < Math.max(3, form.groups)
+    cuts &&
+    cuts.some(
+      (cut, i) =>
+        !Number.isFinite(cut) || cut <= (cuts[i - 1] ?? 0) || cut >= 100,
+    )
   )
-    errors.push("计算 IC 的最少股票数需不小于 3 且不少于分组数。");
+    errors.push("分位边界须在 0 与 100 之间，按从小到大填写且不能重复。");
+  if (
+    auto &&
+    (!Number.isSafeInteger(form.autoMaxGroups) || form.autoMaxGroups < 2)
+  )
+    errors.push("自动分组上限需为至少 2 的整数。");
+  const groups = auto ? 3 : cuts ? cuts.length + 1 : form.groups;
+  if (!Number.isSafeInteger(groups) || groups < 2)
+    errors.push("分组数需为至少 2 的整数。");
+  if (!auto && size && groups > size)
+    errors.push(`设置了 ${groups} 组，当前股票池仅有 ${size} 只股票。`);
+  if (
+    !Number.isSafeInteger(form.minCrossSection) ||
+    form.minCrossSection < 3 ||
+    form.minCrossSection > 100000
+  )
+    errors.push("最少股票数需为 3 到 100000 之间的整数。");
   return {
     horizons: [...new Set(form.horizons)].sort((a, b) => a - b),
-    groups: form.groups,
+    groups,
     min_cross_section: form.minCrossSection,
+    ...(auto ? { auto_max_groups: form.autoMaxGroups } : {}),
+    ...(cuts ? { percentiles: cuts } : {}),
   };
 }
 
@@ -1155,7 +1240,7 @@ export function buildRequest(
         " 起的区间，请使用自定义税费。",
     );
   const backtest = buildBacktest(form, errors);
-  const evaluation = buildEvaluation(form, errors);
+  const evaluation = buildEvaluation(form, errors, poolSize(form, options));
   checkDates(
     form,
     options,
@@ -1326,6 +1411,10 @@ export function mergeDraft(
     if (value !== undefined && typeof value === typeof base[key])
       (merged as unknown as Record<string, unknown>)[key] = value;
   }
+  if (draft.grouping == null && draft.groups != null)
+    merged.grouping = "manual";
+  if (!["auto", "manual", "percentile"].includes(merged.grouping))
+    merged.grouping = base.grouping;
   if (!merged.allocation?.rules || !merged.allocation?.limits)
     merged.allocation = base.allocation;
   if (Array.isArray(draft.factors)) {

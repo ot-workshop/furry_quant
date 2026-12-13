@@ -61,14 +61,15 @@ def formula_history(connection, entry_id) -> list[dict]:
         .where(discoveries.c.entry_id == entry_id)
         .order_by(discoveries.c.created_at, discoveries.c.idempotency_key)
     ).mappings()
-    origins: dict[str, list[dict]] = {}
+    origins: dict[tuple[int, str], list[dict]] = {}
     for record in rows:
         origin = json.loads(record["origin"])
-        group = origins.setdefault(origin["formula_id"], [])
+        group = origins.setdefault((record["revision"], origin["formula_id"]), [])
         if origin not in group:
             group.append(origin)
     for item in result:
-        extra = [o for o in origins.get(item["formula_id"], []) if o != _origin(item)]
+        key = (item["revision"], item["formula_id"])
+        extra = [o for o in origins.get(key, []) if o != _origin(item)]
         if extra:
             item["discoveries"] = extra
     return result

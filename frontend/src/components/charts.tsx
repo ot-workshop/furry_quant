@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Button, Typography } from "antd";
+import { Button, Flex, Pagination, Tag, Tooltip, Typography } from "antd";
 import * as echarts from "echarts/core";
 import { BarChart, LineChart } from "echarts/charts";
 import {
@@ -20,6 +20,8 @@ import type {
   EquityPoint,
   FactorDescriptor,
   FactorHistoryItem,
+  FactorGroupReturn,
+  EvaluationMethodology,
 } from "../types";
 import { factorLabel, formatNumber, formatPercent } from "../utils/format";
 
@@ -503,16 +505,43 @@ export function FactorHistoryChart({
   );
 }
 
-export function GroupReturnsChart({
-  groups,
-  reason,
-  onShowCoverage,
-}: {
-  groups: Array<{ group: number; mean_return: number | null }>;
-  /** A cause the stored diagnostics prove; null keeps the generic wording. */
+const GROUP_PAGE_SIZE = 10;
+
+interface GroupChartProps {
+  groups: FactorGroupReturn[];
   reason?: string | null;
   onShowCoverage?: () => void;
-}) {
+  monotonicity?: number | null;
+  grouping?: EvaluationMethodology["grouping"];
+}
+
+export function GroupReturnsChart(props: GroupChartProps) {
+  return <PagedGroupReturns key={props.groups.length} {...props} />;
+}
+
+function PagedGroupReturns({
+  groups: all,
+  reason,
+  onShowCoverage,
+  monotonicity,
+  grouping,
+}: GroupChartProps) {
+  const [page, setPage] = useState(() =>
+    Math.max(1, Math.ceil(all.length / GROUP_PAGE_SIZE)),
+  );
+  const start = (page - 1) * GROUP_PAGE_SIZE;
+  const groups = useMemo(
+    () => all.slice(start, start + GROUP_PAGE_SIZE),
+    [all, start],
+  );
+  const paged = all.length > GROUP_PAGE_SIZE;
+  const scale = useMemo(() => {
+    const data = all
+      .map((g) => g.mean_return)
+      .filter((v): v is number => v != null && Number.isFinite(v));
+    if (!paged || !data.length || data.every((v) => v === 0)) return {};
+    return { min: Math.min(0, ...data) * 1.1, max: Math.max(0, ...data) * 1.1 };
+  }, [all, paged]);
   const values = groups.map((row) =>
     typeof row.mean_return === "number" && Number.isFinite(row.mean_return)
       ? row.mean_return
@@ -522,6 +551,29 @@ export function GroupReturnsChart({
   const hasValues = values.some((value) => value !== null);
   return (
     <div className="chart-with-note">
+      <Flex
+        wrap
+        align="center"
+        justify="space-between"
+        gap={8}
+        style={{ marginTop: 8 }}
+      >
+        <Typography.Text type="secondary">
+          {grouping
+            ? `自动 · ${grouping.signal_date ? grouping.signal_date + " 可评分 " + grouping.basis + " 只" : "无达标截面"} · `
+            : ""}
+          共 {all.length} 组
+          {paged && ` · Q${groups[0].group}–Q${groups.at(-1)?.group}`}
+          {all[0]?.band && " · 从高分端起算"}
+        </Typography.Text>
+        {monotonicity !== undefined && (
+          <Tooltip title="组号与各组平均收益的 Spearman 秩相关。越接近 1，高分组收益越高。少于 3 组、存在空组或收益无差异时不计算。">
+            <Typography.Text>
+              单调性 {formatNumber(monotonicity, 3)}
+            </Typography.Text>
+          </Tooltip>
+        )}
+      </Flex>
       <Chart
         height={200}
         ariaLabel={
@@ -529,7 +581,7 @@ export function GroupReturnsChart({
             ? "因子分组平均收益"
             : "因子分组平均收益：暂无可展示的数据，缺失的组未按 0 显示"
         }
-        deps={[groups]}
+        deps={[groups, scale]}
         build={(p) => ({
           ...base(p),
           grid: { left: 8, right: 16, top: 16, bottom: 8, containLabel: true },
@@ -563,6 +615,7 @@ export function GroupReturnsChart({
           },
           yAxis: valueAxis(p, {
             scale: false,
+            ...scale,
             axisLabel: {
               color: p.muted,
               formatter: (v: number) => formatPercent(v, 1),
@@ -581,11 +634,39 @@ export function GroupReturnsChart({
           ],
         })}
       />
+      <Flex wrap gap={6}>
+        {groups.map((group) => (
+          <Tooltip
+            key={group.group}
+            title={`${group.observations} 个股票日，日均 ${group.dates ? formatNumber(group.observations / group.dates, 1) : "—"} 只`}
+          >
+            <Tag>
+              Q{group.group}
+              {group.band && " " + group.band}{" "}
+              {formatPercent(group.mean_return)} · {group.dates} 日
+            </Tag>
+          </Tooltip>
+        ))}
+      </Flex>
+      {paged && (
+        <Flex justify="end" style={{ marginTop: 12 }}>
+          <Pagination
+            size="small"
+            current={page}
+            pageSize={GROUP_PAGE_SIZE}
+            total={all.length}
+            showSizeChanger={false}
+            showLessItems
+            onChange={setPage}
+          />
+        </Flex>
+      )}
       {hasValues && missing === 0 ? null : (
         <Typography.Text type="secondary" className="chart-note">
           {hasValues
             ? `有 ${missing} 组缺少有效收益，未按 0 显示。`
-            : (reason ?? `共 ${groups.length} 组均无有效收益，未按 0 显示。`)}
+            : (reason ??
+              `${paged ? "本页" : "共"} ${groups.length} 组均无有效收益，未按 0 显示。`)}
           {!hasValues && reason && onShowCoverage ? (
             <>
               {" "}

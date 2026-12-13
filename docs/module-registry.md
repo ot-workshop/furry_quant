@@ -23,6 +23,9 @@
 | 调权日期与证据 | [`weight_schedule`](../src/finance_quant/research/dynamic_weights.py)、[`fit_weight_schedule`](../src/finance_quant/research/dynamic_weights.py) | 以执行日为边界，信号日前截止。严格留出再按留出前最后交易日封顶。滚动回放单独标注。 |
 | 固定股票池范围 | [`is_fixed_snapshot`](../src/finance_quant/data/execution_universe.py)、[`validate_snapshot_pool`](../src/finance_quant/data/execution_universe.py) | 普通研究、公式库、方案比较和 AlphaGPT 共同核对选股范围与交易规则。各业务保留其计算要求的最少股票数。 |
 | 公式入库与发现来源 | [`require_variable_expression`](../src/finance_quant/research/factor_expression.py)、[`revision_document`](../src/finance_quant/application/formula_library.py)、[`publish_revision`](../src/finance_quant/persistence/formula_library.py)、[`formula_history`](../src/finance_quant/persistence/formula_library.py) | 已有表达式复用活动版本。发现来源单独登记。训练候选由服务端读取并核对冻结身份，未入选者只能作为探索候选导入。 |
+| 公式版本研究档案 | [`formula_research`](../src/finance_quant/application/formula_research.py)、[`formula_evaluations`](../src/finance_quant/persistence/results.py)、[`formula_task_links`](../src/finance_quant/persistence/tasks.py)、[`visible_account_summaries`](../src/finance_quant/persistence/results.py)、[档案页面](../frontend/src/pages/FormulaResearchPage.tsx) | 关联已有版本、评估、任务及账户。原回测来源查询只支持从单一账户反查，档案按版本查找多次使用。评估图表复用原始结果，训练证据复用候选分析。 |
+| 分组收益 | [`EvaluationConfig`](../src/finance_quant/research/registry.py)、[评估引擎](../src/finance_quant/research/evaluation.py)、[共用评估表单](../frontend/src/research/sections/EvaluationSection.tsx)、[共用分组图](../frontend/src/components/charts.tsx) | 后端按信号日覆盖确定分组数。分段实验在训练段冻结。按组数单独检查分组样本，沿用原 IC、标签与同分处理。 |
+| 持股数对照 | [新建研究对照](../frontend/src/research/TopKComparison.tsx)、[研究任务客户端](../frontend/src/api/research.ts)、[回测读取](../frontend/src/api/client.ts) | 单笔研究只有一个持股数。按用户选择分别提交原研究任务，每个持股数沿用同一份配置和独立幂等键，结果按评分批次和回测编号核对。 |
 | 研究可用范围 | [`pool_capabilities`](../src/finance_quant/application/research_requests.py)、[`validate_allocation_scope`](../src/finance_quant/application/research_requests.py)、[`validate_expression_fields`](../src/finance_quant/application/research_requests.py) | 公式混选与提前调权分别判断。研究和方案比较共用交易、评估和参考版本检查。 |
 | 从回测恢复配置 | [`research_sources`](../src/finance_quant/application/mixed_research.py)、[表单还原](../frontend/src/research/form.ts)、[候选转研究](../frontend/src/research/trainingDraft.ts) | 按当前回测编号找原任务和实际方案分段。多条来源由用户选择。单因子验证从冻结名单带入。 |
 | 公式用于历史股票池 | [公式库入口](../frontend/src/pages/FormulaLibraryPage.tsx)、[研究表单](../frontend/src/pages/ResearchNewPage.tsx)、[`submit_mixed_research`](../src/finance_quant/application/mixed_research.py)、[`read_bound_factors`](../src/finance_quant/application/mixed_research.py)、[`prepare_warehouse`](../src/finance_quant/application/task_context.py)、[`load_research_input`](../src/finance_quant/application/historical_workflow.py) | 提交时核对公式和数据版本，执行时核对公开引用和私有表达式。三个研究入口共用历史行情、预热、调入调出及正式账户。 |
@@ -58,6 +61,7 @@
 ## 如何验收
 
 - 改动公式或交易口径时运行[快速与标准账户对照](../tests/test_alpha_lab_account_parity.py)和[训练回归](../tests/test_conditioned_alpha.py)。当前对照仅证明所测样例，历史复杂公式仍需单独复核。
+- 改动公式版本关联时运行[档案测试](../tests/integration/test_formula_research_postgres.py)，验证同式不同版本、不同费率的独立账户及已移除账户的可见性。
 - 改动股票池与已保存公式时运行[仓库公式对照](../tests/integration/test_warehouse_formulas_postgres.py)和[公式库跨页测试](../frontend/tests/test_formula_library_browser.py)。核对成分变化、停牌退出、财报可见时点、共同样本、固定与动态权重及扣费净值。
 - 改动训练到公式入库的任一步时运行[跨模块集成](../tests/integration/test_alpha_lab_workflow.py)。它使用隔离 PostgreSQL、CPU 小批训练和真实 Qlib，测试数据为合成行情。
 - 改动导航时运行[任务动作测试](../frontend/tests/task-actions.test.mjs)和[候选详情与回测浏览器测试](../frontend/tests/test_candidate_validation_navigation_browser.py)。具体环境见[测试指南](testing.md)。

@@ -99,6 +99,7 @@ def test_warehouse_bound_candidates_split_and_common_accounts(mixed, tmp_path, m
     _, document = warehouse_request(tmp_path, mode, request)
     if custom:
         document["data"]["codes"] = CODES
+        document["evaluation"] = {"horizons": [1], "auto_max_groups": 10}
     key = "saved_formula_" + source["id"].removeprefix("saved-formula-")
     factors = request["factors"]
     document["plan"]["candidates"] = [
@@ -130,6 +131,10 @@ def test_warehouse_bound_candidates_split_and_common_accounts(mixed, tmp_path, m
         assert set(result["shared_parameters"]["codes"]) == set(CODES)
     for row in result["rows"]:
         account = store.get("backtests", row["backtest_run_id"])
+        if custom:
+            diagnostic = store.get("evaluations", row["evaluation_run_id"])
+            assert diagnostic["metadata"]["evaluation"] == {"horizons": [1], "groups": 3, "min_cross_section": 3}
+            assert len(diagnostic["factors"]["composite"]["horizons"]["1"]["groups"]) == 3
         factors_run = store.get("factors", row["factor_run_id"])
         assert account["metadata"]["dataset_id"] == task["result"]["dataset_id"]
         assert account["metadata"]["factor_run_id"] == row["factor_run_id"]

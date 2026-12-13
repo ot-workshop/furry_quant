@@ -84,6 +84,65 @@ export interface CandidateValidationSource {
   task_id?: string;
 }
 
+export interface FormulaAccount {
+  id: string;
+  net: number | null;
+  turnover: number | null;
+  drawdown: number | null;
+  filled: boolean;
+}
+
+export interface FormulaEvaluation {
+  id: string;
+  factor_key: string;
+  factor_run_id: string;
+  single: boolean;
+  start: string;
+  end: string;
+  horizons: number[];
+  scope: string;
+  sample_size: number;
+  filtered: boolean;
+  data_version: string;
+  financial_version: string | null;
+  industry_version: string | null;
+  neutralized: boolean;
+  dataset_id: string | null;
+  uses: Array<{
+    task_id: string;
+    name: string;
+    candidate_id: string | null;
+    sample: string | null;
+    period: string | null;
+    account: FormulaAccount | null;
+  }>;
+}
+
+export interface FormulaResearch {
+  id: string;
+  revision: number;
+  formula_id: string;
+  fields: Array<{
+    field: string;
+    label: string;
+    unit: string;
+    source: "price" | "valuation" | "financial";
+  }>;
+  meaning: string;
+  unavailable: number;
+  evaluations: FormulaEvaluation[];
+  tasks: Array<{
+    id: string;
+    name: string;
+    status: string;
+    created_at: string;
+    experiment_id: string | null;
+  }>;
+  validations: Array<
+    FormulaAccount & { model_id: string; task_id: string | null }
+  >;
+}
+
 export type ArtifactFormulaSource = FormulaSource | CandidateValidationSource;
 
 export interface FormulaPreview {
@@ -242,6 +301,10 @@ export const formulaApi = {
     request<{ items: SavedFormula[] }>("/formulas", { signal }),
   syntax: (signal: AbortSignal) =>
     request<FormulaSyntax>("/formulas/syntax", { signal }),
+  research: (id: string, revision: number, signal: AbortSignal) =>
+    request<FormulaResearch>(`${entry(id)}/revisions/${revision}/research`, {
+      signal,
+    }),
   history: (id: string, signal: AbortSignal) =>
     request<{ versions: SavedFormula[] }>(entry(id), { signal }),
   health: (signal: AbortSignal) =>

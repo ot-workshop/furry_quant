@@ -366,7 +366,7 @@ def run_historical_research(
             "factor_run_id": factor_id,
             "factor_config": config.as_list(),
             "factor_definitions": factors["metadata"]["factor_definitions"],
-            "evaluation": evaluation.as_dict(),
+            "evaluation": result.pop("evaluation"),
             "start": backtest.start,
             "end": backtest.end,
             "sample_size": int(market.instrument.nunique()),

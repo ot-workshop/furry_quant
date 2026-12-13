@@ -28,7 +28,7 @@ ENTRY = "2025-03-10"
 FORMULA = {"name": "开盘动量", "expression": "open / lag(open, 1) - 1"}
 
 
-def publish_four_stocks(root, *, codes=CODES, identifier="mixed-four"):
+def publish_four_stocks(root, *, codes=CODES, identifier="mixed-four", slope_step=0.0):
     base, benchmark = sample_market()
     sessions = pd.bdate_range("2025-03-03", "2025-03-21")
     template = base.iloc[[0] * len(sessions)].reset_index(drop=True)
@@ -41,7 +41,7 @@ def publish_four_stocks(root, *, codes=CODES, identifier="mixed-four"):
         frame["name"] = code
         frame["pe_ttm"] = frame["pe"]
         close = [10.0] * 4 + [[10.40, 10.10, 10.30, 10.20][index]]
-        close.extend(10.0 + (0.02 + index * 0.007) * day for day in range(10))
+        close.extend(10.0 + (0.02 + index * 0.007 + slope_step * offset) * day for day in range(10))
         frame["close"] = close
         frame["open"] = close
         frame.loc[frame.date == SIGNAL, "open"] = [9.90, 10.35, 10.25, 10.15][index]

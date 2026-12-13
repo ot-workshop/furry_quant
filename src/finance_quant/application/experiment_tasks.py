@@ -135,7 +135,7 @@ def validate_experiment_submission_fields(document: dict, plan: ExperimentPlan) 
         raise ValueError("请选择数据集：固定股票池快照、沪深300历史成分或全市场行情仓库")
 
     backtest = BacktestConfig(**document["backtest"], start=plan.periods[0].start, end=plan.periods[-1].end)
-    _fields(document["evaluation"], (), ("horizons", "groups", "min_cross_section"), "因子评估")
+    _fields(document["evaluation"], (), tuple(EvaluationConfig.__dataclass_fields__), "因子评估")
     EvaluationConfig(**document["evaluation"])
     parse_neutralization(document.get("neutralization"))
     if backtest.initial_cash > 1e12:

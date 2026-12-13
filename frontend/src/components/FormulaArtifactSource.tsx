@@ -16,10 +16,12 @@ export function FormulaArtifactSource({
   source,
   evaluationId,
   runId,
+  horizon,
 }: {
   source: ArtifactFormulaSource;
   evaluationId?: string;
   runId?: string;
+  horizon?: string;
 }) {
   if (typeof source === "object" && source !== null) {
     if (
@@ -69,6 +71,8 @@ export function FormulaArtifactSource({
         <SavedFormulaArtifactSource
           source={source}
           evaluationId={evaluationId}
+          runId={runId}
+          horizon={horizon}
         />
       );
     }
@@ -79,9 +83,13 @@ export function FormulaArtifactSource({
 function SavedFormulaArtifactSource({
   source,
   evaluationId,
+  runId,
+  horizon,
 }: {
   source: FormulaSource;
   evaluationId?: string;
+  runId?: string;
+  horizon?: string;
 }) {
   const health = useApiResource(evaluationId ? formulaApi.health : null, [
     evaluationId,
@@ -111,6 +119,15 @@ function SavedFormulaArtifactSource({
       <Flex vertical gap={8}>
         <AppLink to={paths.formulas(source.id, source.revision)}>
           {source.name}（第 {source.revision} 版）
+        </AppLink>
+        <AppLink
+          to={paths.formulaResearch(source.id, source.revision, {
+            evaluation: evaluationId,
+            horizon,
+            account: runId,
+          })}
+        >
+          查看研究档案
         </AppLink>
         <code style={{ overflowWrap: "anywhere" }}>
           {expressionText(source.expression)}

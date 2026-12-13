@@ -588,6 +588,7 @@ export interface EvaluationConfig {
   horizons: number[];
   groups: number;
   min_cross_section: number;
+  percentiles?: number[];
 }
 
 export interface EvaluationMetadata {
@@ -625,6 +626,7 @@ export interface ICStats {
 }
 
 export interface FactorGroupReturn {
+  band?: string;
   group: number;
   mean_return: number | null;
   dates: number;
@@ -646,6 +648,7 @@ export interface FactorDailyDiagnostic {
 
 export interface FactorDiagnostic {
   summary: {
+    group_monotonicity?: number | null;
     ic: ICStats;
     rank_ic: ICStats;
     mean_high_minus_low: number | null;
@@ -705,6 +708,11 @@ export interface EvaluationCorrelations {
 }
 
 export interface EvaluationMethodology {
+  grouping?: {
+    auto_max_groups: number;
+    basis: number;
+    signal_date: string | null;
+  };
   ic_engine: string;
   label: string;
   signal_range: string;

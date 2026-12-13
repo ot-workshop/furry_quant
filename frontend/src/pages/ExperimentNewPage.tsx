@@ -549,7 +549,7 @@ function ExperimentForm({
             </ConfigProvider>
           </Card>
           <CostSection form={form} update={update} />
-          <EvaluationSection form={form} update={update} />
+          <EvaluationSection form={form} update={update} options={options} />
         </ExperimentParameters>
         <div className="aside-sticky">
           <Card title="检查">

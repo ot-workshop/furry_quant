@@ -161,7 +161,7 @@ def research_sources(store, run_id):
                 "name": saved["name"],
                 "data": execution["data"],
                 "backtest": _backtest_dict(BacktestConfig(**execution["backtest"])),
-                "evaluation": EvaluationConfig().as_dict(),
+                "evaluation": execution.get("evaluation", EvaluationConfig().as_dict()),
                 "factors": [
                     {
                         "name": MANUAL_FORMULA,

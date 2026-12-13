@@ -19,6 +19,7 @@ from finance_quant.application.formula_library import (
     submit_formula_task,
     validate_draft,
 )
+from finance_quant.application.formula_research import formula_research
 from finance_quant.application.formula_search import search_options, submit_search
 from finance_quant.application.research_requests import _fields
 from finance_quant.persistence.formula_library import active_formulas, formula_history, publish_revision
@@ -96,6 +97,18 @@ def formula_library_router(service, result_store, inference: FormulaDraftInferen
             raise HTTPException(404, "公式不存在") from None
         except SQLAlchemyError:
             raise HTTPException(503, "公式库暂不可读") from None
+
+    @router.get("/{entry_id}/revisions/{revision}/research")
+    def research(entry_id: str, revision: int):
+        try:
+            with require_engine().connect() as connection:
+                return formula_research(connection, entry_id, revision)
+        except FileNotFoundError as error:
+            raise HTTPException(404, str(error)) from None
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from None
+        except SQLAlchemyError:
+            raise HTTPException(503, "公式研究档案暂不可读") from None
 
     @router.post("/validate")
     async def validate(request: Request):
