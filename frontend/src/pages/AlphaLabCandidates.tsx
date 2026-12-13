@@ -44,12 +44,10 @@ import {
   backToFactorResearch,
   LabNavigation,
   portfolioUrl,
-} from "./AlphaLabTraining";
+} from "./AlphaLabNavigation";
 
-export const pct = (value: number | null | undefined) =>
-  value == null ? "—" : `${(100 * value).toFixed(2)}%`;
-export const score = (value: number | null | undefined) =>
-  value == null ? "—" : value.toFixed(3);
+import { pct, score } from "../utils/alphaLabFormat";
+
 const PAGE = 15;
 const runningValidation = (task?: LabTask | null) =>
   task?.status === "queued" || task?.status === "running";

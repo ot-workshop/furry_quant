@@ -1,6 +1,8 @@
 import type { FactorSelection } from "./factorSelection";
 import type {
   ResearchRequest,
+  Allocation,
+  ResearchFactor,
   Neutralization,
   ExperimentCandidateInput,
 } from "./research";
@@ -30,12 +32,8 @@ export interface ExperimentPeriod {
 export interface ExperimentCandidate {
   id: string;
   name: string;
-  factors: Array<{
-    name: string;
-    weight: number;
-    window: number | null;
-    id?: string;
-  }>;
+  factors: ResearchFactor[];
+  allocation?: Allocation;
 }
 
 export interface ExperimentPlan {

@@ -308,13 +308,15 @@ class PgTaskStore:
             is not None
         )
 
-    def find_experiment_replay(self, request, key):
+    def find_experiment_replay(self, request, key, *, connection=None):
         fingerprint = submission_fingerprint("experiment", request, key)
+        if connection is not None:
+            return self._find_replay(connection, key, fingerprint)
         with self.engine.connect() as connection:
             return self._find_replay(connection, key, fingerprint)
 
-    def create_experiment(self, request, execution, key, *, total):
-        return self._create("experiment", request, execution, key, total)
+    def create_experiment(self, request, execution, key, *, total, connection=None, submission=None):
+        return self._create("experiment", request, execution, key, total, connection=connection, submission=submission)
 
     def create_download(self, kind, request, execution, key, *, total=1, connection=None):
         if kind not in {"market_download", "financial_download", "industry_download", "data_update", "maintenance"}:

@@ -254,8 +254,19 @@ def test_dynamic_candidate_warmup_and_changed_queued_version_are_rejected(tmp_pa
 
 
 @pytest.mark.parametrize("mode", ["index_warehouse", "market_warehouse"])
-def test_later_prices_cannot_change_validation_selection_or_earlier_signals(tmp_path, mode):
+@pytest.mark.parametrize("adaptive", [False, True])
+def test_later_prices_cannot_change_validation_selection_or_earlier_signals(tmp_path, mode, adaptive):
     data, root, document = pool(tmp_path, mode, 5)
+    if adaptive:
+        for item, clock in zip(document["plan"]["candidates"], ("daily", "weekly"), strict=True):
+            item["factors"] = [
+                {"name": "momentum", "weight": 0.5, "window": 2},
+                {"name": "volatility", "weight": 0.5, "window": 2},
+            ]
+            item["allocation"] = {
+                "frequency": clock,
+                "rules": {"minimum_common_days": 2, "minimum_common_stocks": 2, "window_sessions": 6},
+            }
     runs = tmp_path / "runs"
     service = make_service(runs, data)
     client = TestClient(make_app(runs, data, service=service), base_url="http://127.0.0.1")
@@ -286,6 +297,16 @@ def test_later_prices_cannot_change_validation_selection_or_earlier_signals(tmp_
     after = execute("after-future-change")
     assert before["selection"]["candidate_id"] == after["selection"]["candidate_id"]
     assert before["selection"]["ranking"] == after["selection"]["ranking"]
+    if adaptive:
+        start = document["plan"]["periods"]["test"]["start"]
+
+        def test_schedule(result):
+            chosen = next(row for row in result["rows"] if row["period"] == "test")
+            return store.get("backtests", chosen["backtest_run_id"])["metadata"]["allocation"]["periods"]
+
+        initial = test_schedule(before)
+        assert initial == test_schedule(after)
+        assert initial and all(p["training_evidence_cutoff_at"][:10] < start for p in initial)
     old_rows = {(row["candidate_id"], row["period"]): row for row in before["rows"]}
     for row in after["rows"]:
         if row["period"] == "test":

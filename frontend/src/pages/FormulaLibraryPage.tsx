@@ -76,9 +76,7 @@ export default function FormulaLibraryPage({
     ? versions.find((entry) => String(entry.revision) === revision)
     : latest;
   const samples = (options.data?.snapshots ?? []).filter(
-    (snapshot) =>
-      snapshot.codes.length >= 2 &&
-      snapshot.codes.length <= options.data!.limits.max_codes,
+    (snapshot) => snapshot.codes.length >= 2 && snapshot.fixed_pool !== false,
   );
   const refresh = () => {
     history.reload();
@@ -568,7 +566,7 @@ function FormulaEditor({
           ) : null}
           {!sampleState.loading && !sampleState.error && !sample ? (
             <p className="formula-muted">
-              请先准备包含 2 至 50 只股票的受管固定快照。
+              请先准备包含至少 2 只股票的受管固定快照。
             </p>
           ) : null}
           <Flex gap={8} wrap className="formula-actions">

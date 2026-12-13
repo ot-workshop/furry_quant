@@ -22,7 +22,7 @@ import { shortId } from "../app/taskActions";
 import { useApiResource } from "../hooks/useApiResource";
 import AlphaModelResults from "./AlphaModelResults";
 import { AlphaRunStatus } from "./AlphaRunStatus";
-import { AlphaForm } from "./AlphaSearchPage";
+import { AlphaForm } from "./AlphaSearchForm";
 import { alphaReason } from "./AlphaSearchResults";
 import { AlphaWorkspaceNav } from "./AlphaWorkspace";
 

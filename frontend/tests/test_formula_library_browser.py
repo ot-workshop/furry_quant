@@ -256,6 +256,11 @@ def test_formula_library_primary_paths(engine, library, tmp_path, browser, width
         expect(expression).to_have_value(ORIGINAL["expression"])
         page.goto(saved_url)
 
+        # The latest revision and its samples load independently. Enabling preview
+        # between Shift+Tab and Tab would change the preceding keyboard stop.
+        expect(expression).to_have_value("rolling_mean(close, 2)")
+        expect(button(page, "试算")).to_be_enabled()
+        expect(button(page, "保存修改")).to_be_disabled()
         activate(page, button(page, "删除公式"), mobile)
         dialog = page.get_by_role("dialog", name="删除公式")
         expect(dialog).to_be_visible()
@@ -317,8 +322,11 @@ def test_formula_library_keyboard_focus_after_mutations(engine, library, tmp_pat
 
         def focus_at(selector):
             page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
-            active = page.evaluate("""selector => document.activeElement.matches(selector)
-                ? selector : document.activeElement.tagName""", selector)
+            active = page.evaluate(
+                """selector => document.activeElement.matches(selector)
+                ? selector : document.activeElement.tagName""",
+                selector,
+            )
             print(f"Expected focus {selector}, observed {active}")
             return active == selector
 

@@ -85,3 +85,30 @@ test("result presents both sample runs, differences and links to the matching da
 });
 
 after(()=>{dom.window.close();setTimeout(()=>process.exit(),200).unref();});
+
+
+test("fixed and dynamic versions of one factor set retain distinct policies in both comparisons", () => {
+  const state = form.defaultForm(config);
+  const allocation = {
+    frequency: "weekly",
+    holding_sessions: 3,
+    limits: { momentum: { minimum: 0.2, maximum: 0.7 }, value: { frequency: "monthly" } },
+    rules: { window_sessions: 30, minimum_common_days: 10, minimum_common_stocks: 2,
+      half_life: 10, static_share: 0.5, smoothing: 0.5, maximum_change: 0.05, maximum_weight: 1 },
+  };
+  const plans = [candidates[0], { ...candidates[0], id: "dynamic", allocation }];
+  const split = experiments.buildExperiment(state, config, plans, {validation:"2025-04-01", test:"2025-05-15"});
+  assert.ok(split.request,split.errors.join("\n"));
+  const [fixed, dynamic] = split.request.plan.candidates;
+  assert.equal("allocation" in fixed, false);
+  assert.deepEqual(dynamic.factors,fixed.factors);
+  assert.equal(dynamic.allocation.holdout_start,"2025-05-15");
+  assert.equal(dynamic.allocation.limits.value.frequency,"monthly");
+  assert.equal(dynamic.allocation.holding_sessions,3);
+  const paired = experiments.buildReturnComparison(state,config,plans,"base",true);
+  assert.ok(paired.request,paired.errors.join("\n"));
+  assert.equal("holdout_start" in paired.request.plan.candidates[1].allocation,false);
+  assert.equal(paired.request.plan.candidates[1].allocation.rules.maximum_change,0.05);
+  assert.equal("holdout_start" in allocation,false);
+  assert.equal(experiments.buildExperiment(state,config,[plans[1],{...plans[1],id:"repeat"}],{validation:"2025-04-01",test:"2025-05-15"}).request,null);
+});

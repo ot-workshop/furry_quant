@@ -20,7 +20,7 @@ export function comparisonAdvice(
     form.sourceMode === "snapshot"
       ? snapshotOf(options, form.snapshotId)
       : undefined;
-  const maxStocks = snapshot ? options.limits.max_codes : undefined;
+  const maxStocks = snapshot?.codes.length;
   const market =
     form.sourceMode === "market_warehouse"
       ? marketOption(options, form.marketWarehouseId)

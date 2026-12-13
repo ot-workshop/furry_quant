@@ -20,7 +20,6 @@ src/finance_quant/application/industry_download.py [arg-type] Argument 2 to "_pl
 src/finance_quant/application/market_download.py [attr-defined] "IncrementalFetcher" has no attribute "pause_file" | fetch.pause_file = self.root / "PAUSE"
 src/finance_quant/application/market_download.py [attr-defined] "IncrementalFetcher" has no attribute "pause_file" | if self.pause_file.exists():
 src/finance_quant/application/market_download.py [attr-defined] "IncrementalFetcher" has no attribute "validation_sha256" | fetch.validation_sha256 = validation_signature()
-src/finance_quant/application/monthly_weight_tasks.py [arg-type] Argument 2 to "registered_sample" has incompatible type "Any | None"; expected "str" | sample, pins = registered_sample(service.data_root, original.get("sample_id"))
 src/finance_quant/application/quote_quality.py [attr-defined] "CrosscheckError" has no attribute "validation_dates" | error.validation_dates = dates
 src/finance_quant/application/research_requests.py [union-attr] Item "None" of "Any | None" has no attribute "validate_range" | industry.validate_range(backtest.end)
 src/finance_quant/application/research_requests.py [union-attr] Item "None" of "Path | Any | None" has no attribute "resolve" | pins = {"mode": "index_warehouse", "warehouse_dir": str(root.resolve()), "manifest_sha256": digest}

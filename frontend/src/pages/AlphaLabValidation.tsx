@@ -15,7 +15,7 @@ import {
 import { useApiResource } from "../hooks/useApiResource";
 import { StoredBacktestCharts } from "../components/StoredBacktestCharts";
 import { TradesPanel } from "../components/backtest";
-import { backToFactorResearch, LabNavigation } from "./AlphaLabTraining";
+import { backToFactorResearch, LabNavigation } from "./AlphaLabNavigation";
 import { displayStatus, shortId } from "../app/taskActions";
 
 export function CandidateReport({

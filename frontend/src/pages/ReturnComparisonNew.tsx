@@ -12,7 +12,11 @@ import {
   Typography,
 } from "antd";
 import { CopyOutlined } from "@ant-design/icons";
-import type { ResearchOptions, ResearchRequest } from "../api/research";
+import type {
+  ResearchOptions,
+  ResearchRequest,
+  SavedResearchFormula,
+} from "../api/research";
 import {
   ExperimentParameters,
   ExperimentSubmission,
@@ -45,11 +49,13 @@ import {
 export default function ReturnComparisonNew({
   options,
   research = null,
+  formulas,
   active = true,
   sourceRefresh,
 }: {
   options: ResearchOptions;
   research?: ResearchRequest | null;
+  formulas?: SavedResearchFormula[];
   active?: boolean;
   sourceRefresh?: Pick<ApiState<unknown>, "reload" | "refreshing" | "error">;
 }) {
@@ -84,6 +90,7 @@ export default function ReturnComparisonNew({
           id: "base",
           name: "基准方案",
           factors: rows,
+          allocation: research?.allocation,
           neutralization: {
             mode: initial.neutralization,
             ...(initial.neutralization === "industry"
@@ -93,24 +100,36 @@ export default function ReturnComparisonNew({
         },
         {
           id: "control_1",
-          name: options.industry_data ? "行业处理对照" : alternative.label,
-          factors: options.industry_data
-            ? rows.map((row) => ({ ...row }))
-            : factorRows(
-                [
-                  {
-                    name: alternative.name,
-                    weight: 1,
-                    window: alternative.window,
-                  },
-                ],
-                options.factor_definitions,
-              ),
+          name: research?.allocation
+            ? "同因子固定权重"
+            : options.industry_data
+              ? "行业处理对照"
+              : alternative.label,
+          factors:
+            options.industry_data || research?.allocation
+              ? rows.map((row) => ({ ...row }))
+              : factorRows(
+                  [
+                    {
+                      name: alternative.name,
+                      weight: 1,
+                      window: alternative.window,
+                    },
+                  ],
+                  options.factor_definitions,
+                ),
           neutralization: {
             mode:
-              options.industry_data && initial.neutralization !== "industry"
+              !research?.allocation &&
+              options.industry_data &&
+              initial.neutralization !== "industry"
                 ? "industry"
-                : "off",
+                : research?.allocation
+                  ? initial.neutralization
+                  : "off",
+            ...(research?.allocation && initial.industryLevel !== "L1"
+              ? { industry_level: initial.industryLevel }
+              : {}),
           },
         },
       ];
@@ -130,8 +149,16 @@ export default function ReturnComparisonNew({
   const update = (patch: Partial<FormState>) =>
     setForm((value) => ({ ...value, ...patch }));
   const built = useMemo(
-    () => buildReturnComparison(form, options, candidates, baseline, common),
-    [form, options, candidates, baseline, common],
+    () =>
+      buildReturnComparison(
+        form,
+        options,
+        candidates,
+        baseline,
+        common,
+        formulas,
+      ),
+    [form, options, candidates, baseline, common, formulas],
   );
   const suggestion = useMemo(
     () =>
@@ -240,6 +267,7 @@ export default function ReturnComparisonNew({
                 <CandidateEditor
                   key={candidate.id}
                   value={candidate}
+                  formulas={formulas}
                   definitions={options.factor_definitions}
                   form={form}
                   options={options}

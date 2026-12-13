@@ -6,7 +6,6 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from finance_quant.application.dynamic_weight_tasks import submit_dynamic_weights
 from finance_quant.application.monthly_weights_sample import CODES, SAMPLE_END, SAMPLE_START, SNAPSHOT_LEAF
 from finance_quant.data.market import load_market
 from finance_quant.research.allocation import SectionAllocation
@@ -14,7 +13,7 @@ from finance_quant.research.market_factors import market_factors
 from finance_quant.research.registry import FactorConfig, FactorSpec
 from finance_quant.storage import ResultStore
 from support.fakes import make_app, make_service, run_claimed
-from support.monthly_weights_fixture import create_fixture, published_fixed_pool
+from support.monthly_weights_fixture import create_fixture, published_fixed_pool, queue_legacy_dynamic
 
 
 def test_dynamic_weight_accounts_follow_weights_and_fees(tmp_path):
@@ -44,7 +43,7 @@ def test_dynamic_weight_accounts_follow_weights_and_fees(tmp_path):
             }
             posted = client.post("/api/v1/research/tasks", json=payload, headers={"Idempotency-Key": key})
             assert posted.status_code == 422, posted.text
-            task_id = submit_dynamic_weights(service, payload, key)["id"]
+            task_id = queue_legacy_dynamic(service, payload, key)["id"]
             assert (
                 client.post("/api/v1/research/tasks", json=payload, headers={"Idempotency-Key": key}).json()["id"]
                 == task_id

@@ -91,7 +91,17 @@ def signal_history_start(sessions, start, window, required, data_start, earliest
 
 
 def load_snapshot_input(
-    root, start, end, lookback, *, filters, industry=None, codes=None, frozen_snapshot=None, weight_history=0
+    root,
+    start,
+    end,
+    lookback,
+    *,
+    filters,
+    industry=None,
+    codes=None,
+    frozen_snapshot=None,
+    weight_history=0,
+    weight_start=None,
 ):
     if frozen_snapshot is None:
         market, benchmark, calendar, manifest = load_market(Path(root))
@@ -115,6 +125,12 @@ def load_snapshot_input(
     sessions = pd.DatetimeIndex(calendar.loc[calendar.is_open, "date"])
     required = max(lookback, filters.amount_window - 1 if filters.min_avg_amount is not None else 0) + 1
     if weight_history:
+        if weight_start:
+            if weight_start not in sessions or sessions.get_loc(weight_start) < 2 or weight_start > start:
+                raise ValueError("调权起点须为不晚于账户首日且有两个前置交易日的交易日")
+            # A warm-up decision may precede the first score. Extend the lookback
+            # from the account start, keeping its own signal requirement unchanged.
+            weight_history += sessions.get_loc(start) - sessions.get_loc(weight_start)
         start = signal_history_start(sessions, start, weight_history, required, market.date.min(), manifest["start"])
     position = sessions.get_loc(pd.Timestamp(start))
     if position < required or sessions[position - required] < market.date.min():

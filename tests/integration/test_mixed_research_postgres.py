@@ -252,3 +252,111 @@ def test_published_snapshot_bounds_the_single_account_pool(mixed, tmp_path):
     assert task["status"] == "succeeded", task.get("error")
     history = store.get("factors", task["result"]["factor_run_id"])["history"]
     assert {r["instrument"] for r in history if r["date"] == SIGNAL} == {to_qlib(c) for c in codes}
+
+
+@pytest.mark.parametrize("paired", [False, True])
+def test_frozen_formula_and_dynamic_comparison_use_separate_native_accounts(mixed, tmp_path, paired):
+    client, _, store, execute, _, source, request = mixed
+    codes = [f"{600000 + i}.SH" for i in range(100)]
+    publish_four_stocks(tmp_path / "data", codes=codes, identifier="comparison-100")
+    request["data"].update(snapshot_id="comparison-100", codes=codes)
+    factors = request.pop("factors")
+    request["backtest"] = {"topk": 2, "n_drop": 1, "initial_cash": 100000}
+    formula_key = "saved_formula_" + source["id"].removeprefix("saved-formula-")
+    policy = {
+        "frequency": "daily",
+        "rules": {"window_sessions": 6, "minimum_common_days": 2, "maximum_change": 0.08, "minimum_common_stocks": 80},
+        "limits": {"momentum": {"minimum": 0.35, "maximum": 0.70}, formula_key: {"minimum": 0.30, "maximum": 0.65}},
+    }
+    candidates = [
+        {"id": "dynamic", "name": "动态", "factors": factors, "allocation": policy},
+        {"id": "static", "name": "固定", "factors": factors},
+    ]
+    request["plan"] = {
+        "candidates": candidates,
+        "periods": {
+            "development": {"start": ENTRY, "end": "2025-03-12"},
+            "validation": {"start": "2025-03-13", "end": "2025-03-17"},
+            "test": {"start": "2025-03-18", "end": "2025-03-21"},
+        },
+    }
+    if paired:
+        request["plan"].update(
+            comparison={"baseline_id": "static", "sample_mode": "common"},
+            periods={"analysis": {"start": ENTRY, "end": "2025-03-21"}},
+        )
+
+    def send(body, key="compare-frozen-100"):
+        return client.post("/api/v1/research/experiments", json=body, headers={"Idempotency-Key": key})
+
+    invalid = deepcopy(request)
+    invalid["plan"]["candidates"][0]["factors"][1]["expression"] = "close"
+    assert send(invalid, "inline-not-allowed").status_code == 422
+    invalid = deepcopy(request)
+    invalid["data"]["codes"][-1] = "600999.SH"
+    assert send(invalid, "out-of-pool").status_code == 422
+    created = ready(send(request), 202)
+    pinned = created["request"]["plan"]["candidates"][0]["factors"]
+    assert all("formula_version" not in spec for spec in pinned)
+    assert next(spec["saved_formula"] for spec in pinned if "saved_formula" in spec)["revision"] == 1
+    ready(post(client, f"/{source['id']}/edit", {**FORMULA, "expression": "close", "revision": 1}, "compare-edit"))
+    assert ready(send(request), 202)["id"] == created["id"]
+    assert send(request, "compare-stale-reference").status_code == 409
+    task = execute(created["id"])
+    assert task["status"] == "succeeded", (task.get("error"), task.get("failure"))
+    result = store.get("experiments", task["result"]["experiment_run_id"])
+    assert len(result["shared_parameters"]["codes"]) == 100
+    assert len(result["rows"]) == (4 if paired else 5)
+    if not paired:
+        tests = [row for row in result["rows"] if row["period"] == "test"]
+        assert len(tests) == 1 and tests[0]["candidate_id"] == result["selection"]["candidate_id"]
+    first_runs = {}
+    for row in result["rows"]:
+        account = store.get("backtests", row["backtest_run_id"])
+        assert row["factor_run_id"] == account["metadata"]["factor_run_id"]
+        assert account["trades"]
+        assert row["metrics"]["total_return"] == pytest.approx(account["equity"][-1]["equity"] - 1)
+        meta = store.get("factors", row["factor_run_id"], hydrate=False)["metadata"]
+        assert meta["factor_definitions"][formula_key]["saved_formula"]["expression"] == FORMULA["expression"]
+        if row["period"] in ("development", "analysis") and row.get("sample", "independent") == "independent":
+            first_runs[row["candidate_id"]] = row["backtest_run_id"]
+        if row["candidate_id"] == "static":
+            assert "allocation" not in account["metadata"]
+            continue
+        schedule = account["metadata"]["allocation"]["periods"]
+        assert len(schedule) == row["trading_days"]
+        assert all(0.30 <= d["weights"][formula_key] <= 0.65 for d in schedule)
+        if row["period"] == "test":
+            assert all(d["training_evidence_cutoff_at"][:10] < "2025-03-18" for d in schedule)
+        if paired and row["sample"] == "common":
+            assert any(d["valid_signal_days"] >= 2 for d in schedule)
+    assert len(set(first_runs.values())) == 2
+
+
+def test_formula_library_preview_and_research_accept_full_hundred_stock_snapshot(mixed, tmp_path):
+    client, _, store, execute, _, source, _ = mixed
+    codes = [f"{600000 + i}.SH" for i in range(100)]
+    publish_four_stocks(tmp_path / "data", codes=codes, identifier="library-100")
+    preview = ready(
+        post(client, "/preview", {"expression": FORMULA["expression"], "snapshot_id": "library-100"}, "large-preview"),
+        202,
+    )
+    task = execute(preview["id"])
+    assert task["status"] == "succeeded", task.get("error")
+    assert len(task["result"]["formula_preview"]["rows"]) > 0
+    run = ready(
+        post(
+            client,
+            f"/{source['id']}/run",
+            {"revision": 1, "snapshot_id": "library-100", "backtest": {"start": ENTRY, "end": "2025-03-21", "topk": 3}},
+            "large-library-run",
+        ),
+        202,
+    )
+    task = execute(run["id"])
+    assert task["status"] == "succeeded", task.get("error")
+    factors = store.get("factors", task["result"]["factor_run_id"])
+    assert {row["instrument"] for row in factors["history"] if row["date"] == SIGNAL} == {
+        to_qlib(code) for code in codes
+    }
+    assert store.get("backtests", task["result"]["backtest_run_id"])["trades"]

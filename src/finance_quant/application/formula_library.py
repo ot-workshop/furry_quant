@@ -15,7 +15,6 @@ from finance_quant.application.manual_formula import (
     replay_formula,
 )
 from finance_quant.application.research_requests import (
-    MAX_CODES,
     _fields,
     lookup_snapshot_meta,
     pin_displayed_financials,
@@ -29,6 +28,7 @@ from finance_quant.application.task_context import (
     register_snapshot_dataset,
 )
 from finance_quant.configuration import BacktestConfig, DataConfig, ResearchConfig
+from finance_quant.data.execution_universe import validate_snapshot_pool
 from finance_quant.data.market import load_frozen_snapshot
 from finance_quant.data.validation_config import CrosscheckConfig
 from finance_quant.persistence.formula_library import active_revision, publish_revision
@@ -149,10 +149,7 @@ def _snapshot(data_root, identifier) -> tuple[dict, dict]:
     if not isinstance(identifier, str) or not identifier or len(identifier) > 100:
         raise ValueError("请选择受管固定股票池")
     relative, manifest, digest = lookup_snapshot_meta(data_root, identifier)
-    if manifest.get("universe_type", "fixed_user_selection") != "fixed_user_selection":
-        raise ValueError("公式试算和研究使用受管固定股票池")
-    if not 2 <= len(manifest["codes"]) <= MAX_CODES:
-        raise ValueError(f"请选择包含 2 至 {MAX_CODES} 只股票的固定快照")
+    validate_snapshot_pool(manifest["codes"], manifest, fixed=True)
     return (
         {"mode": "snapshot", "snapshot_id": identifier, "codes": sorted(manifest["codes"])},
         {

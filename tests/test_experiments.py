@@ -11,8 +11,10 @@ from test_managed_data import Provider
 
 from finance_quant.application import experiment_inputs, experiment_tasks, research_requests, task_context, task_worker
 from finance_quant.application import experiment_workflow as workflow
+from finance_quant.application.monthly_weights_sample import CODES, SAMPLE_END, SAMPLE_START
 from finance_quant.configuration import BacktestConfig, DataConfig, ResearchConfig
 from finance_quant.data.financials import financial_root
+from finance_quant.data.market import load_market
 from finance_quant.persistence.market import MarketRepository
 from finance_quant.research.evaluation import forward_open_labels
 from finance_quant.research.experiments import (
@@ -30,6 +32,7 @@ from finance_quant.task_contracts import TaskConflict
 from support.fakes import make_app, make_service, run_claimed
 from support.financial import seed_earnings
 from support.fixed_pool import download_dataset, publish_fixture_snapshot
+from support.monthly_weights_fixture import published_fixed_pool
 
 
 def plan_document():
@@ -888,3 +891,57 @@ def test_web_experiment_task_validates_queues_runs_and_exposes_results(tmp_path)
     assert saved["selection"]["candidate_id"] == finished["result"]["selected_candidate"]
     assert len(saved["rows"]) == 5 and client.get("/api/v1/experiments").json()["total"] == 1
     assert all(client.get("/api/v1/backtests/" + row["backtest_run_id"]).status_code == 200 for row in saved["rows"])
+
+
+def test_same_factors_allow_distinct_weight_policies_and_protect_test_boundary(tmp_path):
+    leaf, manifest = published_fixed_pool(tmp_path, tmp_path / "data")
+    leaf = leaf.parent
+    _, _, calendar, _ = load_market(leaf)
+    dates = (
+        calendar.loc[calendar.is_open & calendar.date.between(SAMPLE_START, SAMPLE_END), "date"]
+        .dt.strftime("%Y-%m-%d")
+        .tolist()
+    )
+    config = ResearchConfig(
+        DataConfig(leaf, manifest["start"], manifest["end"], CODES),
+        BacktestConfig(SAMPLE_START, SAMPLE_END, topk=3),
+        tmp_path / "runs",
+        evaluation=EvaluationConfig(horizons=(1, 3)),
+    )
+    doc = plan_document()
+    doc["periods"] = {
+        name: {"start": dates[left], "end": dates[right]}
+        for name, left, right in [("development", 0, 12), ("validation", 13, 25), ("test", 26, -1)]
+    }
+    for index, candidate in enumerate(doc["candidates"]):
+        candidate["factors"] = [
+            {"name": "momentum", "window": 20, "weight": 0.5},
+            {"name": "volatility", "window": 10, "weight": 0.5},
+        ]
+        candidate["allocation"] = {
+            "frequency": ["weekly", "monthly"][index],
+            "rules": {"minimum_common_days": 20, "minimum_common_stocks": 8, "window_sessions": 126},
+        }
+    plan = ExperimentPlan.from_dict(doc)
+    assert ExperimentPlan.from_dict(plan.as_dict()) == plan
+    result = workflow.run_experiment(config, plan)
+    archive = ResultStore(config.runs_dir)
+    report = archive.get("experiments", result["run_id"])
+    assert len(report["rows"]) == 5
+    chosen = report["rows"][-1]
+    assert chosen["period"] == "test" and chosen["candidate_id"] == report["selection"]["candidate_id"]
+    account = archive.get("backtests", chosen["backtest_run_id"])
+    test = doc["periods"]["test"]["start"]
+    assert chosen["allocation"]["holdout_start"] == test
+    assert all(row["training_evidence_cutoff_at"][:10] < test for row in account["metadata"]["allocation"]["periods"])
+    assert any(
+        row["weights"] != row["previous_weights"]
+        for current in report["rows"]
+        for row in archive.get("backtests", current["backtest_run_id"])["metadata"]["allocation"]["periods"]
+    )
+    doc["candidates"][1]["allocation"]["holdout_start"] = dates[27]
+    with pytest.raises(ValueError, match="测试段"):
+        ExperimentPlan.from_dict(doc)
+    doc["candidates"][1]["allocation"] = doc["candidates"][0]["allocation"]
+    with pytest.raises(ValueError, match="完全相同"):
+        ExperimentPlan.from_dict(doc)

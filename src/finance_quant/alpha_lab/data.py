@@ -10,7 +10,7 @@ from finance_quant.alpha_lab.config import PRICE
 from finance_quant.application.alpha_search_queue import _config, available_formula_fields
 from finance_quant.application.research_requests import financial_summary, lookup_snapshot_meta
 from finance_quant.application.task_context import project_bound_snapshot, register_snapshot_dataset
-from finance_quant.data.execution_universe import validate_execution_universe
+from finance_quant.data.execution_universe import validate_snapshot_pool
 from finance_quant.data.financials import FinancialBinding, financial_root
 from finance_quant.data.market import snapshot_market_columns
 from finance_quant.research.allocation import execution_market as execution_market
@@ -22,12 +22,8 @@ from finance_quant.research.manual_formula import ExpressionVersion
 def pin(data_root, plan):
     data = plan.data
     relative, manifest, digest = lookup_snapshot_meta(data_root, data.snapshot_id)
-    if manifest.get("universe_type", "fixed_user_selection") != "fixed_user_selection":
-        raise ValueError("请选择固定股票池快照")
     codes = sorted(data.codes or manifest["codes"])
-    if len(codes) < max(2, plan.backtest.topk) or set(codes) - set(manifest["codes"]):
-        raise ValueError("股票池、Top K 或快照范围不相容")
-    validate_execution_universe(codes)
+    validate_snapshot_pool(codes, manifest, fixed=True, minimum=max(2, plan.backtest.topk))
     if set(data.fields) - FIELDS.keys():
         raise ValueError("词表包含未知字段")
     version = data.financial_version

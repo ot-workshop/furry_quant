@@ -16,9 +16,15 @@ from finance_quant.application.experiment_tasks import (
     validate_experiment_submission_fields,
     validate_selection_reference,
 )
-from finance_quant.application.mixed_research import has_saved_formulas, submit_mixed_research
+from finance_quant.application.mixed_research import (
+    has_saved_formulas,
+    submit_formula_experiment,
+    submit_mixed_research,
+)
 from finance_quant.application.monthly_weight_tasks import LABEL as MONTHLY_LABEL
 from finance_quant.application.research_requests import lookup_snapshot_meta, validate_request
+from finance_quant.configuration import _normalize_codes
+from finance_quant.data.execution_universe import validate_snapshot_pool
 from finance_quant.task_contracts import DYNAMIC_WEIGHT_MODE, MONTHLY_WEIGHT_MODE, TaskStore
 from finance_quant.task_contracts import TaskConflict as TaskConflict
 
@@ -56,9 +62,17 @@ class TaskService:
         if replay is not None:
             return replay
 
+        plan = document.get("plan") if isinstance(document, dict) else None
+        items = plan.get("candidates") if isinstance(plan, dict) else None
+        if isinstance(items, list) and any(has_saved_formulas(item) for item in items):
+            return submit_formula_experiment(self, document, key, self._prepare_experiment)
+        execution, total = self._prepare_experiment(document)
+        return self.store.create_experiment(document, execution, key, total=total)
+
+    def _prepare_experiment(self, document, bound=None):
         # Cheap checks only: the expensive validation runs in the worker's prepare stage,
         # so a comparison submission returns as soon as it is queued.
-        plan = validate_experiment_document(document)
+        plan = validate_experiment_document(document, bound_factors=bound)
         validate_experiment_submission_fields(document, plan)
         validate_selection_reference(document, plan)
         execution = {
@@ -71,6 +85,8 @@ class TaskService:
             relative_dir, manifest, manifest_sha256 = lookup_snapshot_meta(
                 self.data_root, document["data"]["snapshot_id"]
             )
+            if bound or "codes" in manifest:
+                validate_snapshot_pool(_normalize_codes(document["data"]["codes"]), manifest, fixed=bool(bound))
             execution.update(
                 snapshot_dir=relative_dir.as_posix(),
                 data_version=manifest["id"],
@@ -78,4 +94,4 @@ class TaskService:
                 manifest_sha256=manifest_sha256,
             )
         execution[REFERENCE_KEY] = capture_experiment_references(document, plan, self.data_root)
-        return self.store.create_experiment(document, execution, key, total=experiment_total(document))
+        return execution, experiment_total(document)

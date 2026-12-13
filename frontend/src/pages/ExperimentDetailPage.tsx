@@ -1,3 +1,4 @@
+import { allocationFrequency } from "../research/form";
 import { poolLabel } from "../utils/format";
 import ReturnComparisonDetail from "./ReturnComparisonDetail";
 import {
@@ -256,10 +257,13 @@ function ExperimentView({ result }: { result: ExperimentResult }) {
                     ) : null}
                   </Typography.Text>
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {candidate.allocation
+                      ? `动态权重 · ${allocationFrequency(candidate.allocation)} · 初始 `
+                      : "固定权重 · "}
                     {candidate.factors
                       .map(
                         (f) =>
-                          `${factorLabel(f.name)}${f.window ? `${f.window}日` : ""} ${formatPercent(f.weight, 0)}`,
+                          `${f.saved_formula?.name ?? factorLabel(f.name)}${f.window ? `${f.window}日` : ""} ${formatPercent(f.weight, 0)}`,
                       )
                       .join(" + ")}
                   </Typography.Text>

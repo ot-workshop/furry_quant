@@ -20,7 +20,9 @@ from finance_quant.research.report import evaluation_markdown
 from finance_quant.storage import ResultStore
 
 
-def evaluate_configured(config, *, result_store=None, frozen_snapshot=None, replay_recipe=None) -> dict:
+def evaluate_configured(
+    config, *, result_store=None, frozen_snapshot=None, replay_recipe=None, scoring_universe=None
+) -> dict:
     market, _, calendar, manifest = load_configured_snapshot(config, frozen_snapshot=frozen_snapshot)
     factors = publish_factor_run(
         market,
@@ -31,6 +33,7 @@ def evaluate_configured(config, *, result_store=None, frozen_snapshot=None, repl
         result_store=result_store,
         financials=config.financials,
         allocation=allocation_binding(config),
+        scoring_universe=scoring_universe,
         sessions=calendar.loc[calendar.is_open, "date"],
         frozen_snapshot=frozen_snapshot,
     )

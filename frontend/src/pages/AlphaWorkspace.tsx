@@ -29,7 +29,7 @@ import { useMediaQuery } from "../app/useMediaQuery";
 import { rollingHorizon } from "../evaluation/evaluationReports";
 import { useApiResource } from "../hooks/useApiResource";
 import { formatDateTime } from "../utils/format";
-import { ALPHA_MODES } from "./AlphaSearchPage";
+import { ALPHA_MODES } from "./alphaModes";
 
 export function AlphaWorkspaceNav({ active }: { active: "runs" | "models" }) {
   return (

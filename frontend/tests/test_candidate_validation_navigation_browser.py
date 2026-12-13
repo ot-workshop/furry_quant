@@ -562,4 +562,103 @@ def test_ordinary_allocation_form_submission_receipts_and_reuse(engine, browser,
         page.get_by_text("固定权重", exact=True).first.click()
         expect(step).to_have_count(0)
         expect(submit).to_be_enabled()
+
+        page.goto(f"{origin}/experiments/new?mode=comparison&from={task_id}")
+        expect(page.locator('input[value="同因子固定权重"]')).to_be_visible()
+        expect(step).to_have_value("5.00")
+        with page.expect_response(
+            lambda r: r.request.method == "POST" and r.url.endswith("/research/experiments")
+        ) as comparison:
+            page.get_by_role("button", name="运行收益对照").click()
+        posted = comparison.value
+        assert posted.status == 202, posted.text()
+        base, control = posted.request.post_data_json["plan"]["candidates"]
+        assert base["factors"] == control["factors"]
+        assert base["allocation"]["weight_start"] == earliest
+        assert "allocation" not in control
+        compare_id = posted.json()["id"]
+        assert queue.claim(worker_id="paired-browser-test") == compare_id
+        run_task(runs, data, compare_id, task_store=queue, result_store_factory=lambda *_: store, storage_root=tmp_path)
+        paired = queue.get(compare_id)
+        assert paired["status"] == "succeeded", paired.get("error")
+        comparison_id = paired["result"]["experiment_run_id"]
+        saved = store.get("experiments", comparison_id)
+        assert len(saved["rows"]) == 4
+        for item in saved["rows"]:
+            actual = store.get("backtests", item["backtest_run_id"])
+            if item["candidate_id"] == "base":
+                assert actual["metadata"]["allocation"]["periods"] == periods
+                assert actual["trades"] == account["trades"]
+                assert actual["equity"] == account["equity"]
+            else:
+                assert "allocation" not in actual["metadata"]
+        page.goto(f"{origin}/experiments/{comparison_id}")
+        expect(page.get_by_text("同因子固定权重", exact=False).first).to_be_visible()
         assert not errors
+
+
+def test_dynamic_split_submission_pins_formula_and_opens_matching_account(engine, browser, tmp_path):
+    data, runs = tmp_path / "data", tmp_path / "runs"
+    published_fixed_pool(tmp_path, data)
+    queue = PgTaskStore(runs, engine=engine)
+    store = PgResultStore(runs, engine=engine, storage_root=tmp_path)
+    with (
+        serve(engine, tmp_path, data_root=data) as origin,
+        browser.new_context(viewport={"width": 1520, "height": 1080}) as ctx,
+    ):
+        response = ctx.request.post(
+            f"{origin}/api/v1/formulas",
+            data={"name": "比较用动量", "expression": "close / lag(close, 3) - 1"},
+            headers={"Idempotency-Key": "split-browser-formula", "Origin": origin},
+        )
+        assert response.status == 201, response.text()
+        entry = response.json()
+        page = ctx.new_page()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(f"{origin}/experiments/new")
+        for label, day in (("验证段开始", "2024-11-26"), ("测试段开始", SAMPLE_START)):
+            picker = page.get_by_label(label, exact=True)
+            picker.fill(day)
+            picker.press("Enter")
+            expect(picker).to_have_value(day)
+        select = page.locator('input[aria-label="选择因子"]').first
+        select.click()
+        select.fill("比较用动量")
+        page.locator(".ant-select-dropdown:visible").get_by_text("比较用动量 · 第 1 版", exact=True).click()
+        select.press("Escape")
+        page.get_by_role("button", name="设为等权").first.click()
+        page.get_by_text("动态权重", exact=True).first.click()
+        period = page.get_by_role("spinbutton", name="收益标签持有期").first
+        period.fill("3")
+        period.press("Tab")
+        button = page.get_by_role("button", name="提交方案比较")
+        expect(button).to_be_enabled()
+        with page.expect_response(
+            lambda r: r.request.method == "POST" and r.url.endswith("/research/experiments")
+        ) as posted:
+            button.click()
+        reply = posted.value
+        assert reply.status == 202, reply.text()
+        task_id = reply.json()["id"]
+        chosen = reply.request.post_data_json["plan"]["candidates"]
+        assert chosen[0]["allocation"]["holdout_start"] == SAMPLE_START
+        assert chosen[0]["allocation"]["holding_sessions"] == 3
+        assert "allocation" not in chosen[1]
+        ref = next(item["saved_formula"] for item in chosen[0]["factors"] if "saved_formula" in item)
+        assert ref == {"id": entry["id"], "revision": 1, "formula_id": entry["formula_id"]}
+        assert queue.claim(worker_id="split-browser-test") == task_id
+        run_task(runs, data, task_id, task_store=queue, result_store_factory=lambda *_: store, storage_root=tmp_path)
+        task = queue.get(task_id)
+        assert task["status"] == "succeeded", task.get("error")
+        run_id = task["result"]["experiment_run_id"]
+        report = store.get("experiments", run_id)
+        assert len(report["rows"]) == 5
+        row = next(r for r in report["rows"] if r["candidate_id"] == chosen[0]["id"] and r["period"] == "validation")
+        ledger = store.get("backtests", row["backtest_run_id"])
+        assert ledger["trades"] and ledger["metadata"]["allocation"]["policy"]["holding_sessions"] == 3
+        page.goto(f"{origin}/experiments/{run_id}")
+        expect(page.get_by_text("比较用动量", exact=False).first).to_be_visible()
+        page.locator(f'a[href="/backtests/{row["backtest_run_id"]}"]').first.click()
+        expect(page.get_by_role("img", name="各期因子权重")).to_be_visible()
+        assert not errors, errors

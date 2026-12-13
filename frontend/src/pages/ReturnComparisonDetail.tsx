@@ -1,3 +1,4 @@
+import { allocationFrequency } from "../research/form";
 import {
   Alert,
   Button,
@@ -379,10 +380,13 @@ export default function ReturnComparisonDetail({
                 </Typography.Text>
               </div>
               <div>
+                {c.allocation
+                  ? `动态权重 · ${allocationFrequency(c.allocation)} · 初始 `
+                  : "固定权重 · "}
                 {c.factors
                   .map(
                     (f) =>
-                      `${factorLabel(f.name)}${f.id ? ` · ${f.id}` : ""}${f.window ? `（${f.window}日${f.skip ? `，剔除最近${f.skip}日` : ""}${f.baseline_window ? `，基准${f.baseline_window}日` : ""}）` : ""} ${formatPercent(f.weight, 0)}${f.missing_policy ? ` · ${MISSING_POLICY_LABELS[f.missing_policy]}` : ""}`,
+                      `${f.saved_formula?.name ?? factorLabel(f.name)}${f.id && !f.saved_formula ? ` · ${f.id}` : ""}${f.window ? `（${f.window}日${f.skip ? `，剔除最近${f.skip}日` : ""}${f.baseline_window ? `，基准${f.baseline_window}日` : ""}）` : ""} ${formatPercent(f.weight, 0)}${f.missing_policy ? ` · ${MISSING_POLICY_LABELS[f.missing_policy]}` : ""}`,
                   )
                   .join("；")}
               </div>

@@ -27,7 +27,7 @@ from finance_quant.application.research_readiness import validate_score_coverage
 from finance_quant.checksums import file_sha256, sha256_bytes, sha256_text
 from finance_quant.configuration import BacktestConfig, DataConfig, ResearchConfig
 from finance_quant.data.benchmarks import benchmark_options
-from finance_quant.data.execution_universe import validate_execution_universe
+from finance_quant.data.execution_universe import is_fixed_snapshot, validate_execution_universe, validate_snapshot_pool
 from finance_quant.data.financials import FinancialBinding, FinancialStore, covered_codes, financial_root
 from finance_quant.data.historical_warehouse import warehouse_header, warehouse_option
 from finance_quant.data.industries import optional_industries
@@ -60,7 +60,6 @@ from finance_quant.research.registry import EvaluationConfig, FactorConfig, Fact
 from finance_quant.research.universe import UniverseFilters
 from finance_quant.task_contracts import FinancialVersionChanged
 
-MAX_CODES = 50
 BENCHMARKS = [
     {"code": "000300.SH", "name": "沪深300"},
     {"code": "000905.SH", "name": "中证500"},
@@ -307,6 +306,7 @@ def research_options(
                 .tolist(),
                 "benchmark": manifest.get("benchmark", "000300.SH"),
                 "is_subset": "projection" in manifest,
+                "fixed_pool": is_fixed_snapshot(manifest),
                 "is_synthetic": manifest.get("is_synthetic") is True
                 and manifest.get("universe_type") == "fixed_user_selection",
                 "codes": codes,
@@ -413,7 +413,7 @@ def research_options(
             "evaluation": evaluation.as_dict(),
             **({"neutralization": neutralization.as_dict()} if neutralization.as_dict() != {"mode": "off"} else {}),
         },
-        "limits": {"max_codes": MAX_CODES, "max_queued_tasks": 20},
+        "limits": {"max_codes": max((len(item["codes"]) for item in snapshots), default=0), "max_queued_tasks": 20},
     }
 
 
@@ -619,8 +619,7 @@ def validate_request(
         manifest.get("benchmark", "000300.SH"),
         CrosscheckConfig(manifest.get("cross_validation", {}).get("mode", "off")),
     )
-    if not set(data.codes).issubset(manifest["codes"]):
-        raise ValueError("所选股票不在该快照中；请先在数据管理中下载包含这些股票的行情")
+    validate_snapshot_pool(data.codes, manifest)
     execution = {
         "mode": "snapshot",
         "snapshot_dir": str(data.root),
@@ -629,9 +628,6 @@ def validate_request(
         **({"financials": binding.as_dict()} if binding else {}),
     }
     normalized_data = {"mode": "snapshot", "snapshot_id": identifier, "codes": sorted(data.codes)}
-    # A single account is bounded by its verified snapshot. Multi-account
-    # experiments and forward registrations enforce their own limits.
-    validate_execution_universe(data.codes)
     if backtest.initial_cash > 1e12:
         raise ValueError("初始资金不能超过一万亿元")
     require_financial_coverage(binding, list(data.codes), factors)

@@ -48,6 +48,21 @@ def allocation_binding(config):
     return {"start": config.backtest.start, "end": config.backtest.end, "policy": config.allocation}
 
 
+def fixed_signal_visibility(market, manifest, sessions, config):
+    """Check explicit quote availability for both sample intersection and full ranking."""
+    if not any(name in market for name in ("close_available_at", "adjustment_available_at")):
+        return None
+    evidence, statuses = market_evidence(execution_market(market, manifest))
+    return signal_visibility(
+        market.instrument.unique(),
+        pd.DatetimeIndex(sessions if sessions is not None else sorted(market.date.unique())),
+        config,
+        evidence,
+        statuses,
+        include_suspended=True,
+    )
+
+
 def publish_factor_run(
     market,
     manifest: dict,
@@ -59,6 +74,7 @@ def publish_factor_run(
     allocation=None,
     on_progress=None,
     coverage_for=None,
+    scoring_universe=None,
     sessions=None,
     financials: FinancialBinding | None = None,
     frozen_snapshot: FrozenMarketSnapshot | None = None,
@@ -77,6 +93,8 @@ def publish_factor_run(
         **({"allocation": allocation} if allocation else {}),
         **financial_provenance(financials, config),
     }
+    if scoring_universe is not None:
+        provenance["scoring_sample"] = {"policy": "signal_date_common_v1", "sha256": fingerprint(scoring_universe)}
     if industry:
         provenance["industry_version"] = industry.manifest["id"]
     if frozen_snapshot is not None:
@@ -94,23 +112,14 @@ def publish_factor_run(
                 if coverage_for is not None:
                     validate_score_coverage(coverage_for, sessions, existing["metadata"])
                 return existing
-            visible = None
-            if not allocation and any(name in market for name in ("close_available_at", "adjustment_available_at")):
-                evidence, statuses = market_evidence(execution_market(market, manifest))
-                visible = signal_visibility(
-                    market.instrument.unique(),
-                    pd.DatetimeIndex(sessions if sessions is not None else sorted(market.date.unique())),
-                    config,
-                    evidence,
-                    statuses,
-                    include_suspended=True,
-                )
+            visible = None if allocation else fixed_signal_visibility(market, manifest, sessions, config)
             result = market_factors(
                 market,
                 manifest["id"],
                 config,
                 neutralization=neutralization,
                 visible=visible,
+                scoring_universe=scoring_universe,
                 on_progress=on_progress,
                 allocation=SectionAllocation(market, sessions, config, allocation, manifest, on_progress=on_progress)
                 if allocation

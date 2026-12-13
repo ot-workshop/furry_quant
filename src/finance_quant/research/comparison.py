@@ -1,5 +1,6 @@
 """Explicit retrospective controls; return differences are not causal alpha attribution."""
 
+import json
 from dataclasses import dataclass
 
 
@@ -70,4 +71,7 @@ def comparison_markdown(result):
             f"- {names[row['candidate_id']]} / {row['sample']}：回测 `{row['backtest_run_id']}`；因子 `{row['factor_run_id']}`；评估 `{row['evaluation_run_id']}`。"
         )
     lines += ["", "## 对照口径", "", *[f"- {note}" for note in result["limitations"]], ""]
+    for candidate in result["plan"]["candidates"]:
+        if candidate.get("allocation"):
+            lines.append(f"- {candidate['name']} 动态权重 `{json.dumps(candidate['allocation'], ensure_ascii=False)}`")
     return "\n".join(lines)

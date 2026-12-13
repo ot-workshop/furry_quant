@@ -1,8 +1,7 @@
-"""Submit, execute and publish the configurable dynamic-weight comparison."""
+"""Compatibility worker and read model for previously queued dynamic comparisons."""
 
 from __future__ import annotations
 
-import json
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,27 +11,17 @@ import pandas as pd
 
 from finance_quant.application.mixed_research import (
     BOUND_FACTORS,
-    _active_binding,
-    _bind_factors,
-    has_saved_formulas,
     read_bound_factors,
 )
 from finance_quant.application.monthly_weights import _month_metrics, execute_weight_variants
 from finance_quant.application.research_readiness import validate_warmup
 from finance_quant.application.research_requests import (
-    MAX_CODES,
     builtin_factor,
-    lookup_snapshot_meta,
-    pin_displayed_financials,
-    require_financial_coverage,
 )
 from finance_quant.application.task_context import financial_binding, prepare_bound_snapshot
 from finance_quant.checksums import canonical_json_sha256
-from finance_quant.configuration import BacktestConfig, DataConfig
-from finance_quant.data.execution_universe import validate_execution_universe
+from finance_quant.configuration import BacktestConfig
 from finance_quant.data.symbols import to_qlib
-from finance_quant.persistence.maintenance import MaintenanceBusy, write_gate
-from finance_quant.persistence.tasks import PgTaskStore, lock_submissions
 from finance_quant.provenance import source_provenance
 from finance_quant.research.dynamic_weights import (
     AVAILABILITY_POLICY,
@@ -42,151 +31,12 @@ from finance_quant.research.dynamic_weights import (
     train_schedule,
 )
 from finance_quant.research.execution_policy import rebalance_dates
-from finance_quant.research.factor_library import describe_spec, uses_financials
+from finance_quant.research.factor_library import describe_spec
 from finance_quant.research.fundamentals import financial_provenance, fundamentals_for
 from finance_quant.research.monthly_weights import build_test_signals, top_codes
 from finance_quant.research.registry import FactorConfig
-from finance_quant.task_contracts import DYNAMIC_WEIGHT_MODE, TaskConflict
 
 LABELS = {"equal": "等权", "static": "静态权重", "dynamic": "动态权重"}
-
-
-def _inputs(document, bound_factors=None):
-    data = document.get("data")
-    if not isinstance(data, dict) or set(data) != {"mode", "snapshot_id", "codes"} or data["mode"] != "snapshot":
-        raise ValueError("动态权重对照使用冻结的自选股票快照")
-    if not isinstance(data["snapshot_id"], str) or not isinstance(data["codes"], list):
-        raise ValueError("请选择行情快照与股票")
-    name = document.get("name")
-    if not isinstance(name, str) or not name.strip() or len(name) > 80 or any(ord(char) < 32 for char in name):
-        raise ValueError("研究名称须为 1 至 80 个字符，不含换行")
-    if set(document) - {
-        "name",
-        "data",
-        "weight_mode",
-        "backtest",
-        "factors",
-        "rules",
-        "holding_sessions",
-        "holdout_start",
-        "financial_version",
-    }:
-        raise ValueError("动态权重对照请求包含未知参数")
-    backtest = document.get("backtest")
-    if (
-        not isinstance(backtest, dict)
-        or not {"start", "end"} <= backtest.keys()
-        or backtest.keys() - BacktestConfig.__dataclass_fields__.keys()
-    ):
-        raise ValueError("回测参数不完整或包含未知字段")
-    factor_values = document.get("factors")
-    if not isinstance(factor_values, list):
-        raise ValueError("请选择因子并分配静态权重")
-    factors = bound_factors or FactorConfig(tuple(builtin_factor(item) for item in factor_values))
-    rules = WeightRules.parse(document.get("rules", {}), factors.weights)
-    horizon = document.get("holding_sessions", 1)
-    if type(horizon) is not int or not 1 <= horizon <= 252:
-        raise ValueError("标签持有期须为 1 至 252 个交易日")
-    holdout = document.get("holdout_start")
-    if holdout is not None:
-        holdout = _date(holdout)
-    return data, BacktestConfig(**backtest), factors, rules, horizon, holdout
-
-
-def _date(value):
-    if not isinstance(value, str):
-        raise ValueError("留出起点须为 YYYY-MM-DD 日期")
-    try:
-        date = pd.Timestamp(value)
-    except ValueError:
-        raise ValueError("留出起点须为 YYYY-MM-DD 日期") from None
-    if pd.isna(date) or value != date.strftime("%Y-%m-%d"):
-        raise ValueError("留出起点须为 YYYY-MM-DD 日期")
-    return value
-
-
-def submit_dynamic_weights(service, document, key):
-    replay = service.store.find_research_replay(document, key)
-    if replay is not None:
-        return replay
-    if not has_saved_formulas(document):
-        return service.store.create(document, _prepare(service, document), key)
-    if not isinstance(service.store, PgTaskStore):
-        raise RuntimeError("已保存公式的动态权重研究需要 PostgreSQL")
-    try:
-        with write_gate(service.store.engine) as connection:
-            with connection.begin():
-                replay = service.store.find_research_replay(document, key, connection=connection)
-                if replay is not None:
-                    return replay
-                factors, references = _bind_factors(connection, document["factors"])
-            execution = _prepare(service, document, bound_factors=factors)
-            with connection.begin():
-                lock_submissions(connection)
-                replay = service.store.find_research_replay(document, key, connection=connection)
-                if replay is not None:
-                    return replay
-                for identifier, revision in references.items():
-                    _active_binding(connection, identifier, revision)
-                selected = factors.as_list()
-                for spec in selected:
-                    if "saved_formula" in spec:
-                        del spec["formula_version"]
-                request = {**document, "factors": selected}
-                return service.store.create(request, execution, key, connection=connection, submission=document)
-    except MaintenanceBusy as error:
-        raise TaskConflict(str(error)) from None
-
-
-def _prepare(service, document, *, bound_factors=None):
-    data, backtest, factors, rules, horizon, holdout = _inputs(document, bound_factors)
-    relative, manifest, digest = lookup_snapshot_meta(service.data_root, data["snapshot_id"])
-    if manifest.get("is_synthetic") is not True or manifest.get("universe_type") != "fixed_user_selection":
-        raise ValueError("当前动态权重对照使用已冻结的合成固定股票池")
-    pool = DataConfig(
-        service.data_root / relative, manifest["start"], manifest["end"], data["codes"], manifest["benchmark"]
-    )
-    if not set(pool.codes) <= set(manifest["codes"]) or not 2 <= len(pool.codes) <= MAX_CODES:
-        raise ValueError(f"须选该快照内 2 至 {MAX_CODES} 只股票")
-    validate_execution_universe(pool.codes)
-    if backtest.benchmark not in (None, pool.benchmark):
-        raise ValueError("三组使用同一个快照基准")
-    if backtest.topk > len(pool.codes) or backtest.initial_cash > 1e12:
-        raise ValueError("持股数不能超过股票池，资金不超过一万亿元")
-    if (
-        not pd.Timestamp(pool.start).strftime("%Y-%m-%d")
-        <= backtest.start
-        < backtest.end
-        <= pd.Timestamp(pool.end).strftime("%Y-%m-%d")
-    ):
-        raise ValueError("回测起止日期须在快照范围内，且至少包含两个交易日")
-    if holdout is not None and not backtest.start < holdout <= backtest.end:
-        raise ValueError("留出起点须晚于回测开始且位于回测区间")
-    binding = None
-    if uses_financials(factors):
-        if "financial_version" not in document:
-            raise ValueError("请确认表单显示的财务版本后提交")
-        binding = pin_displayed_financials(factors, service.data_root, document["financial_version"])
-    require_financial_coverage(binding, pool.codes, factors)
-    execution = {
-        "mode": DYNAMIC_WEIGHT_MODE,
-        "snapshot_dir": relative.as_posix(),
-        "data_version": manifest["id"],
-        "files": manifest["files"],
-        "manifest_sha256": digest,
-        "codes": sorted(pool.codes),
-        "backtest": asdict(backtest),
-        **(
-            {BOUND_FACTORS: json.dumps(factors.as_list(), ensure_ascii=False, allow_nan=False)}
-            if bound_factors is not None
-            else {"factors": factors.as_list()}
-        ),
-        "rules": asdict(rules),
-        "holding_sessions": horizon,
-        "holdout_start": holdout,
-        **({"financials": binding.as_dict()} if binding else {}),
-    }
-    return execution
 
 
 def _days(calendar, market, start, end):

@@ -24,6 +24,7 @@ from finance_quant.data.snapshot_sources import (
 from finance_quant.data.symbols import to_qlib
 from finance_quant.integrations.qlib_runner import run_qlib
 from finance_quant.provenance import source_provenance
+from finance_quant.research.allocation import account_allocation
 from finance_quant.research.execution_policy import EXECUTION_FIELDS
 from finance_quant.research.fundamentals import financial_provenance
 from finance_quant.research.industry_exposure import attach_industry_exposure
@@ -102,6 +103,7 @@ def _run_real_execution(
     portfolio_source: PortfolioSource | None = None,
     coverage_for=None,
     on_progress=None,
+    scoring_universe=None,
     risk_free_rate: float = RISK_FREE_RATE,
 ) -> dict:
     """Parameters come from a validated :class:`BacktestConfig`; there are no hidden defaults."""
@@ -130,6 +132,7 @@ def _run_real_execution(
         allocation=allocation,
         coverage_for=coverage_for,
         on_progress=on_progress,
+        scoring_universe=scoring_universe,
         sessions=sessions,
         frozen_snapshot=frozen_snapshot,
     )
@@ -241,18 +244,7 @@ def _run_real_execution(
             evidence_policy=portfolio_source.evidence_policy,
         )
     if allocation:
-        history = factors["metadata"]["allocation"]
-        # Factor history includes warm-up. Account periods begin at the first actual execution.
-        periods = history["periods"]
-        result["metadata"]["allocation"] = {
-            **history,
-            "periods": [
-                {**row, "first_execution": max(start, row["first_execution"])}
-                for row in periods
-                if row["last_execution"] >= start
-            ],
-            "warmup_periods": [row for row in periods if row["last_execution"] < start],
-        }
+        result["metadata"]["allocation"] = account_allocation(factors["metadata"]["allocation"], start)
     if formula_source is not None:
         result["metadata"]["formula_source"] = formula_source
     if manifest.get("cross_validation"):
@@ -331,6 +323,7 @@ def run_configured(
     formula_source: dict | None = None,
     portfolio_source: PortfolioSource | None = None,
     on_progress=None,
+    scoring_universe=None,
     risk_free_rate: float = RISK_FREE_RATE,
 ) -> dict:
     """A config must match the frozen data selection, including the scoring universe."""
@@ -350,5 +343,6 @@ def run_configured(
         portfolio_source=portfolio_source,
         coverage_for=config.backtest if portfolio_source or config.allocation else None,
         on_progress=on_progress,
+        scoring_universe=scoring_universe,
         risk_free_rate=risk_free_rate,
     )

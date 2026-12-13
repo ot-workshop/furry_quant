@@ -13,7 +13,9 @@ import AlphaWorkspace from "./AlphaWorkspace";
 import AlphaLabValidation from "./AlphaLabValidation";
 import AlphaLabCandidates from "./AlphaLabCandidates";
 import AlphaLabPortfolio from "./AlphaLabPortfolio";
-import { NewTraining, TrainingDetail, TrainingHome } from "./AlphaLabTraining";
+import { TrainingHome } from "./AlphaLabTraining";
+import { TrainingDetail } from "./AlphaLabTrainingDetail";
+import { NewTraining } from "./AlphaLabNewTraining";
 import "./alphaLab.css";
 import FormulaSearchPage from "./FormulaSearchPage";
 

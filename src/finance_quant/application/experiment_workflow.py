@@ -54,13 +54,19 @@ def run_experiment(
     comparison_sample=None,
     comparison_source: tuple[str, str] | None = None,
     frozen_dataset_id: str | None = None,
+    frozen_snapshot=None,
 ) -> dict:
     """Run development/validation for every candidate, lock the choice, then test it once.
 
     ``progress(completed, total, message)`` is called after each backtest-and-evaluation pair.
     """
     # Round-trip even for in-process callers; dataclass construction cannot bypass validation.
-    plan = ExperimentPlan.from_dict(plan.as_dict())
+    bound = {c.id: c.factors for c in plan.candidates if any(s.saved_formula for s in c.factors.specs)}
+    if bound and frozen_snapshot is None:
+        raise ValueError("已保存公式比较需要经过验证的冻结快照")
+    plan = ExperimentPlan.from_dict(plan.as_dict(), bound_factors=bound)
+    if config.allocation:
+        raise ValueError("请逐个候选方案配置动态权重，不可用账户配置覆盖比较计划")
     if plan.comparison:
         return run_comparison(
             config,
@@ -70,11 +76,12 @@ def run_experiment(
             dynamic_request=dynamic_request,
             expected_sha=expected_sha,
             prepared_sample=comparison_sample,
+            frozen_snapshot=frozen_snapshot,
             execution_source=comparison_source,
             frozen_dataset_id=frozen_dataset_id,
         )
     if dynamic_request is None:
-        market, _, calendar, manifest = load_configured_snapshot(config)
+        market, _, calendar, manifest = load_configured_snapshot(config, frozen_snapshot=frozen_snapshot)
         counts, candidate_coverage = _preflight(config, plan, market, calendar)
     else:
         manifest, counts, candidate_coverage = dynamic_preflight(
@@ -140,14 +147,17 @@ def run_experiment(
                     research = replace(
                         frozen_config,
                         factors=candidate.factors,
+                        allocation=candidate.period_allocation(period),
                         backtest=replace(config.backtest, start=period.start, end=period.end),
                     )
                     if dynamic_request is None:
-                        backtest = run_configured(research, result_store=store)
-                        diagnostic = evaluate_configured(research, result_store=store)
+                        source_options = {"frozen_snapshot": frozen_snapshot} if frozen_snapshot is not None else {}
+                        backtest = run_configured(research, result_store=store, **source_options)
+                        diagnostic = evaluate_configured(research, result_store=store, **source_options)
                     else:
                         document = {
                             **dynamic_request,
+                            **({"allocation": research.allocation} if research.allocation else {}),
                             "factors": candidate.factors.as_list(),
                             "backtest": asdict(research.backtest),
                         }
@@ -188,6 +198,7 @@ def run_experiment(
                     row = {
                         "candidate_id": candidate.id,
                         "period": period.name,
+                        **({"allocation": research.allocation} if research.allocation else {}),
                         "trading_days": counts[period.name],
                         "backtest_run_id": backtest["run_id"],
                         "factor_run_id": backtest["factor_run_id"],
@@ -260,6 +271,13 @@ def run_experiment(
                         for text in LIMITATIONS
                     ],
                 }
+                if any(c.allocation for c in plan.candidates):
+                    result["limitations"] = [
+                        "按验证区间扣费收益差锁定方案。动态权重只使用决策时已兑现的收益，测试期间的收益不参与调权。"
+                        if line.startswith("当前使用手工设定")
+                        else line
+                        for line in result["limitations"]
+                    ]
                 if dynamic_request is not None:
                     result["limitations"] = split_source_limitations(result["limitations"], source)
                 if dynamic_request is not None:

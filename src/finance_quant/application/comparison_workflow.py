@@ -32,6 +32,7 @@ def run_comparison(
     dynamic_request=None,
     expected_sha=None,
     prepared_sample=None,
+    frozen_snapshot=None,
     execution_source: tuple[str, str] | None = None,
     frozen_dataset_id: str | None = None,
     **_,
@@ -42,6 +43,7 @@ def run_comparison(
         execution_source = (prepared_sample["meta"]["id"], prepared_sample["meta"]["manifest_sha256"])
     source = prepared_sample.get("source_details") or snapshot_source_metadata(prepared_sample["meta"])
     data_version, manifest_sha256 = execution_source
+    fixed = dynamic_request["data"]["mode"] == "snapshot" and "filters" not in dynamic_request["data"]
     provenance = {
         **source_provenance(),
         "data_version": data_version,
@@ -83,6 +85,7 @@ def run_comparison(
                         current = candidate_config(config, candidate)
                         document = {
                             **dynamic_request,
+                            **({"allocation": current.allocation} if current.allocation else {}),
                             "factors": candidate.factors.as_list(),
                             "backtest": asdict(current.backtest),
                             "neutralization": current.neutralization.as_dict(),
@@ -96,6 +99,8 @@ def run_comparison(
                             financials=config.financials,
                             references_frozen=not config.neutralization.allow_latest,
                             frozen_dataset_id=frozen_dataset_id,
+                            fixed_config=current if fixed else None,
+                            frozen_snapshot=frozen_snapshot,
                             scoring_universe=prepared_sample["allowed"] if mode == "common" else None,
                         )
                         backtest = store.get("backtests", completed["backtest_run_id"])
@@ -106,6 +111,7 @@ def run_comparison(
                         row = {
                             "candidate_id": candidate.id,
                             "sample": mode,
+                            **({"allocation": current.allocation} if current.allocation else {}),
                             "period": "analysis",
                             "trading_days": prepared_sample["trading_days"],
                             **{

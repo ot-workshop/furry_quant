@@ -40,7 +40,8 @@ import {
   StatusTag,
 } from "../components/ui";
 import { useApiResource } from "../hooks/useApiResource";
-import { ALPHA_MODES, AlphaForm } from "./AlphaSearchPage";
+import { ALPHA_MODES } from "./alphaModes";
+import { AlphaForm } from "./AlphaSearchForm";
 import { AlphaSearchResults } from "./AlphaSearchResults";
 import "./formulaLibrary.css";
 

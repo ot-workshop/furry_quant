@@ -114,6 +114,8 @@ test("comparison prefill accepts ordinary research and rejects incompatible task
     assert.equal(comparisonPrefill(task).request, source.request);
   }
 
+  const dynamic = {...source.request,allocation:{frequency:"weekly",holding_sessions:3,limits:{}}};
+  assert.deepEqual(comparisonPrefill({...source,request:dynamic}).request,dynamic);
   for (const request of [
     {
       ...source.request,

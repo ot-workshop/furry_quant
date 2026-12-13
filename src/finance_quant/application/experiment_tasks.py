@@ -15,8 +15,8 @@ from finance_quant.application.experiment_references import (
     verify_financial_version,
 )
 from finance_quant.application.experiment_workflow import _preflight, run_experiment
+from finance_quant.application.mixed_research import bound_candidates_for_task
 from finance_quant.application.research_requests import (
-    MAX_CODES,
     _fields,
     pin_financials_for,
     request_config,
@@ -38,7 +38,7 @@ from finance_quant.checksums import file_sha256
 from finance_quant.configuration import BacktestConfig, DataConfig, EvaluationConfig, _normalize_codes
 from finance_quant.data.execution_universe import validate_execution_universe
 from finance_quant.data.financials import FinancialBinding, financial_root
-from finance_quant.data.market import FrozenMarketSnapshot, load_frozen_snapshot
+from finance_quant.data.market import FrozenMarketSnapshot, freeze_market_snapshot, load_frozen_snapshot
 from finance_quant.data.snapshot_sources import snapshot_source_metadata
 from finance_quant.data.symbols import TS_CODE, to_qlib
 from finance_quant.data.validation_config import CrosscheckConfig
@@ -50,7 +50,7 @@ from finance_quant.research.universe import parse_filters
 SHARED_BACKTEST_FIELDS = tuple(name for name in BacktestConfig.__dataclass_fields__ if name not in {"start", "end"})
 
 
-def _plan(document: dict) -> ExperimentPlan:
+def _plan(document: dict, *, bound_factors=None) -> ExperimentPlan:
     plan = document["plan"]
     _fields(plan, ("periods", "candidates"), ("comparison",), label="实验计划")
     return ExperimentPlan.from_dict(
@@ -60,7 +60,8 @@ def _plan(document: dict) -> ExperimentPlan:
             "periods": plan["periods"],
             "candidates": plan["candidates"],
             **({"comparison": plan["comparison"]} if "comparison" in plan else {}),
-        }
+        },
+        bound_factors=bound_factors,
     )
 
 
@@ -88,7 +89,7 @@ def _pin_candidates(research: dict, execution: dict, plan: ExperimentPlan, data_
         execution["financials"] = binding.as_dict()
 
 
-def validate_experiment_document(document: dict):
+def validate_experiment_document(document: dict, *, bound_factors=None):
     """Cheap, request-path checks only: shape, plan, and the comparison/factor rule.
 
     Everything expensive (pinning, selection inputs, preflight, industry context) stays in
@@ -103,7 +104,18 @@ def validate_experiment_document(document: dict):
         label="实验",
     )
     _fields(document["backtest"], (), SHARED_BACKTEST_FIELDS, label="共用回测参数")
-    plan = _plan(document)
+    plan = _plan(document, bound_factors=bound_factors)
+    data = document.get("data")
+    if isinstance(data, dict):
+        fixed = data.get("mode") == "snapshot" and "filters" not in data
+        for candidate in plan.candidates:
+            policy = candidate.allocation or {}
+            if not fixed and (
+                "weight_start" in policy or policy.get("holdout_start", plan.periods[0].start) < plan.periods[0].start
+            ):
+                raise ValueError("提前调权或提前冻结证据需要未筛选的固定股票池")
+            if document.get("factor_selection") and candidate.id == "milp" and policy:
+                raise ValueError("来源筛选的 MILP 推荐方案须保持原等权配置")
     if plan.comparison and document.get("factor_selection"):
         raise ValueError("收益来源对照不参与MILP样本外方案选择，请使用分段比较")
     return plan
@@ -135,8 +147,6 @@ def validate_experiment_submission_fields(document: dict, plan: ExperimentPlan) 
         if not isinstance(data["snapshot_id"], str) or not data["snapshot_id"].strip():
             raise ValueError("快照版本标识无效")
         codes = _normalize_codes(data["codes"])
-        if len(codes) > MAX_CODES:
-            raise ValueError(f"单次研究最多选择{MAX_CODES}只股票")
         validate_execution_universe(codes)
         if backtest.topk > len(codes):
             raise ValueError("目标持股不能超过所选股票数")
@@ -206,10 +216,11 @@ def validate_experiment_inputs(
     frozen_snapshot: FrozenMarketSnapshot | None = None,
     reference_versions: dict | None = None,
     warehouse_source: tuple[Path, str] | None = None,
+    bound_factors=None,
 ) -> tuple[dict, dict]:
     """Validate the experiment without publishing any research artefacts."""
 
-    plan = validate_experiment_document(document)
+    plan = validate_experiment_document(document, bound_factors=bound_factors)
     data = document["data"]
     mode = data.get("mode") if isinstance(data, dict) else None
     if warehouse_source is None and isinstance(mode, str) and mode in WAREHOUSE_SCHEMAS:
@@ -255,6 +266,8 @@ def validate_experiment_inputs(
         references_frozen=references_frozen,
         frozen_snapshot=frozen_snapshot,
         warehouse_source=warehouse_source,
+        bound_factors=plan.candidates[0].factors if bound_factors else None,
+        defer_scoring=not plan.comparison,
     )
     validate_selection_inputs(bound, research)
     if reference_versions is not None:
@@ -311,8 +324,6 @@ def validate_experiment_inputs(
             data_root,
             references_frozen=references_frozen,
         )
-        if len(config.data.codes) > MAX_CODES:
-            raise ValueError(f"单次实验最多选择{MAX_CODES}只股票")
         selected = market.loc[market.instrument.isin({to_qlib(code) for code in config.data.codes})]
         _preflight(config, plan, selected, calendar)
     normalized = {
@@ -377,6 +388,8 @@ def _execution_document(request: dict, plan: ExperimentPlan) -> dict:
 
 def run_experiment_task(context, request: dict, execution: dict) -> dict:
     pending = execution.get("prepare_state") == "pending"
+    bindings = bound_candidates_for_task(request, execution)
+    projected = None
     comparison_sample = None
     comparison_source = None
     frozen_snapshot = None
@@ -407,6 +420,7 @@ def run_experiment_task(context, request: dict, execution: dict) -> dict:
             result_store=context.result_store_factory(None),
             frozen_snapshot=frozen_snapshot,
             reference_versions=execution.get(REFERENCE_KEY),
+            bound_factors=bindings,
             warehouse_source=(projection.root, projection.manifest_sha256) if projection else None,
         )
     if execution.get("prepare_state") == "prepared":
@@ -414,7 +428,7 @@ def run_experiment_task(context, request: dict, execution: dict) -> dict:
         # the task is being re-run after preparation, which must not project or register again.
         raise ValueError("准备结果已记录，任务不应重复执行准备阶段")
 
-    plan = _plan(request)
+    plan = _plan(request, bound_factors=bindings)
     if not pending:
         context.stage("prepare", "准备股票池并检查各候选方案的历史预热", 0)
         if request["data"]["mode"] in WAREHOUSE_SCHEMAS:
@@ -479,6 +493,8 @@ def run_experiment_task(context, request: dict, execution: dict) -> dict:
         data = dynamic_data(root, request)
     else:
         _, _, manifest, data, dataset_record = prepare_snapshot(context, request, execution)
+        if bindings:
+            projected = freeze_market_snapshot(context.data_root, data.root)
         if comparison_sample is not None:
             comparison_source = (manifest["id"], file_sha256(data.root / "manifest.json"))
     document = _execution_document(request, plan)
@@ -500,6 +516,7 @@ def run_experiment_task(context, request: dict, execution: dict) -> dict:
         expected_sha=execution.get("manifest_sha256") if execution["mode"] != "snapshot" else None,
         factor_selection=evidence,
         comparison_sample=comparison_sample,
+        frozen_snapshot=projected,
         comparison_source=comparison_source,
         frozen_dataset_id=execution.get("frozen_dataset_id"),
     )

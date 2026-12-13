@@ -31,6 +31,7 @@ export interface SnapshotCode {
 }
 
 export interface Snapshot {
+  fixed_pool?: boolean;
   id: string;
   label: string;
   start: string;
@@ -271,6 +272,7 @@ export interface DynamicWeightRequest {
 }
 
 export interface ExperimentCandidateInput {
+  allocation?: Allocation;
   id: string;
   name: string;
   factors: ResearchFactor[];
@@ -478,6 +480,21 @@ export interface TaskList {
 
 const id = encodeURIComponent;
 
+function submittedFactors(factors: ResearchFactor[], includeId: boolean) {
+  return factors.map(({ saved_formula, ...factor }) =>
+    saved_formula
+      ? {
+          saved_formula: {
+            id: saved_formula.id,
+            revision: saved_formula.revision,
+            ...(includeId ? { formula_id: saved_formula.formula_id } : {}),
+          },
+          weight: factor.weight,
+        }
+      : factor,
+  );
+}
+
 export const researchApi = {
   options: (signal?: AbortSignal) =>
     request<ResearchOptions>("/research/options", { signal }),
@@ -500,20 +517,7 @@ export const researchApi = {
       method: "POST",
       body: {
         ...body,
-        factors: body.factors.map(({ saved_formula, ...factor }) =>
-          saved_formula
-            ? {
-                saved_formula: {
-                  id: saved_formula.id,
-                  revision: saved_formula.revision,
-                  ...(body.allocation
-                    ? { formula_id: saved_formula.formula_id }
-                    : {}),
-                },
-                weight: factor.weight,
-              }
-            : factor,
-        ),
+        factors: submittedFactors(body.factors, Boolean(body.allocation)),
       },
       headers: { "Idempotency-Key": key },
     }),
@@ -524,7 +528,20 @@ export const researchApi = {
   ) =>
     request<ResearchTask>("/research/experiments", {
       method: "POST",
-      body,
+      body: !body.plan?.candidates?.some((c) =>
+        c.factors.some((f) => f.saved_formula),
+      )
+        ? body
+        : {
+            ...body,
+            plan: {
+              ...body.plan,
+              candidates: body.plan.candidates.map((candidate) => ({
+                ...candidate,
+                factors: submittedFactors(candidate.factors, true),
+              })),
+            },
+          },
       signal,
       headers: { "Idempotency-Key": key },
     }),
@@ -554,8 +571,6 @@ export function comparisonPrefill(
   | { request: ResearchRequest; reason?: never }
   | { request?: never; reason: string } {
   const { kind, request } = task;
-  if ("allocation" in request && request.allocation)
-    return { reason: "收益来源对照暂不支持动态权重，避免丢失调权配置。" };
   if ("weight_mode" in request)
     return {
       reason:

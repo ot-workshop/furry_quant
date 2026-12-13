@@ -766,8 +766,9 @@ def _publish(root, identifier):
         if {k: v for k, v in _json(target / "manifest.json").items() if k != "plan_id"} != content:
             raise ValueError("共享版本冲突")
         version = _json(target / "version.json") if (target / "version.json").exists() else version
-    # Existing fixed-pool research supports <=50 securities. Larger archives remain downloadable.
-    if len(assets) <= 50:
+    # Explicit selections are bounded by verified coverage. Avoid materializing
+    # whole-market or historical membership unions as fixed user selections.
+    if plan["spec"]["scope"] == "custom" or len(assets) <= 50:
         version["snapshot_id"] = export_snapshot(root, identifier, version_id)
     if plan["spec"]["scope"] == "csi300" and not plan["restricted"]:
         publish_index_view(root, identifier, version_id)
@@ -870,7 +871,7 @@ def warehouse_roots(data_root):
 
 
 def export_snapshot(root, identifier, version_id):
-    """Small selectable research projections; official quotes stay shared and immutable."""
+    """Selectable fixed-pool research projections; official quotes stay shared and immutable."""
 
     root = Path(root)
     directory, plan = load_plan(root, identifier)

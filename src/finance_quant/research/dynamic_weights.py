@@ -34,10 +34,11 @@ class WeightRules:
     maximum_change: float = 0.1
 
     def __post_init__(self):
+        if type(self.minimum_common_stocks) is not int or self.minimum_common_stocks < 2:
+            raise ValueError("每日至少共同股票数须为不小于 2 的整数")
         for name, minimum, maximum in (
             ("window_sessions", 2, 504),
             ("minimum_common_days", 2, 504),
-            ("minimum_common_stocks", 2, 50),
         ):
             value = getattr(self, name)
             if type(value) is not int or not minimum <= value <= maximum:

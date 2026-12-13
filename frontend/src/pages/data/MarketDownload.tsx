@@ -178,7 +178,7 @@ export default function MarketDownload() {
             <Form.Item
               label={scope === "custom" ? "股票代码" : "限定股票（可选）"}
               required={scope === "custom"}
-              extra={`支持 600000.SH / SH600000，逗号、空格或换行分隔；已识别 ${parsed.length} 个。${scope === "custom" ? "不超过 50 只时会自动生成研究数据集。" : "留空表示范围内全部股票。"}`}
+              extra={`支持 600000.SH / SH600000，逗号、空格或换行分隔；已识别 ${parsed.length} 个。${scope === "custom" ? "交易规则支持且全期数据完整时自动生成固定池研究数据集。" : "留空表示范围内全部股票。"}`}
             >
               <Input.TextArea
                 rows={3}

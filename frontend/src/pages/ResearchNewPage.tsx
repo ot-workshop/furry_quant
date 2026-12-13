@@ -1,14 +1,5 @@
 import { useLayoutEffect, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Alert,
-  App,
-  Button,
-  Card,
-  Divider,
-  Flex,
-  Radio,
-  Typography,
-} from "antd";
+import { Alert, App, Button, Card, Divider, Flex, Typography } from "antd";
 import {
   CheckCircleFilled,
   ExclamationCircleFilled,
@@ -57,7 +48,10 @@ import {
   PageHeader,
 } from "../components/ui";
 import { useApiResource } from "../hooks/useApiResource";
-import { AllocationSection } from "../research/sections/AllocationSection";
+import {
+  AllocationSection,
+  WeightMode,
+} from "../research/sections/AllocationSection";
 
 export default function ResearchNewPage({
   fromTask,
@@ -254,18 +248,9 @@ function ResearchForm({
   }
 
   const modePicker = options.allocation ? (
-    <Radio.Group
-      aria-label="因子权重模式"
-      optionType="button"
-      buttonStyle="solid"
-      value={form.dynamic ? "dynamic" : "fixed"}
-      onChange={(event) =>
-        update({ dynamic: event.target.value === "dynamic" })
-      }
-      options={[
-        { label: "固定权重", value: "fixed" },
-        { label: "动态权重", value: "dynamic" },
-      ]}
+    <WeightMode
+      dynamic={Boolean(form.dynamic)}
+      onChange={(dynamic) => update({ dynamic })}
     />
   ) : null;
 

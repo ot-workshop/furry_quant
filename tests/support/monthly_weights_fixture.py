@@ -2,15 +2,21 @@
 
 import argparse
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import pandas as pd
 
-from finance_quant.application.monthly_weights_sample import SCENARIOS, SNAPSHOT_LEAF
+from finance_quant.application.monthly_weight_tasks import LABEL
+from finance_quant.application.monthly_weights_sample import PLAN_FILE, SCENARIOS, SNAPSHOT_LEAF, registered_sample
 from finance_quant.application.monthly_weights_sample import create_fixture as create_fixture
+from finance_quant.application.research_requests import lookup_snapshot_meta
+from finance_quant.configuration import BacktestConfig
 from finance_quant.data.managed import atomic_json, coverage_report
 from finance_quant.data.market import write_market_snapshot_files
 from finance_quant.data.shared_market import validation_counts
+from finance_quant.research.dynamic_weights import WeightRules
+from finance_quant.task_contracts import DYNAMIC_WEIGHT_MODE, MONTHLY_WEIGHT_MODE
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -64,3 +70,37 @@ def published_fixed_pool(tmp_path, data):
     atomic_json(manifest_path, manifest)
 
     return manifest_path, manifest
+
+
+def queue_legacy_monthly(service, document, key):
+    """Recreate the old queue payload, including its registered file pins."""
+    sample, pins = registered_sample(service.data_root, document["sample_id"])
+    backtest = json.loads((sample / PLAN_FILE).read_bytes())["research"]["backtest"]
+    return service.store.create(
+        {"name": LABEL, **document},
+        {"mode": MONTHLY_WEIGHT_MODE, "registration": pins, "backtest": asdict(BacktestConfig(**backtest))},
+        key,
+    )
+
+
+def queue_legacy_dynamic(service, document, key):
+    data = document["data"]
+    relative, manifest, digest = lookup_snapshot_meta(service.data_root, data["snapshot_id"])
+    weights = {spec["name"]: spec["weight"] for spec in document["factors"]}
+    return service.store.create(
+        document,
+        {
+            "mode": DYNAMIC_WEIGHT_MODE,
+            "snapshot_dir": relative.as_posix(),
+            "data_version": manifest["id"],
+            "files": manifest["files"],
+            "manifest_sha256": digest,
+            "codes": sorted(data["codes"]),
+            "backtest": asdict(BacktestConfig(**document["backtest"])),
+            "factors": document["factors"],
+            "rules": asdict(WeightRules.parse(document["rules"], weights)),
+            "holding_sessions": 1,
+            "holdout_start": None,
+        },
+        key,
+    )

@@ -10,6 +10,7 @@ from datetime import date
 from pathlib import Path
 
 from finance_quant.data.snapshot_sources import UNKNOWN_SOURCE
+from finance_quant.research.allocation import allocation_config
 from finance_quant.research.comparison import ComparisonSettings, comparison_markdown
 from finance_quant.research.neutralization import NeutralizationConfig, parse_neutralization
 from finance_quant.research.registry import FactorConfig, FactorSpec
@@ -61,12 +62,20 @@ class Candidate:
     name: str
     factors: FactorConfig
     neutralization: NeutralizationConfig | None = None
+    allocation: dict | None = None
+
+    def period_allocation(self, period):
+        """Only the test account applies the split cutoff. Earlier accounts end before it."""
+        if not self.allocation:
+            return None
+        return {k: v for k, v in self.allocation.items() if k != "holdout_start" or v <= period.end}
 
     def as_dict(self):
         return {
             "id": self.id,
             "name": self.name,
             "factors": self.factors.as_list(),
+            **({"allocation": self.allocation} if self.allocation else {}),
             **({"neutralization": self.neutralization.as_dict()} if self.neutralization is not None else {}),
         }
 
@@ -79,7 +88,7 @@ class ExperimentPlan:
     comparison: ComparisonSettings | None = None
 
     @classmethod
-    def from_dict(cls, document: dict) -> ExperimentPlan:
+    def from_dict(cls, document: dict, *, bound_factors: dict[str, FactorConfig] | None = None) -> ExperimentPlan:
         has_comparison = "comparison" in document
         _object(
             document,
@@ -110,7 +119,9 @@ class ExperimentPlan:
         for item in candidate_list:
             _object(
                 item,
-                {"id", "name", "factors"} | ({"neutralization"} if comparison and "neutralization" in item else set()),
+                {"id", "name", "factors"}
+                | ({"allocation"} if isinstance(item, dict) and "allocation" in item else set())
+                | ({"neutralization"} if comparison and isinstance(item, dict) and "neutralization" in item else set()),
                 "Candidate",
             )
             identifier = item["id"]
@@ -118,21 +129,33 @@ class ExperimentPlan:
                 raise ValueError("候选方案编号只能使用小写字母、数字、连字符或下划线，并以字母开头")
             if not isinstance(item["factors"], list):
                 raise ValueError("候选方案的因子须为列表")
-            specs = []
-            for spec in item["factors"]:
-                if (
-                    not isinstance(spec, dict)
-                    or not {"name", "weight"}.issubset(spec)
-                    or set(spec) - {"name", "weight", "window", "skip", "baseline_window", "id", "missing_policy"}
-                ):
-                    raise ValueError("因子字段仅支持名称、权重与可选窗口参数")
-                specs.append(FactorSpec(**spec))
+            if bound_factors is not None and identifier in bound_factors:
+                factors = bound_factors[identifier]
+            else:
+                specs = []
+                for spec in item["factors"]:
+                    if (
+                        not isinstance(spec, dict)
+                        or not {"name", "weight"}.issubset(spec)
+                        or set(spec) - {"name", "weight", "window", "skip", "baseline_window", "id", "missing_policy"}
+                    ):
+                        raise ValueError("因子字段仅支持名称、权重与可选窗口参数")
+                    specs.append(FactorSpec(**spec))
+                factors = FactorConfig(tuple(specs))
+            policy = None
+            if "allocation" in item:
+                policy = allocation_config(item["allocation"], factors.weights, periods[0].start, periods[-1].end)
+                if not comparison:
+                    if "holdout_start" in policy and policy["holdout_start"] != periods[-1].start:
+                        raise ValueError("分段比较的留出起点必须与测试段起点一致")
+                    policy["holdout_start"] = periods[-1].start
             candidates.append(
                 Candidate(
                     identifier,
                     _name(item["name"], "Candidate name"),
-                    FactorConfig(tuple(specs)),
+                    factors,
                     parse_neutralization(item["neutralization"]) if "neutralization" in item else None,
+                    policy,
                 )
             )
         if len({item.id for item in candidates}) != len(candidates):
@@ -141,12 +164,15 @@ class ExperimentPlan:
             {
                 (
                     item.factors.scheme,
+                    json.dumps(item.allocation, sort_keys=True),
                     json.dumps(item.neutralization.as_dict(), sort_keys=True) if item.neutralization else None,
                 )
                 for item in candidates
             }
         ) != len(candidates):
             raise ValueError("候选方案的因子配置不能完全相同")
+        if bound_factors and not bound_factors.keys() <= {item.id for item in candidates}:
+            raise ValueError("已绑定公式与候选方案不一致")
         if comparison and comparison.baseline_id not in {item.id for item in candidates}:
             raise ValueError("基准方案不存在")
         return cls(name, tuple(periods), tuple(sorted(candidates, key=lambda item: item.id)), comparison)
@@ -262,6 +288,8 @@ def experiment_markdown(result: dict) -> str:
         "",
     ]
     for candidate in result["plan"]["candidates"]:
+        if candidate.get("allocation"):
+            lines.append(f"- {candidate['name']} 动态权重 `{json.dumps(candidate['allocation'], ensure_ascii=False)}`")
         lines.append(
             f"- {candidate['name']}（{candidate['id']}）：`{json.dumps(candidate['factors'], ensure_ascii=False)}`"
         )

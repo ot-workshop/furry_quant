@@ -10,8 +10,9 @@ from pathlib import Path
 import pandas as pd
 
 from finance_quant.application.benchmark_workflow import publish_benchmark_view
+from finance_quant.application.evaluation_workflow import evaluate_configured
 from finance_quant.application.factor_workflow import fingerprint, source_provenance
-from finance_quant.application.real_workflow import adjusted_quotes, financial_limitation
+from finance_quant.application.real_workflow import adjusted_quotes, financial_limitation, run_configured
 from finance_quant.configuration import BacktestConfig
 from finance_quant.data.china_a_rules import RULE_VERSION, apply_execution_rules
 from finance_quant.data.historical_warehouse import execution_market, load_historical_input, warehouse_header
@@ -22,7 +23,7 @@ from finance_quant.data.snapshot_sources import snapshot_benchmark_name, snapsho
 from finance_quant.data.symbols import to_qlib
 from finance_quant.integrations.qlib_runner import run_qlib
 from finance_quant.provenance import report_code_sha256
-from finance_quant.research.allocation import SectionAllocation
+from finance_quant.research.allocation import SectionAllocation, account_allocation
 from finance_quant.research.evaluation import evaluate_factors
 from finance_quant.research.execution_policy import EXECUTION_FIELDS
 from finance_quant.research.fundamentals import financial_provenance, fundamentals_for
@@ -84,6 +85,7 @@ def load_research_input(request, warehouse_root, config, backtest, *, expected_s
             codes=data.get("codes"),
             frozen_snapshot=frozen_snapshot,
             weight_history=window,
+            weight_start=request["allocation"].get("weight_start") if window else None,
         )
     else:
         market, benchmark, sessions, meta = load_historical_input(
@@ -120,7 +122,28 @@ def run_historical_research(
     scoring_universe=None,
     references_frozen=False,
     frozen_dataset_id: str | None = None,
+    fixed_config=None,
+    frozen_snapshot=None,
 ):
+    # Unfiltered fixed candidates follow the same account and fee rules as their
+    # originating research. A common sample changes scoring, never the execution pool.
+    if fixed_config is not None:
+        if request["data"]["mode"] != "snapshot" or "filters" in request["data"]:
+            raise ValueError("固定池账户不可用于历史成分或条件筛选")
+        options = {
+            "result_store": result_store,
+            "frozen_snapshot": frozen_snapshot,
+            "scoring_universe": scoring_universe,
+        }
+        native = run_configured(fixed_config, **options)
+        diagnostic = evaluate_configured(fixed_config, **options)
+        if diagnostic["factor_run_id"] != native["factor_run_id"]:
+            raise ValueError("回测与评估使用的因子批次不一致")
+        return {
+            "backtest_run_id": native["run_id"],
+            "factor_run_id": native["factor_run_id"],
+            "evaluation_run_id": diagnostic["run_id"],
+        }
     stage = stage or (lambda *args: None)
     runs_root = Path(runs_root)
     config = FactorConfig(tuple(FactorSpec(**s) for s in request["factors"]))
@@ -230,7 +253,7 @@ def run_historical_research(
             **{key: getattr(backtest, key) for key in EXECUTION_FIELDS},
         )
         if allocation:
-            result["metadata"]["allocation"] = factors["metadata"]["allocation"]
+            result["metadata"]["allocation"] = account_allocation(factors["metadata"]["allocation"], backtest.start)
         result["summary"].update(id=run_id, name="沪深300历史成分股动态回测", is_synthetic=source["is_synthetic"])
         result["metadata"].update(
             provenance=run_provenance,

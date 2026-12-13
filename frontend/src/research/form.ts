@@ -291,7 +291,8 @@ export function canMixSavedFormulas(
   return (
     form.sourceMode === "snapshot" &&
     !form.filtersEnabled &&
-    Boolean(snapshotOf(options, form.snapshotId))
+    Boolean(snapshotOf(options, form.snapshotId)) &&
+    snapshotOf(options, form.snapshotId)?.fixed_pool !== false
   );
 }
 
@@ -983,7 +984,7 @@ export function buildRequest(
   );
   if (saved.length) {
     if (!canMixSavedFormulas(form, options)) errors.push(SAVED_FORMULA_SCOPE);
-    else if (!currentFormulas) errors.push("已保存公式仅在新建研究中可用。");
+    else if (!currentFormulas) errors.push("请先加载已保存公式列表。");
     else if (
       saved.some(
         (entry) =>

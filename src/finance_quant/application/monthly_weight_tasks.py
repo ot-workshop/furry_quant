@@ -1,7 +1,6 @@
-"""Submit and publish the registered synthetic monthly-weight research mode."""
+"""Compatibility worker for previously queued monthly samples."""
 
 import json
-from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -11,51 +10,14 @@ from finance_quant.application.monthly_weights import (
     seal_monthly_plan,
 )
 from finance_quant.application.monthly_weights_sample import (
-    CODES,
     PLAN_FILE,
     RULE_VERSION,
-    SAMPLE_END,
-    SAMPLE_START,
     registered_sample,
 )
 from finance_quant.application.task_context import register_snapshot_dataset
-from finance_quant.configuration import BacktestConfig
 from finance_quant.storage import ResultStore
-from finance_quant.task_contracts import MONTHLY_WEIGHT_MODE
 
 LABEL = "月度动态权重（合成试验）"
-BACKTEST_OVERRIDES = set(BacktestConfig.__dataclass_fields__) - {"start", "end", "benchmark"}
-
-
-def _backtest(value, defaults):
-    if set(value) - {"weight_mode", "sample_id", "name", "backtest"} or value["weight_mode"] != MONTHLY_WEIGHT_MODE:
-        raise ValueError("月度动态权重仅接受冻结样例、研究名称及回测参数")
-    name = value.get("name", LABEL)
-    if not isinstance(name, str) or not name.strip() or len(name) > 80:
-        raise ValueError("研究名称须为 1 至 80 个字符")
-    options = value.get("backtest", {})
-    if not isinstance(options, dict) or options.keys() - BACKTEST_OVERRIDES:
-        raise ValueError("月度动态权重使用固定交易区间和样例基准")
-    backtest = BacktestConfig(**{**defaults, **options, "start": SAMPLE_START, "end": SAMPLE_END})
-    if not 2 <= backtest.topk <= len(CODES) or backtest.rebalance_frequency not in {"daily", "monthly"}:
-        raise ValueError("月度动态权重仅支持日度或月度调仓，持股数须为 2 至 12")
-    return asdict(backtest)
-
-
-def submit_monthly_weights(service, document: dict, key: str) -> dict:
-    original = {**document, "name": document.get("name", LABEL)}
-    replay = service.store.find_research_replay(original, key)
-    if replay is not None:
-        return replay
-    try:
-        sample, pins = registered_sample(service.data_root, original.get("sample_id"))
-        base = json.loads((sample / PLAN_FILE).read_bytes())
-        backtest = _backtest(original, base["research"]["backtest"])
-    except (OSError, KeyError):
-        raise ValueError("月度动态权重样例原件暂不可读") from None
-    return service.store.create(
-        original, {"mode": MONTHLY_WEIGHT_MODE, "registration": pins, "backtest": backtest}, key
-    )
 
 
 def _summary(plan, months):

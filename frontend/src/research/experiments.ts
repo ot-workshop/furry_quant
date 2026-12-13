@@ -1,6 +1,8 @@
 import type { SelectionReference } from "../api/factorSelection";
 import type {
   ExperimentRequest,
+  Allocation,
+  SavedResearchFormula,
   ResearchOptions,
   Neutralization,
 } from "../api/research";
@@ -18,6 +20,7 @@ export interface ExperimentCandidateDraft {
   name: string;
   factors: FactorRow[];
   neutralization?: Neutralization;
+  allocation?: Allocation;
 }
 
 export function buildReturnComparison(
@@ -26,6 +29,7 @@ export function buildReturnComparison(
   candidates: ExperimentCandidateDraft[],
   baseline: string,
   common: boolean,
+  formulas?: SavedResearchFormula[],
 ) {
   const advice = comparisonAdvice(form, options, candidates);
   const errors = [...advice.errors];
@@ -38,6 +42,8 @@ export function buildReturnComparison(
     const state = {
       ...form,
       factors: candidate.factors,
+      dynamic: Boolean(candidate.allocation),
+      allocation: candidate.allocation,
       ...(neutral
         ? {
             neutralization: neutral.mode,
@@ -45,7 +51,7 @@ export function buildReturnComparison(
           }
         : {}),
     };
-    const result = buildRequest(state, options);
+    const result = buildRequest(state, options, formulas);
     errors.push(...result.errors.map((e) => `${candidate.name}：${e}`));
     if (!candidate.name.trim()) errors.push("请填写每个方案的名称。");
     return result.request;
@@ -53,6 +59,7 @@ export function buildReturnComparison(
   const fingerprints = built.filter(Boolean).map((r) =>
     JSON.stringify({
       factors: r!.factors,
+      allocation: r!.allocation,
       neutralization: r!.neutralization ?? { mode: "off" },
     }),
   );
@@ -96,6 +103,9 @@ export function buildReturnComparison(
               id: c.id,
               name: c.name.trim(),
               factors: built[i]!.factors,
+              ...(built[i]!.allocation
+                ? { allocation: built[i]!.allocation }
+                : {}),
               neutralization: built[i]!.neutralization ?? { mode: "off" },
             })),
           },
@@ -109,6 +119,7 @@ export function buildExperiment(
   candidates: ExperimentCandidateDraft[],
   splits: { validation: string; test: string },
   selection?: SelectionReference,
+  formulas?: SavedResearchFormula[],
 ) {
   const advice = comparisonAdvice(form, options, candidates);
   const errors = [...advice.errors];
@@ -129,8 +140,14 @@ export function buildExperiment(
     errors.push("候选方案需为 2–8 个。");
   const built = candidates.map((candidate) => {
     const result = buildRequest(
-      { ...form, factors: candidate.factors },
+      {
+        ...form,
+        factors: candidate.factors,
+        dynamic: Boolean(candidate.allocation),
+        allocation: candidate.allocation,
+      },
       options,
+      formulas,
     );
     errors.push(
       ...result.errors.map(
@@ -176,7 +193,7 @@ export function buildExperiment(
   errors.push(...periodIssues);
   const fingerprints = built
     .filter(Boolean)
-    .map((request) => JSON.stringify(request!.factors));
+    .map((request) => JSON.stringify([request!.factors, request!.allocation]));
   if (new Set(fingerprints).size !== fingerprints.length)
     errors.push("候选方案的因子配置不能完全相同。");
   if (selection && form.start <= selection.parameters.cutoff)
@@ -203,6 +220,14 @@ export function buildExperiment(
               id: candidate.id,
               name: candidate.name.trim(),
               factors: built[index]!.factors,
+              ...(built[index]!.allocation
+                ? {
+                    allocation: {
+                      ...built[index]!.allocation!,
+                      holdout_start: splits.test,
+                    },
+                  }
+                : {}),
             })),
           },
         };

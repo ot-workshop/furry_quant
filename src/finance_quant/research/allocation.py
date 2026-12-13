@@ -73,6 +73,21 @@ def allocation_config(value, static, start, end):
     }
 
 
+def account_allocation(history, start):
+    """Clip execution dates for reports while keeping the actual decision timestamps."""
+    # Factor history includes warm-up. Account periods begin at the first actual execution.
+    periods = history["periods"]
+    return {
+        **history,
+        "periods": [
+            {**row, "first_execution": max(start, row["first_execution"])}
+            for row in periods
+            if row["last_execution"] >= start
+        ],
+        "warmup_periods": [row for row in periods if row["last_execution"] < start],
+    }
+
+
 class SectionAllocation:
     """Consume past score rows only. Publish the same scores to evaluation and Qlib."""
 

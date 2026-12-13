@@ -6,6 +6,7 @@ import json
 
 from finance_quant.application.formula_library import revision_number
 from finance_quant.application.research_requests import _fields, builtin_factor, lookup_snapshot_meta, validate_request
+from finance_quant.data.execution_universe import is_fixed_snapshot
 from finance_quant.data.market import load_frozen_snapshot
 from finance_quant.persistence.formula_library import ENTRY_ID, active_revision
 from finance_quant.persistence.maintenance import MaintenanceBusy, write_gate
@@ -88,7 +89,7 @@ def _submit(connection, service, document, key):
     if not isinstance(identifier, str):
         raise ValueError("请选择受管固定股票池快照")
     path, manifest, digest = lookup_snapshot_meta(service.data_root, identifier)
-    if manifest.get("universe_type", "fixed_user_selection") != "fixed_user_selection":
+    if not is_fixed_snapshot(manifest):
         raise ValueError("已保存公式仅支持受管固定股票池快照")
     frozen = load_frozen_snapshot(
         service.data_root,
@@ -110,9 +111,7 @@ def _submit(connection, service, document, key):
     execution.update(frozen.binding())
     # JSONB may normalize numbers; keep the exact validated expression document.
     execution[BOUND_FACTORS] = json.dumps(factors.as_list(), ensure_ascii=False, allow_nan=False)
-    for spec in request["factors"]:
-        if "saved_formula" in spec:
-            del spec["formula_version"]
+    request["factors"] = public_factors(factors)
 
     with connection.begin():
         lock_submissions(connection)
@@ -136,3 +135,68 @@ def submit_mixed_research(service, document, key):
 
 def read_bound_factors(execution) -> FactorConfig:
     return FactorConfig(tuple(FactorSpec(**item) for item in json.loads(execution[BOUND_FACTORS])))
+
+
+def public_factors(config):
+    return [{k: v for k, v in item.items() if k != "formula_version"} for item in config.as_list()]
+
+
+BOUND_CANDIDATES = "bound_candidates"
+
+
+def submit_formula_experiment(service, document, key, prepare):
+    """Use the same immutable revisions and replay protocol as single-account research."""
+    data = document.get("data")
+    if not isinstance(data, dict) or data.get("mode") != "snapshot" or "filters" in data:
+        raise ValueError("已保存公式仅支持未筛选的固定股票池快照")
+    store = service.store
+    if not isinstance(store, PgTaskStore):
+        raise ValueError("公式比较需要可用的 PostgreSQL 公式库")
+    items = document["plan"]["candidates"]
+    if not 2 <= len(items) <= 8:
+        raise ValueError("候选方案须为2至8个")
+    try:
+        with write_gate(store.engine) as connection:
+            bound = {}
+            with connection.begin():
+                for item in items:
+                    if not has_saved_formulas(item):
+                        continue
+                    identifier = item.get("id")
+                    if not isinstance(identifier, str) or identifier in bound:
+                        raise ValueError("候选方案编号无效或重复")
+                    bound[identifier], _ = _bind_factors(connection, item["factors"])
+            execution, total = prepare(document, bound)
+            execution[BOUND_CANDIDATES] = json.dumps(
+                {key: value.as_list() for key, value in bound.items()}, ensure_ascii=False, allow_nan=False
+            )
+            public = [
+                {**item, "factors": public_factors(bound[item["id"]])} if item["id"] in bound else item
+                for item in items
+            ]
+            request = {**document, "plan": {**document["plan"], "candidates": public}}
+            with connection.begin():
+                lock_submissions(connection)
+                replay = store.find_experiment_replay(document, key, connection=connection)
+                if replay is not None:
+                    return replay
+                for config in bound.values():
+                    for spec in config.specs:
+                        if ref := spec.saved_formula:
+                            _active_binding(connection, ref["id"], ref["revision"])
+                return store.create_experiment(
+                    request, execution, key, total=total, connection=connection, submission=document
+                )
+    except MaintenanceBusy as error:
+        raise TaskConflict(str(error)) from None
+
+
+def bound_candidates_for_task(request, execution):
+    if BOUND_CANDIDATES not in execution:
+        return None
+    saved = json.loads(execution[BOUND_CANDIDATES])
+    result = {key: FactorConfig(tuple(FactorSpec(**item) for item in items)) for key, items in saved.items()}
+    selected = {item["id"]: item["factors"] for item in request["plan"]["candidates"] if has_saved_formulas(item)}
+    if not selected or selected != {key: public_factors(config) for key, config in result.items()}:
+        raise ValueError("排队方案与冻结公式不一致")
+    return result

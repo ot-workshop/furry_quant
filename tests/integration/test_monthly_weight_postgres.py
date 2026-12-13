@@ -8,7 +8,6 @@ from sqlalchemy import func, select
 from test_postgres_runtime import engine as engine
 
 from finance_quant.api import create_app
-from finance_quant.application.monthly_weight_tasks import submit_monthly_weights
 from finance_quant.application.monthly_weights_sample import EVIDENCE_FILE, SAMPLE_ID, install_sample, sample_option
 from finance_quant.application.task_worker import run_task
 from finance_quant.application.tasks import TaskService
@@ -17,6 +16,7 @@ from finance_quant.persistence.market import MarketRepository
 from finance_quant.persistence.results import PgResultStore
 from finance_quant.persistence.schema import dataset, research_run
 from finance_quant.persistence.tasks import PgTaskStore
+from support.monthly_weights_fixture import queue_legacy_monthly
 
 pytestmark = pytest.mark.skipif(os.environ.get("FINANCE_QUANT_TEST_POSTGRES") != "1", reason="isolated PostgreSQL only")
 URL = "/api/v1/research/tasks"
@@ -72,7 +72,7 @@ def test_sample_publishes_one_continuous_monthly_account(legacy_research, scenar
     submitted = client.post(URL, json=REQUEST, headers=headers)
     assert submitted.status_code == 422, submitted.text
     assert "monthly_weights" not in client.get("/api/v1/research/options").json()
-    identifier = submit_monthly_weights(service, REQUEST, headers["Idempotency-Key"])["id"]
+    identifier = queue_legacy_monthly(service, REQUEST, headers["Idempotency-Key"])["id"]
     terminal = execute(identifier)
     assert terminal["status"] == "succeeded", terminal
     result = terminal["result"]
@@ -108,7 +108,7 @@ def test_sample_publishes_one_continuous_monthly_account(legacy_research, scenar
     assert client.post(URL, json=REQUEST, headers=headers).json()["id"] == identifier
     replay = client.post(URL, json=REQUEST, headers={"Idempotency-Key": "monthly-integration-new"})
     assert replay.status_code == 422
-    second_task = execute(submit_monthly_weights(service, REQUEST, "monthly-integration-new")["id"])
+    second_task = execute(queue_legacy_monthly(service, REQUEST, "monthly-integration-new")["id"])
     assert second_task["result"] == {**result, "backtest_reused": True}
 
 
@@ -123,7 +123,7 @@ def test_missing_or_changed_sample_cannot_publish(engine, legacy_research):
     assert changed.status_code == 422
     submission = client.post(URL, json=REQUEST, headers=headers)
     assert submission.status_code == 422
-    identifier = submit_monthly_weights(service, REQUEST, headers["Idempotency-Key"])["id"]
+    identifier = queue_legacy_monthly(service, REQUEST, headers["Idempotency-Key"])["id"]
     (sample / "data" / EVIDENCE_FILE).unlink()
     assert sample_option(data)["sample"] is None
     assert client.post(URL, json=REQUEST, headers=headers).json()["id"] == identifier

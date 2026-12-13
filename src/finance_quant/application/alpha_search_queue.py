@@ -33,7 +33,7 @@ from finance_quant.application.research_requests import (
 )
 from finance_quant.application.task_context import TaskContext, register_snapshot_dataset
 from finance_quant.configuration import BacktestConfig, DataConfig, ResearchConfig
-from finance_quant.data.execution_universe import validate_execution_universe
+from finance_quant.data.execution_universe import is_fixed_snapshot, validate_snapshot_pool
 from finance_quant.data.financials import FinancialBinding, financial_root
 from finance_quant.data.market import freeze_market_snapshot, load_frozen_snapshot
 from finance_quant.data.snapshot_sources import is_synthetic_snapshot, snapshot_source_metadata
@@ -49,7 +49,6 @@ BUDGET_FIELDS = {
     "total_seconds": "total_seconds",
 }
 REQUEST_FIELDS = ("mode", "snapshot_id", "codes", "fields", "seeds", "folds", "horizon_ids", *BUDGET_FIELDS)
-MAX_STOCKS = 50
 
 
 def _days(calendar, manifest):
@@ -101,7 +100,7 @@ def alpha_search_options(service):
     devices = {device: transformer_binding(device) is not None for device in DEVICES}
     snapshots = []
     for identifier, (market, _, calendar, manifest) in snapshot_registry(service.data_root).items():
-        if manifest.get("universe_type", "fixed_user_selection") != "fixed_user_selection":
+        if not is_fixed_snapshot(manifest):
             continue
         days = _days(calendar, manifest)
         defaults = _default_folds(days)
@@ -145,7 +144,7 @@ def alpha_search_options(service):
         },
         "limits": {
             "min_codes": MIN_STOCKS,
-            "max_codes": MAX_STOCKS,
+            "max_codes": max((len(item["codes"]) for item in snapshots), default=0),
             **{key: BUDGET_LIMITS[name][1] for key, name in BUDGET_FIELDS.items()},
         },
     }
@@ -195,11 +194,11 @@ def prepare_alpha_search(service, search):
         raise ValueError("请从列表选择行情数据集")
     if (
         not isinstance(codes, list)
-        or not MIN_STOCKS <= len(codes) <= MAX_STOCKS
+        or len(codes) < MIN_STOCKS
         or any(not isinstance(code, str) for code in codes)
         or len(set(codes)) != len(codes)
     ):
-        raise ValueError(f"请选择 {MIN_STOCKS} 至 {MAX_STOCKS} 只不同股票")
+        raise ValueError(f"请选择至少 {MIN_STOCKS} 只不同股票")
     if (
         not isinstance(names, list)
         or not names
@@ -237,11 +236,7 @@ def prepare_alpha_search(service, search):
         folds.append(dates)
         cutoffs.append(signal_day(fold["observation_end"]))
     relative, manifest, digest = lookup_snapshot_meta(service.data_root, snapshot_id)
-    if manifest.get("universe_type", "fixed_user_selection") != "fixed_user_selection":
-        raise ValueError("AlphaGPT 搜索需要已发布的固定股票池")
-    if not set(codes).issubset(manifest["codes"]):
-        raise ValueError("股票不在所选快照中")
-    validate_execution_universe(codes)
+    validate_snapshot_pool(codes, manifest, fixed=True, minimum=MIN_STOCKS)
     parent = load_frozen_snapshot(
         service.data_root,
         {

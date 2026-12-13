@@ -149,7 +149,7 @@ def dynamic_preflight(config, plan, request, *, expected_sha=None, frozen_snapsh
     counts = None
     for candidate in plan.candidates:
         market, _, sessions, meta = load_research_input(
-            request,
+            {**request, "allocation": candidate.allocation} if candidate.allocation else request,
             config.data.root,
             candidate.factors,
             config.backtest,
