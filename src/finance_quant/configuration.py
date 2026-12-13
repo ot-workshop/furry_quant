@@ -14,6 +14,7 @@ from typing import Any
 from finance_quant.data.benchmarks import normalize_benchmark
 from finance_quant.data.financials import FinancialBinding
 from finance_quant.data.validation_config import CrosscheckConfig
+from finance_quant.research.allocation import allocation_config
 from finance_quant.research.execution_policy import EXECUTION_FIELDS, ExecutionCosts, validate_frequency
 from finance_quant.research.factor_library import requires_financials
 from finance_quant.research.neutralization import NeutralizationConfig, parse_neutralization
@@ -42,7 +43,9 @@ _DATE_PATTERNS = (
     re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})$"),
 )
 _BENCHMARKS = frozenset({"000300.SH", "000905.SH", "000852.SH", "000001.SH", "399001.SZ", "399006.SZ"})
-_TOP_LEVEL_FIELDS = frozenset({"data", "backtest", "runs_dir", "factors", "evaluation", "neutralization", "financials"})
+_TOP_LEVEL_FIELDS = frozenset(
+    {"data", "backtest", "runs_dir", "factors", "evaluation", "neutralization", "financials", "allocation"}
+)
 _DATA_FIELDS = frozenset({"root", "start", "end", "codes", "benchmark", "validation"})
 _FACTOR_FIELDS = frozenset(
     {"name", "weight", "window", "skip", "baseline_window", "id", "missing_policy", "formula_version"}
@@ -285,6 +288,12 @@ class ResearchConfig:
         if self.backtest.topk > len(self.data.codes):
             raise ValueError("topk must not exceed the number of data codes")
 
+        if self.allocation is not None:
+            policy = allocation_config(self.allocation, self.factors.weights, self.backtest.start, self.backtest.end)
+            for key in ("weight_start", "holdout_start"):
+                if key in policy and date.fromisoformat(policy[key]) < data_start:
+                    raise ValueError("调权起点或留出起点超出行情范围")
+            object.__setattr__(self, "allocation", policy)
         object.__setattr__(self, "runs_dir", runs_dir)
 
     def as_dict(self) -> dict[str, Any]:
@@ -302,6 +311,7 @@ class ResearchConfig:
             "runs_dir": str(self.runs_dir),
             "factors": self.factors.as_list(),
             "evaluation": self.evaluation.as_dict(),
+            **({"allocation": self.allocation} if self.allocation else {}),
             **(
                 {"neutralization": self.neutralization.as_dict()}
                 if self.neutralization != NeutralizationConfig()
@@ -450,4 +460,5 @@ def parse_config(document: Any, base: Path) -> ResearchConfig:
         evaluation=_evaluation_config(document),
         neutralization=parse_neutralization(document.get("neutralization")),
         financials=_financials(document, base),
+        allocation=_json_object(document, "allocation") if "allocation" in document else None,
     )

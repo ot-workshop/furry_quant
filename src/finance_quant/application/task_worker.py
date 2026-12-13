@@ -307,7 +307,7 @@ def _run_snapshot(context: TaskContext, request: dict, execution: dict) -> dict:
         references_frozen=frozen is not None,
         bound_factors=bound_factors,
     )
-    validate_research_data(config, market, calendar)
+    validate_research_data(config, market, calendar, check_scores=False)
     result_store = context.result_store_factory(dataset_record["id"] if dataset_record else None)
     context.stage("factors", "计算因子原始值、评分与排名", 1)
     factors = publish_factor_run(
@@ -319,6 +319,7 @@ def _run_snapshot(context: TaskContext, request: dict, execution: dict) -> dict:
         result_store=result_store,
         financials=config.financials,
         allocation=allocation_binding(config),
+        coverage_for=config.backtest,
         sessions=calendar.loc[calendar.is_open, "date"],
         frozen_snapshot=frozen,
     )

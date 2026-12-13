@@ -1058,6 +1058,16 @@ export function buildRequest(
     if (!config) errors.push("动态权重配置不可用，请刷新页面。");
     else {
       const { rules, holding_sessions, holdout_start } = config;
+      const dates = tradingDates(form, options);
+      const fixedPool = canMixSavedFormulas(form, options);
+      const weight_start = fixedPool ? config.weight_start : undefined;
+      if (
+        weight_start &&
+        (weight_start > form.start || dates.indexOf(weight_start) < 2)
+      )
+        errors.push(
+          "调权历史起点须为不晚于回测开始且有两个前置交易日的交易日。",
+        );
       if (factors.length < 2) errors.push("动态权重至少需要两个因子。");
       if (
         rules.minimum_common_days + holding_sessions + 1 >
@@ -1066,11 +1076,15 @@ export function buildRequest(
         errors.push("训练窗口过短，需覆盖有效天数、持有期和成交间隔。");
       if (
         holdout_start &&
-        (holdout_start < form.start ||
+        ((!fixedPool && holdout_start < form.start) ||
           holdout_start > form.end ||
-          !tradingDates(form, options).includes(holdout_start))
+          dates.indexOf(holdout_start) < 1)
       )
-        errors.push("留出起点须为回测区间内的交易日。");
+        errors.push(
+          fixedPool
+            ? "留出起点须为不晚于回测结束且有前置历史的交易日。"
+            : "留出起点须为回测区间内的交易日。",
+        );
       const limits: Allocation["limits"] = {};
       for (const factor of factors) {
         const key = factor.id ?? factor.name;
@@ -1095,6 +1109,7 @@ export function buildRequest(
         limits[key] = { ...item, minimum, maximum };
       }
       allocation = { ...config, limits };
+      if (!fixedPool) delete allocation.weight_start;
     }
   }
   if (errors.length || !data) return { request: null, errors };

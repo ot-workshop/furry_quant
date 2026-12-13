@@ -25,7 +25,10 @@ import {
 import { describeError, newIdempotencyKey, query } from "../api/http";
 import { focusNavigationHeading, navigate, paths } from "../app/routes";
 import { Chart } from "../components/charts";
-import { FactorLimits } from "../research/sections/AllocationSection";
+import {
+  FactorLimits,
+  HoldingPeriod,
+} from "../research/sections/AllocationSection";
 import { Disclosure } from "../components/Disclosure";
 import {
   AppLink,
@@ -132,7 +135,7 @@ function Ledger({ record }: { record: LabPortfolio }) {
     <>
       <Section
         title="组合表现"
-        description={`Qlib · ${record.dates.join(" 至 ")} · ${periodLabel}`}
+        description={`Qlib · ${record.dates.join(" 至 ")} · ${periodLabel}${record.holding_sessions && selected.adjustments?.length ? ` · 收益标签持有 ${record.holding_sessions} 个交易日` : ""}`}
       >
         <div className="alpha-lab-portfolio-stats">
           {accounts.map(([key, account]) => (
@@ -417,6 +420,7 @@ function PortfolioConfig({
     candidate_ids: ids,
     dates: model.plan.periods.holdout,
     evidence_policy: "pre_holdout",
+    holding_sessions: archive?.holding_sessions ?? 1,
     weight_start: model.weight_start ?? model.plan.periods.validation[0],
     backtest: model.plan.backtest,
     variants: ["weekly"],
@@ -518,6 +522,7 @@ function PortfolioConfig({
           >
             <Input type="date" autoComplete="off" />
           </Form.Item>
+          <HoldingPeriod name="holding_sessions" />
           <NumericFields path={["rules"]} fields={weightFields} />
         </Disclosure>
         <Disclosure label="自定义每条公式的初始权重">

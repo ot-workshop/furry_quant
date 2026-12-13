@@ -1,34 +1,19 @@
-"""Execute frozen candidate pools through the existing Qlib account service."""
+"""Bind frozen AlphaGPT candidates to the ordinary fixed-pool research account."""
 
-from dataclasses import asdict
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from types import SimpleNamespace
+from dataclasses import replace
 
 import pandas as pd
 
 from finance_quant.alpha_lab.artifacts import folder, write
 from finance_quant.alpha_lab.config import Plan, Portfolio
-from finance_quant.alpha_lab.data import execution_market, load_data, snapshot_result_store
+from finance_quant.alpha_lab.data import load_data, snapshot_result_store
 from finance_quant.alpha_lab.inputs import check_model_binding, load_model, validate_portfolio
 from finance_quant.alpha_lab.resources import register_archive
 from finance_quant.alpha_lab.scoring import interval
-from finance_quant.application.benchmark_workflow import publish_benchmark_view
-from finance_quant.application.monthly_weights import execute_weight_variants
-from finance_quant.checksums import canonical_json_sha256
-from finance_quant.research.dynamic_weights import (
-    WeightRules,
-    fit_weight_schedule,
-    market_evidence,
-    parse_limits,
-    score_history,
-    weight_schedule,
-)
-from finance_quant.research.evaluation import forward_open_labels
-from finance_quant.research.fundamentals import fundamentals_for
+from finance_quant.application.monthly_weights import period_metrics
+from finance_quant.application.real_workflow import PortfolioSource, run_configured
+from finance_quant.research.dynamic_weights import weight_schedule
 from finance_quant.research.manual_formula import MANUAL_FORMULA
-from finance_quant.research.monthly_weights import build_test_signals
-from finance_quant.research.performance import apply_reporting_rate
 from finance_quant.research.registry import FactorConfig, FactorSpec
 
 
@@ -66,13 +51,47 @@ def _receipt(row, aliases):
     }
 
 
-def _counter(context, phase, label, completed):
-    # Limit writes to the task store for long histories.
-    def update(done, total):
+def _progress(context, label, first):
+    def update(step, done, total):
+        if step == "execution":
+            context.stage("backtest", f"{label} · Qlib 撮合与扣费", 2)
+            return
         if done in (1, total) or done % max(1, (total + 19) // 20) == 0:
-            context.stage(phase, f"{label} · 已完成 {done} / {total}", completed)
+            title = {"factors": "历史因子计算", "sessions": "交易日截面排名", "allocation": "估计权重（含预热）"}[step]
+            context.stage(
+                "factors" if first else "backtest", f"{label} · {title} · 已完成 {done} / {total}", 1 if first else 2
+            )
 
     return update
+
+
+def _account(run, identifier, aliases, fixed):
+    allocation = run["metadata"].get("allocation")
+    if allocation:
+        schedule = allocation["periods"]
+        warmup = [_receipt(row, aliases) for row in allocation.get("warmup_periods", ())]
+        receipts = [_receipt(row, aliases) for row in schedule]
+        for receipt, summary in zip(receipts, period_metrics(run, schedule), strict=True):
+            receipt.update({k: summary[k] for k in ("cost_yuan", "average_daily_turnover", "net_return")})
+    else:
+        schedule = fixed
+        receipts, warmup = [], []
+    return {
+        "metrics": run["summary"]["metrics"],
+        "equity": run["equity"],
+        "run_id": identifier,
+        "weights": [
+            {
+                **{k: row[k] for k in ("first_execution", "last_execution")},
+                "weights": {formula: row["weights"][alias] for formula, alias in aliases.items()},
+            }
+            for row in schedule
+        ],
+        "adjustments": receipts,
+        "warmup_adjustments": warmup,
+        "trade_count": len(run["trades"]),
+        "trades": run["trades"],
+    }
 
 
 def execute_portfolio(context, execution):
@@ -86,9 +105,7 @@ def execute_portfolio(context, execution):
     root = folder(context.runs_root, context.identifier)
     root.mkdir(parents=True, exist_ok=True)
     context.stage("prepare", f"读取冻结行情和财务数据 · {len(candidates)} 条公式", 0)
-    frozen, sessions, instruments, financial, configured = load_data(context.data_root, root, plan, model["snapshot"])
-    market, benchmark, _, manifest = frozen.inputs
-    market = execution_market(market, manifest)
+    frozen, sessions, _, _, configured = load_data(context.data_root, root, plan, model["snapshot"])
     if requested.dates[0] < sessions[0].date() or requested.dates[1] > sessions[-1].date():
         raise ValueError("组合区间超出冻结行情覆盖范围")
     left, right = interval(sessions, requested.dates)
@@ -109,155 +126,45 @@ def execute_portfolio(context, execution):
             for row, version in candidates
         )
     )
-    rules = WeightRules.parse(requested.rules, factors.weights)
-    limits = parse_limits(
-        {aliases[key]: value for key, value in requested.limits.items()}, factors.weights, rules.maximum_weight
-    )
-    context.stage("prepare", f"核对行情可见时间和交易状态 · {len(instruments)} 只股票", 0)
-    evidence, statuses = market_evidence(market)
-    context.stage("factors", f"计算历史因子值 · {len(candidates)} 条公式", 1)
-    history, exclusions = score_history(
-        market,
-        sessions,
-        factors,
-        fundamentals_for(financial, factors, market),
-        evidence,
-        statuses,
-        on_factor=_counter(context, "factors", "历史因子计算", 1),
-        on_session=_counter(context, "factors", "交易日截面排名", 1),
-    )
-    context.stage("factors", "对齐收益标签与调权证据截止日", 1)
-    labels = forward_open_labels(market, sessions, 1, sessions[right].strftime("%Y-%m-%d"))
-    holdout = (
-        int(sessions.searchsorted(pd.Timestamp(plan.periods.holdout[0])))
-        if requested.evidence_policy == "pre_holdout"
-        else None
-    )
+    policy = requested.allocation_policy(weights)
+    limits = {aliases[key]: entry for key, entry in policy["limits"].items()}
     params = requested.backtest.configured(sessions[left + 1].date(), sessions[right].date())
-
+    if params.benchmark == configured.data.benchmark:
+        params = replace(params, benchmark=None)
+    base = replace(configured, runs_dir=context.runs_root, backtest=params, factors=factors)
+    start = sessions[warm_left + 1].date().isoformat()
+    binding = {**policy, "limits": limits, "weight_start": start}
+    if requested.evidence_policy == "pre_holdout":
+        boundary = sessions.searchsorted(pd.Timestamp(plan.periods.holdout[0]))
+        binding["holdout_start"] = sessions[boundary].date().isoformat()
     store = snapshot_result_store(context, frozen, plan)
     accounts = {}
-    with TemporaryDirectory(prefix="qlib-", dir=root, ignore_cleanup_errors=True) as temporary:
-        names = {"daily": "按日调权", "fixed": "固定权重", "monthly": "按月调权", "weekly": "按周调权"}
-        for index, frequency in enumerate(requested.variants, 1):
-            label = f"方案 {index}/{len(requested.variants)} · {names[frequency]}"
-            context.stage("backtest", f"{label} · 构建调权日历", 2)
-            schedule = list(
-                periods(
-                    sessions,
-                    left if frequency == "fixed" else warm_left,
-                    right,
-                    frequency,
-                    rules.window_sessions,
-                    holdout_index=holdout,
-                    limits=limits if frequency != "fixed" else None,
-                )
-            )
-            progress = _counter(context, "backtest", f"{label} · 估计权重（含预热）", 2)
-            total = len(schedule)
-            if frequency != "fixed":
-                schedule = fit_weight_schedule(
-                    schedule,
-                    labels,
-                    history,
-                    exclusions,
-                    evidence,
-                    statuses,
-                    factors,
-                    rules,
-                    limits=limits,
-                    compact=True,
-                )
-            active, warmup, receipts = [], [], []
-            for number, fitted in enumerate(schedule, 1):
-                if frequency != "fixed":
-                    progress(number, total)
-                row = {
-                    k: fitted[k] for k in ("month", "signal_date", "first_execution", "last_execution", "executions")
-                }
-                row["weights"] = fitted.get("weights", factors.weights)
-                executions = {
-                    day: execution
-                    for day, execution in row["executions"].items()
-                    if params.start <= execution <= params.end
-                }
-                if executions:
-                    active.append(
-                        {
-                            **row,
-                            "executions": executions,
-                            "signal_date": next(iter(executions)),
-                            "first_execution": next(iter(executions.values())),
-                            "last_execution": list(executions.values())[-1],
-                        }
-                    )
-                if frequency != "fixed":
-                    receipt = _receipt(fitted, aliases)
-                    if executions:
-                        receipt.update({key: active[-1][key] for key in ("first_execution", "last_execution")})
-                        receipts.append(receipt)
-                    else:
-                        warmup.append(receipt)
-            schedule = active
-            context.stage("backtest", f"{label} · 生成 {right - left} 个交易日的组合信号", 2)
-            signals, _, _ = build_test_signals(
-                history, exclusions, schedule, instruments, params.topk, fixed={"static": factors.weights}
-            )
-            key = "static" if frequency == "fixed" else "dynamic"
-            chosen = {key: signals[key]}
-            board = {"months": schedule, "signal_sha256": {key: canonical_json_sha256(chosen[key])}}
-            config = SimpleNamespace(backtest=params, data=configured.data)
-            inputs = market, benchmark, sessions, instruments, schedule, None, None
-            context.stage("backtest", f"{label} · Qlib 撮合与扣费", 2)
-            _, _, _, _, run, summaries = next(
-                execute_weight_variants(
-                    f"{context.identifier}-{frequency}",
-                    board,
-                    config,
-                    inputs,
-                    chosen,
-                    Path(temporary) / frequency,
-                    fixed={"static": factors.weights},
-                )
-            )
-            if frequency != "fixed":
-                for receipt, summary in zip(receipts, summaries, strict=True):
-                    receipt.update({k: summary[k] for k in ("cost_yuan", "average_daily_turnover", "net_return")})
-            identifier = f"alpha-lab-{context.identifier}-{frequency}"
-            run = apply_reporting_rate(run, plan.reward.risk_free_rate)
-            run["summary"].update(
-                id=identifier, name=f"{model['name']} · {frequency}", is_synthetic=bool(manifest.get("is_synthetic"))
-            )
-            run["metadata"].update(
-                data_version=manifest["id"],
-                alpha_lab_model=requested.model_id,
-                evidence_policy=requested.evidence_policy,
-                alpha_lab_task=context.identifier,
-            )
-            context.stage("backtest", f"{label} · 保存账户和基准数据", 2)
-            store.publish("backtests", identifier, run)
-            if params.benchmark and params.benchmark != manifest["benchmark"]:
-                view = publish_benchmark_view(
-                    context.runs_root, identifier, params.benchmark, calendar=sessions, result_store=store
-                )
-                identifier = view["run_id"]
-                run = store.get("backtests", identifier)
-            accounts[frequency] = {
-                "metrics": run["summary"]["metrics"],
-                "equity": run["equity"],
-                "run_id": identifier,
-                "weights": [
-                    {
-                        **{k: row[k] for k in ("first_execution", "last_execution")},
-                        "weights": {formula: row["weights"][alias] for formula, alias in aliases.items()},
-                    }
-                    for row in schedule
-                ],
-                "adjustments": receipts,
-                "warmup_adjustments": warmup,
-                "trade_count": len(run["trades"]),
-                "trades": run["trades"],
-            }
+    names = {"daily": "按日调权", "fixed": "固定权重", "monthly": "按月调权", "weekly": "按周调权"}
+    context.stage("factors", f"计算历史因子值 · {len(candidates)} 条公式", 1)
+    for index, frequency in enumerate(requested.variants, 1):
+        label = f"方案 {index}/{len(requested.variants)} · {names[frequency]}"
+        fixed = []
+        allocation = None
+        if frequency == "fixed":
+            fixed = [
+                {**row, "weights": factors.weights}
+                for row in periods(sessions, left, right, frequency, policy["rules"]["window_sessions"])
+            ]
+        else:
+            allocation = {**binding, "frequency": frequency}
+        result = run_configured(
+            replace(base, allocation=allocation),
+            result_store=store,
+            frozen_snapshot=frozen,
+            risk_free_rate=plan.reward.risk_free_rate,
+            portfolio_source=PortfolioSource(
+                context.identifier, requested.model_id, model["name"], frequency, requested.evidence_policy
+            ),
+            on_progress=_progress(context, label, index == 1),
+        )
+        identifier = result["run_id"]
+        context.stage("backtest", f"{label} · 核对账户和分期费用", 2)
+        accounts[frequency] = _account(store.get("backtests", identifier), identifier, aliases, fixed)
     context.stage("publish", f"汇总 {len(accounts)} 份账户并关联回测报告", 3)
     archive_id = register_archive(
         store,
@@ -283,12 +190,13 @@ def execute_portfolio(context, execution):
             "archive_id": archive_id,
             "dataset_id": getattr(store, "dataset_id", None),
             "dates": [params.start, params.end],
-            "weight_start": str(warm_start),
+            "weight_start": start,
             "evidence_policy": requested.evidence_policy,
             "model_binding": execution.get("model_binding"),
             "accounts": accounts,
             "candidate_ids": requested.candidate_ids,
-            "rules": asdict(rules),
+            "rules": policy["rules"],
+            "holding_sessions": policy["holding_sessions"],
             "limits": {key: limits[alias] for key, alias in aliases.items()},
             "backtest": requested.backtest.model_dump(),
         },

@@ -40,6 +40,7 @@ def allocation_config(value, static, start, end):
         "rules",
         "holding_sessions",
         "holdout_start",
+        "weight_start",
     }:
         raise ValueError("动态权重配置包含未知字段")
     settings = value.get("rules", {})
@@ -53,19 +54,21 @@ def allocation_config(value, static, start, end):
         or horizon + rules.minimum_common_days + 1 > rules.window_sessions
     ):
         raise ValueError("训练窗口需容纳最少有效天数、1 至 252 日的持有期和成交间隔")
+    warm = value.get("weight_start", start)
     holdout = value.get("holdout_start")
-    if holdout is not None:
-        if (
-            not isinstance(holdout, str)
-            or not start <= holdout <= end
-            or date.fromisoformat(holdout).isoformat() != holdout
-        ):
-            raise ValueError("留出起点须在回测区间内")
+    for day in (warm, holdout if holdout is not None else start):
+        if not isinstance(day, str) or date.fromisoformat(day).isoformat() != day:
+            raise ValueError("调权日期须为 YYYY-MM-DD")
+    if warm > start:
+        raise ValueError("调权起点不能晚于回测开始")
+    if holdout and holdout > end:
+        raise ValueError("留出起点不能晚于回测结束")
     return {
         "frequency": validate_frequency(value.get("frequency", "weekly")),
         "rules": asdict(rules),
         "holding_sessions": horizon,
         "limits": parse_limits(value.get("limits", {}), static, rules.maximum_weight),
+        **({"weight_start": warm} if warm < start else {}),
         **({"holdout_start": holdout} if holdout else {}),
     }
 
@@ -73,7 +76,7 @@ def allocation_config(value, static, start, end):
 class SectionAllocation:
     """Consume past score rows only. Publish the same scores to evaluation and Qlib."""
 
-    def __init__(self, market, sessions, config, binding, manifest):
+    def __init__(self, market, sessions, config, binding, manifest, *, on_progress=None):
         sessions = pd.DatetimeIndex(sessions)
         start, end = binding["start"], binding["end"]
         policy = allocation_config(binding["policy"], config.weights, start, end)
@@ -81,9 +84,13 @@ class SectionAllocation:
         holdout = policy.get("holdout_start")
         if holdout and pd.Timestamp(holdout) not in sessions:
             raise ValueError("留出起点须为交易日")
+        warm = policy.get("weight_start", start)
+        if warm not in sessions or start not in sessions or end not in sessions:
+            raise ValueError("调权及回测起止须为快照内交易日")
+        self.on_progress = on_progress
         self.schedule = weight_schedule(
             sessions,
-            int(sessions.get_loc(start)),
+            int(sessions.get_loc(warm)),
             int(sessions.get_loc(end)),
             rules.window_sessions,
             frequency=policy["frequency"],
@@ -125,6 +132,8 @@ class SectionAllocation:
                 {
                     key: row[key]
                     for key in (
+                        "month",
+                        "cutoff_at",
                         "signal_date",
                         "first_execution",
                         "last_execution",
@@ -139,6 +148,8 @@ class SectionAllocation:
                 }
             )
             self.index += 1
+            if self.on_progress:
+                self.on_progress("allocation", self.index, len(self.schedule))
             for expired in [d for d in self.days if d < row["window_dates"][0]]:
                 for key in self.days.pop(expired):
                     del self.history[key]

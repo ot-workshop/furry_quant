@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import pandas as pd
@@ -32,6 +32,17 @@ from finance_quant.research.registry import FactorConfig
 from finance_quant.storage import ResultStore
 
 
+@dataclass(frozen=True)
+class PortfolioSource:
+    """Attach the originating model and task without changing account execution."""
+
+    task_id: str
+    model_id: str
+    name: str
+    variant: str
+    evidence_policy: str
+
+
 def financial_limitation(factor_metadata: dict) -> str:
     """Result limitation describing whether, and how, financial statements were used."""
     financial = factor_metadata.get("financial_data")
@@ -45,6 +56,10 @@ def financial_limitation(factor_metadata: dict) -> str:
 
 def adjusted_quotes(market: pd.DataFrame, benchmark: pd.DataFrame) -> pd.DataFrame:
     frame = market.sort_values(["instrument", "date"]).copy()
+    if "is_suspended" in frame:
+        unknown = frame.is_suspended.isna()
+        frame.loc[unknown, "is_suspended"] = True
+        frame.loc[unknown, "volume"] = 0.0
     frame["factor"] = frame["adj_factor"] / frame.groupby("instrument")["adj_factor"].transform("first")
     for field in ["open", "close", "high", "low", "up_limit", "down_limit"]:
         frame[field] = frame[field] * frame["factor"]
@@ -84,6 +99,9 @@ def _run_real_execution(
     financials=None,
     frozen_snapshot: FrozenMarketSnapshot | None = None,
     formula_source: dict | None = None,
+    portfolio_source: PortfolioSource | None = None,
+    coverage_for=None,
+    on_progress=None,
     risk_free_rate: float = RISK_FREE_RATE,
 ) -> dict:
     """Parameters come from a validated :class:`BacktestConfig`; there are no hidden defaults."""
@@ -110,6 +128,8 @@ def _run_real_execution(
         result_store=result_store,
         financials=financials,
         allocation=allocation,
+        coverage_for=coverage_for,
+        on_progress=on_progress,
         sessions=sessions,
         frozen_snapshot=frozen_snapshot,
     )
@@ -142,10 +162,14 @@ def _run_real_execution(
         provenance["factors"] = factors["metadata"]["factor_config"]
     if formula_source is not None:
         provenance["formula_source"] = formula_source
+    if portfolio_source:
+        provenance["portfolio_source"] = asdict(portfolio_source)
     if risk_free_rate != RISK_FREE_RATE:
         provenance["annual_risk_free_rate"] = risk_free_rate
     fingerprint = sha256_text(json.dumps(provenance, sort_keys=True))[:12]
     run_id, factor_id = f"real-qlib-{fingerprint}", factors["metadata"]["id"]
+    if portfolio_source:
+        run_id = f"alpha-lab-{portfolio_source.task_id}-{portfolio_source.variant}"
     store = result_store or ResultStore(runs_dir)
     if store.exists("backtests", run_id) and store.exists("factors", factor_id):
         existing = store.get("backtests", run_id)
@@ -156,6 +180,10 @@ def _run_real_execution(
                 "factor_run_id": factor_id,
                 "metrics": existing["summary"]["metrics"],
             }
+        if portfolio_source:
+            raise ValueError("组合账户已存在，来源或配置不一致，拒绝覆盖")
+    if on_progress:
+        on_progress("execution", 0, 1)
     quotes = adjusted_quotes(market, benchmark)
     names = market.drop_duplicates("instrument").set_index("instrument")["name"].to_dict()
     qlib_dir = runs_dir / ".qlib" / fingerprint
@@ -205,8 +233,26 @@ def _run_real_execution(
             financial_limitation(factors["metadata"]),
         ],
     )
+    if portfolio_source:
+        result["summary"]["name"] = f"{portfolio_source.name} · {portfolio_source.variant}"
+        result["metadata"].update(
+            alpha_lab_task=portfolio_source.task_id,
+            alpha_lab_model=portfolio_source.model_id,
+            evidence_policy=portfolio_source.evidence_policy,
+        )
     if allocation:
-        result["metadata"]["allocation"] = factors["metadata"]["allocation"]
+        history = factors["metadata"]["allocation"]
+        # Factor history includes warm-up. Account periods begin at the first actual execution.
+        periods = history["periods"]
+        result["metadata"]["allocation"] = {
+            **history,
+            "periods": [
+                {**row, "first_execution": max(start, row["first_execution"])}
+                for row in periods
+                if row["last_execution"] >= start
+            ],
+            "warmup_periods": [row for row in periods if row["last_execution"] < start],
+        }
     if formula_source is not None:
         result["metadata"]["formula_source"] = formula_source
     if manifest.get("cross_validation"):
@@ -283,6 +329,8 @@ def run_configured(
     result_store=None,
     frozen_snapshot: FrozenMarketSnapshot | None = None,
     formula_source: dict | None = None,
+    portfolio_source: PortfolioSource | None = None,
+    on_progress=None,
     risk_free_rate: float = RISK_FREE_RATE,
 ) -> dict:
     """A config must match the frozen data selection, including the scoring universe."""
@@ -299,5 +347,8 @@ def run_configured(
         financials=config.financials,
         frozen_snapshot=frozen_snapshot,
         formula_source=formula_source,
+        portfolio_source=portfolio_source,
+        coverage_for=config.backtest if portfolio_source or config.allocation else None,
+        on_progress=on_progress,
         risk_free_rate=risk_free_rate,
     )

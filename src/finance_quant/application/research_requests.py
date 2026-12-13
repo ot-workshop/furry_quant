@@ -23,7 +23,7 @@ from finance_quant.application.market_requests import (
     validate_market_request,
     validate_pool_filters,
 )
-from finance_quant.application.research_readiness import validate_warmup
+from finance_quant.application.research_readiness import validate_score_coverage, validate_warmup
 from finance_quant.checksums import file_sha256, sha256_bytes, sha256_text
 from finance_quant.configuration import BacktestConfig, DataConfig, ResearchConfig
 from finance_quant.data.benchmarks import benchmark_options
@@ -51,6 +51,7 @@ from finance_quant.data.validation_config import CrosscheckConfig
 from finance_quant.research.allocation import allocation_config
 from finance_quant.research.factor_expression import VALUATION_INPUTS
 from finance_quant.research.factor_library import FACTOR_LIBRARY, requires_financials, uses_financials
+from finance_quant.research.financial_features import FEATURES
 from finance_quant.research.fundamentals import fundamentals_for
 from finance_quant.research.manual_formula import MANUAL_FORMULA, ExpressionVersion
 from finance_quant.research.market_factors import market_factors
@@ -467,6 +468,7 @@ def validate_request(
     runs_root: Path,
     *,
     financials=None,
+    defer_scoring=False,
     references_frozen=False,
     frozen_snapshot: FrozenMarketSnapshot | None = None,
     warehouse_source: tuple[Path, str] | None = None,
@@ -527,6 +529,10 @@ def validate_request(
     obj = document["data"]
     if not isinstance(obj, dict) or obj.get("mode") not in {"snapshot", "index_warehouse", "market_warehouse"}:
         raise ValueError("请选择数据集：固定股票池快照或沪深300历史成分仓库")
+    policy = financial_extra.get("allocation", {})
+    if obj["mode"] != "snapshot" or "filters" in obj:
+        if "weight_start" in policy or policy.get("holdout_start", backtest.start) < backtest.start:
+            raise ValueError("提前调权或提前冻结证据需要未筛选的固定股票池")
     if obj["mode"] == "market_warehouse":
         selected, pins, option = validate_market_request(
             obj, data_root, backtest, factors, evaluation, warehouse_source=warehouse_source
@@ -629,7 +635,9 @@ def validate_request(
     if backtest.initial_cash > 1e12:
         raise ValueError("初始资金不能超过一万亿元")
     require_financial_coverage(binding, list(data.codes), factors)
-    config = ResearchConfig(data, backtest, runs_root, factors, evaluation, neutralization, binding)
+    config = ResearchConfig(
+        data, backtest, runs_root, factors, evaluation, neutralization, binding, financial_extra.get("allocation")
+    )
     if frozen_snapshot is not None:
         execution["manifest_sha256"] = frozen_snapshot.manifest_sha256
     if "filters" in obj:
@@ -652,7 +660,7 @@ def validate_request(
         normalized_data["filters"] = validate_pool_filters(obj["filters"], option, backtest, factors, calendar)
         neutral_extra = pool_industry_display(normalized_data, neutral_extra, neutralization)
     else:
-        validate_research_data(config, market, calendar)
+        validate_research_data(config, market, calendar, check_scores=not defer_scoring)
     return {
         "name": name.strip(),
         "data": normalized_data,
@@ -743,7 +751,7 @@ def request_config(
     )
 
 
-def validate_research_data(config: ResearchConfig, market, calendar) -> None:
+def validate_research_data(config: ResearchConfig, market, calendar, *, check_scores=True) -> None:
     validate_execution_universe(config.data.codes)
     sessions = pd.DatetimeIndex(calendar.loc[calendar.is_open, "date"])
     start, end = pd.Timestamp(config.backtest.start), pd.Timestamp(config.backtest.end)
@@ -757,9 +765,29 @@ def validate_research_data(config: ResearchConfig, market, calendar) -> None:
     if right - left + 1 <= max(config.evaluation.horizons):
         raise ValueError("回测交易日数须超过最长评估持有期；可延长回测或调小评估持有期")
     validate_warmup(config.data.start, config.data.end, config.backtest.start, config.factors, calendar)
+    if config.allocation:
+        first = config.allocation.get("weight_start", config.backtest.start)
+        holdout = config.allocation.get("holdout_start")
+        if first not in sessions or sessions.get_loc(first) < 2:
+            raise ValueError("调权起点须为交易日，且至少有两个前置交易日")
+        if holdout and (holdout not in sessions or not sessions.get_loc(holdout)):
+            raise ValueError("留出起点须为有前置历史的交易日")
+    # Inspect dependencies without calculating a panel or loading financial statements.
+    # A fillable earnings yield can score missing valuations. An expression still needs
+    # every market column it references, even when another factor permits imputation.
+    required: set[str] = set()
+    for spec in config.factors.specs:
+        if isinstance(spec.formula_version, ExpressionVersion):
+            required.update(spec.formula_version.expression.market_fields)
+        elif spec.name != "value" or spec.missing_policy == "exclude":
+            required.update(set(FACTOR_LIBRARY[spec.name].required_fields).difference(FEATURES))
+    if missing := required.difference(market.columns):
+        raise ValueError(f"所选因子缺少数据字段：{', '.join(sorted(missing))}")
+    saved = any(spec.saved_formula is not None for spec in config.factors.specs)
+    if not check_scores and not saved:
+        return
     codes = {to_qlib(code) for code in config.data.codes}
     selected = market.loc[market.instrument.isin(codes)]
-    saved = [spec for spec in config.factors.specs if spec.saved_formula is not None]
     if saved:
         expected = sessions[(sessions >= pd.Timestamp(config.data.start)) & (sessions <= pd.Timestamp(config.data.end))]
         if (
@@ -768,11 +796,8 @@ def validate_research_data(config: ResearchConfig, market, calendar) -> None:
             or not selected.date.isin(expected).all()
         ):
             raise ValueError("公式混选要求每只所选股票覆盖固定快照的全部交易日")
-        for spec in saved:
-            version = spec.formula_version
-            assert isinstance(version, ExpressionVersion)
-            if missing := version.expression.market_fields.difference(selected.columns):
-                raise ValueError(f"所选因子缺少数据字段：{', '.join(sorted(missing))}")
+    if not check_scores:
+        return
     try:
         result = market_factors(
             selected,
@@ -788,24 +813,7 @@ def validate_research_data(config: ResearchConfig, market, calendar) -> None:
         ):
             raise
         raise ValueError("历史预热数据不足或所选因子没有有效值，请缩短窗口或延后回测开始日期") from None
-    coverage = result["metadata"]["coverage_by_date"]
-    for date in sessions[left - 1 : right].strftime("%Y-%m-%d"):
-        required = max(2, config.backtest.topk)
-        if coverage.get(date, {}).get("eligible", 0) < required:
-            if result["metadata"].get("industry_coverage_by_date", {}).get(date, {}).get("no_residual_variation"):
-                raise ValueError(f"{date}行业中性化后无行业内有效区分，请扩大股票池，或关闭中性化")
-            detail = result["metadata"]["availability_by_date"][date]
-            definitions = result["metadata"]["factor_definitions"]
-            missing = "、".join(
-                f"{definitions[key]['label']}[{key}] {count['valid']}/{detail['universe']}只"
-                for key, count in detail["factors"].items()
-                if count["missing"]
-            )
-            raise ValueError(
-                f"{date}有效评分不足：共同有效{detail['eligible']}/{detail['universe']}只，至少需要{required}只"
-                f"（目标持股{config.backtest.topk}只）；不足指标：{missing or '共同交集不足'}。"
-                "请检查指标公式、历史预热及停牌，或调整股票池、窗口、回测起点和持股数"
-            )
+    validate_score_coverage(config.backtest, sessions, result["metadata"])
 
 
 def project_snapshot(

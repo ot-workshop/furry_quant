@@ -223,6 +223,16 @@ def _month_metrics(result, first: str, last: str) -> dict:
     }
 
 
+def period_metrics(run, periods):
+    """Value disjoint execution periods and reconcile fills to the same native account."""
+    summaries = [_month_metrics(run, row["first_execution"], row["last_execution"]) for row in periods]
+    if not isclose(
+        fsum(row["cost_yuan"] for row in summaries), run["summary"]["metrics"]["total_cost_amount"], abs_tol=1e-7
+    ):
+        raise ValueError("Monthly trade costs do not reconcile with the Qlib account")
+    return summaries
+
+
 def execute_weight_variants(identifier, plan, config, inputs, signals, scratch, *, fixed=FIXED_WEIGHTS):
     """Execute each requested weight regime in one continuous Qlib account."""
     market, benchmark, sessions, _, months, _, _ = inputs
@@ -258,11 +268,7 @@ def execute_weight_variants(identifier, plan, config, inputs, signals, scratch, 
             benchmark=to_qlib(config.data.benchmark),
             **options,
         )
-        summaries = [_month_metrics(run, month["first_execution"], month["last_execution"]) for month in months]
-        if not isclose(
-            fsum(row["cost_yuan"] for row in summaries), run["summary"]["metrics"]["total_cost_amount"], abs_tol=1e-7
-        ):
-            raise ValueError("Monthly trade costs do not reconcile with the Qlib account")
+        summaries = period_metrics(run, months)
         yield variant, execution_binding, factor_id, rows, run, summaries
 
 

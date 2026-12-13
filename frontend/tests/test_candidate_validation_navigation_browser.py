@@ -411,6 +411,8 @@ def test_portfolio_submits_and_shows_only_effective_weekly_receipts(engine, brow
         page.goto(f"{origin}/factor-research/portfolios/{model}?configure=1&factor={formula}&factor={second}")
         expect(page.get_by_text("严格留出", exact=True)).to_be_visible()
         page.get_by_text("滚动回放", exact=True).click()
+        page.get_by_text("动态权重参数", exact=True).click()
+        page.get_by_role("spinbutton", name="收益标签持有期").fill("3")
         with page.expect_response(
             lambda response: response.request.method == "POST" and response.url.endswith("/portfolios")
         ) as accepted:
@@ -427,8 +429,10 @@ def test_portfolio_submits_and_shows_only_effective_weekly_receipts(engine, brow
         assert result["status"] == "succeeded", result["error"]
         recorded = read(folder(runs, task_id) / "portfolio.json")
         assert recorded["evidence_policy"] == "rolling"
+        assert recorded["holding_sessions"] == 3
         weekly = recorded["accounts"]["weekly"]
         receipts = weekly["adjustments"]
+        assert store.get("backtests", weekly["run_id"])["metadata"]["allocation"]["policy"]["holding_sessions"] == 3
         assert len(weekly["weights"]) == len(receipts) > 1
         assert receipts[-1]["training_evidence_cutoff_at"][:10] > SAMPLE_START
         assert sum(r["cost_yuan"] for r in receipts) == pytest.approx(
@@ -508,6 +512,11 @@ def test_ordinary_allocation_form_submission_receipts_and_reuse(engine, browser,
         step.press("Tab")
         page.locator('[aria-label="统一调权周期"]').get_by_text("每日", exact=True).click()
         page.locator('[aria-label$="调权周期"]').last.get_by_text("每月", exact=True).click()
+        page.get_by_text("估计窗口与留出设置", exact=True).click()
+        warm = page.get_by_label("调权历史起点", exact=True)
+        earliest = warm.get_attribute("min")
+        assert earliest and earliest < warm.get_attribute("max")
+        warm.fill(earliest)
         expect(submit).to_be_enabled()
         step.evaluate("element=>element.scrollIntoView({block:'center'})")
         page.screenshot(path=tmp_path / "allocation-config.png", animations="disabled")
@@ -520,6 +529,7 @@ def test_ordinary_allocation_form_submission_receipts_and_reuse(engine, browser,
         task_id = created.json()["id"]
         policy = created.json()["request"]["allocation"]
         assert policy["frequency"] == "daily" and policy["rules"]["maximum_change"] == 0.05
+        assert policy["weight_start"] == earliest
         assert any(limit.get("frequency") == "monthly" for limit in policy["limits"].values())
         assert any(limit["minimum"] == 0.15 for limit in policy["limits"].values())
         assert queue.claim(worker_id="allocation-browser-test") == task_id
@@ -530,6 +540,13 @@ def test_ordinary_allocation_form_submission_receipts_and_reuse(engine, browser,
         account = store.get("backtests", account_id)
         periods = account["metadata"]["allocation"]["periods"]
         assert account["trades"] and len(periods) > 8
+        prehistory = account["metadata"]["allocation"]["warmup_periods"]
+        assert prehistory[0]["first_execution"] == earliest
+        assert (
+            prehistory[-1]["last_execution"]
+            < periods[0]["first_execution"]
+            == created.json()["request"]["backtest"]["start"]
+        )
         page.goto(f"{origin}/backtests/{account_id}")
         expect(page.get_by_role("img", name="各期因子权重")).to_be_visible()
         expect(page.get_by_role("cell", name=periods[0]["first_execution"], exact=True).first).to_be_visible()
@@ -540,6 +557,8 @@ def test_ordinary_allocation_form_submission_receipts_and_reuse(engine, browser,
         expect(page.get_by_text("已载入任务", exact=False).first).to_be_visible()
         expect(step).to_have_value("5.00")
         expect(lower).to_have_value("15.00")
+        page.get_by_text("估计窗口与留出设置", exact=True).click()
+        expect(warm).to_have_value(earliest)
         page.get_by_text("固定权重", exact=True).first.click()
         expect(step).to_have_count(0)
         expect(submit).to_be_enabled()

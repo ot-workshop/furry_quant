@@ -11,6 +11,7 @@ from test_managed_data import Provider
 
 from finance_quant.configuration import BacktestConfig
 from finance_quant.data import shared_market
+from finance_quant.research import market_factors
 from finance_quant.research.registry import EvaluationConfig, FactorConfig
 from support.file_market import FileMarketStore
 from support.fixed_pool import publish_fixture_snapshot
@@ -47,3 +48,17 @@ def workspace(tmp_path):
         "evaluation": EvaluationConfig(horizons=(1, 3)).as_dict(),
     }
     return data_root, runs_root, request
+
+
+@pytest.fixture
+def factor_computations(monkeypatch):
+    """Count the real full-panel calculations without substituting scores or account data."""
+    calls = []
+    original = market_factors.calculate_factor_values
+
+    def counted(*args, **kwargs):
+        calls.append(len(args[0]))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(market_factors, "calculate_factor_values", counted)
+    return calls

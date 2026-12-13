@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from finance_quant.configuration import BacktestConfig
-from finance_quant.research.dynamic_weights import WeightRules, parse_limits
+from finance_quant.research.allocation import allocation_config
 from finance_quant.research.performance import RISK_FREE_RATE
 
 RESELECT = "conditioned_alpha_reselect"
@@ -175,6 +175,7 @@ class Portfolio(Settings):
     backtest: Backtest
     dates: tuple[date, date]
     weight_start: date | None = None
+    holding_sessions: int = Field(default=1, ge=1, le=252, strict=True)
     evidence_policy: Literal["pre_holdout", "rolling"] = "pre_holdout"
     variants: list[Literal["fixed", "daily", "monthly", "weekly"]] = Field(
         default_factory=lambda: ["fixed", "monthly", "weekly"], min_length=1
@@ -182,6 +183,19 @@ class Portfolio(Settings):
     limits: dict[str, dict] = Field(default_factory=dict)
     rules: dict[str, float | int] = Field(default_factory=dict)
     weights: dict[str, float] = Field(default_factory=dict)
+
+    def allocation_policy(self, static):
+        # Preserve the legacy AlphaLab default cap for existing requests.
+        return allocation_config(
+            {
+                "rules": {"maximum_weight": None, **self.rules},
+                "limits": self.limits,
+                "holding_sessions": self.holding_sessions,
+            },
+            static,
+            self.dates[0].isoformat(),
+            self.dates[1].isoformat(),
+        )
 
     @model_validator(mode="after")
     def valid(self):
@@ -198,8 +212,7 @@ class Portfolio(Settings):
         ):
             raise ValueError("初始权重须覆盖所有因子，合计为 100%")
         static = self.weights or dict.fromkeys(self.candidate_ids, 1 / len(self.candidate_ids))
-        rules = WeightRules.parse(self.rules, static)
-        parse_limits(self.limits, static, rules.maximum_weight)
+        self.allocation_policy(static)
         if any("frequency" in entry for entry in self.limits.values()) and len(set(self.variants) - {"fixed"}) != 1:
             raise ValueError("逐因子周期只适用于一个动态方案，可同时勾选固定权重")
         self.backtest.configured(*self.dates)

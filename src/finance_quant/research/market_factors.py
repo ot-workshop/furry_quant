@@ -147,6 +147,8 @@ def market_factors(
     scoring_universe=None,
     allow_empty_scores: bool = False,
     allocation=None,
+    visible=None,
+    on_progress=None,
 ) -> dict:
     """Score a market frame.
 
@@ -170,6 +172,7 @@ def market_factors(
         exchange_calendar=exchange_calendar,
         financials=financials,
         industry_history=industry_history if neutralization.industry_version else None,
+        on_factor=(lambda done, total: on_progress("factors", done, total)) if on_progress else None,
     )
     specs = {spec.key: spec for spec in config.specs}
     descriptors = {key: describe_spec(spec) for key, spec in specs.items()}
@@ -180,10 +183,20 @@ def market_factors(
     history_count = 0
     as_of = None
     available_dates = []
-    for date, section in frame.groupby("date", sort=True):
+    if allocation:
+        visible = allocation.visible
+    groups = frame.groupby("date", sort=True)
+    count = (
+        sum(day.strftime("%Y-%m-%d") <= allocation.metadata["end"] for day in groups.groups)
+        if allocation and on_progress
+        else groups.ngroups
+    )
+    for number, (date, section) in enumerate(groups, 1):
         day = date.strftime("%Y-%m-%d")
         if allocation and day > allocation.metadata["end"]:
             break
+        if on_progress and number > 1:
+            on_progress("sessions", number - 1, count)
         if row_sink is not None:
             history, diagnostics = [], []
         if dynamic_context is not None:
@@ -195,8 +208,10 @@ def market_factors(
             members = scoring_universe.get(day, ())
             section = section.loc[section.instrument.isin(members)].copy()
             universe = len(members)
-        if allocation:
-            section = section.loc[section.instrument.map(lambda code, day=day: (day, code) in allocation.visible)]
+        if visible is not None:
+            section = section.loc[section.instrument.map(lambda code, day=day: (day, code) in visible)]
+        elif "is_suspended" in section and section.is_suspended.hasnans:
+            section = section.loc[section.is_suspended.notna()]
         eligible, assigned, daily_availability, industry_coverage = section_eligibility(
             section,
             date,
@@ -268,6 +283,8 @@ def market_factors(
         available_dates.append(day)
         if row_sink is not None:
             row_sink("history", history)
+    if on_progress and count:
+        on_progress("sessions", count, count)
     if dynamic_context is not None and "universe_filters" in dynamic_context:
         for day, declared in dynamic_context["declared_universe"].items():
             availability.setdefault(

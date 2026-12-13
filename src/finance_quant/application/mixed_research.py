@@ -100,7 +100,12 @@ def _submit(connection, service, document, key):
         },
     )
     request, execution = validate_request(
-        document, service.data_root, service.runs_root, frozen_snapshot=frozen, bound_factors=factors
+        document,
+        service.data_root,
+        service.runs_root,
+        frozen_snapshot=frozen,
+        bound_factors=factors,
+        defer_scoring=True,
     )
     execution.update(frozen.binding())
     # JSONB may normalize numbers; keep the exact validated expression document.

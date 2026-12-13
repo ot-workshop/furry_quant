@@ -1,5 +1,6 @@
 """Regression coverage for the conditioned workflow and its native Qlib output."""
 
+from dataclasses import replace
 from functools import partial
 from types import SimpleNamespace
 
@@ -16,11 +17,14 @@ from finance_quant.alpha_lab.selection import freeze_candidates, validate_frozen
 from finance_quant.alpha_lab.training import Scorer, interval, rank_ic, rewards
 from finance_quant.alpha_lab.validation import execute_candidate_validation, validation_candidates
 from finance_quant.application.monthly_weights_sample import CODES, SAMPLE_END, SAMPLE_START, SNAPSHOT_LEAF
+from finance_quant.application.real_workflow import run_configured
 from finance_quant.data.benchmarks import publish_series
 from finance_quant.data.market import freeze_market_snapshot
 from finance_quant.research.alpha_batch_rewards import BatchRewards
 from finance_quant.research.alpha_formula_grammar import NUMERIC_CONSTANTS, FormulaGrammar
 from finance_quant.research.dynamic_weights import month_schedule
+from finance_quant.research.manual_formula import MANUAL_FORMULA
+from finance_quant.research.registry import FactorConfig, FactorSpec
 from finance_quant.storage import ResultStore
 from support.monthly_weights_fixture import create_fixture
 
@@ -206,6 +210,54 @@ def test_new_portfolio_publishes_three_real_synthetic_accounts(tmp_path):
         assert account["equity"] == ledger["equity"]
         assert account["metrics"]["total_return"] == pytest.approx(ledger["equity"][-1]["equity"] - 1)
         assert set(account["weights"][0]["weights"]) == set(ids)
+        assert ledger["metadata"]["alpha_lab_model"] == "model-test"
+        assert ledger["metadata"]["alpha_lab_task"] == context.identifier
+
+    # Build a separate ordinary account directly from the expressions and dates.
+    # No portfolio receipts, score artifacts, or cached accounts are reused.
+    other = tmp_path / "ordinary"
+    ref_store = ResultStore(other)
+    _, _, _, _, base = load_data(data, other, plan, frozen.binding())
+    factors = FactorConfig(
+        tuple(
+            FactorSpec(MANUAL_FORMULA, 1 / 3, id=f"alpha_{index}", formula_version=version_for(expr, plan.data.fields))
+            for index, expr in enumerate(expressions, 1)
+        )
+    )
+    reference = replace(
+        base,
+        backtest=plan.backtest.configured(*plan.periods.holdout),
+        factors=factors,
+        allocation={
+            "frequency": "weekly",
+            "weight_start": "2024-11-26",
+            "rules": {"minimum_common_days": 8, "maximum_weight": 0.35},
+            "holdout_start": SAMPLE_START,
+        },
+    )
+    match = run_configured(
+        reference, result_store=ref_store, frozen_snapshot=frozen, risk_free_rate=plan.reward.risk_free_rate
+    )
+    weekly = saved["accounts"]["weekly"]
+    assert not match["reused"] and match["run_id"] != weekly["run_id"]
+    native = ref_store.get("backtests", match["run_id"])
+    actual = store.get("backtests", weekly["run_id"])
+    policy = native["metadata"]["allocation"]
+    assert policy == actual["metadata"]["allocation"]
+    assert policy["periods"][0]["first_execution"] == SAMPLE_START
+    assert policy["warmup_periods"][-1]["last_execution"] < SAMPLE_START
+    assert [row["weights"] for row in policy["periods"]] == [
+        {f"alpha_{i}": receipt["weights"][key] for i, key in enumerate(ids, 1)} for receipt in weekly["adjustments"]
+    ]
+    for field in ("orders", "trades", "positions", "equity", "qlib_report"):
+        assert actual[field] == native[field]
+    rows = store.get("factors", actual["metadata"]["factor_run_id"])["history"]
+    assert rows == ref_store.get("factors", match["factor_run_id"])["history"]
+    assert any(r["date"] == SAMPLE_START for r in rows)
+    for row in rows:
+        if row["date"] == policy["periods"][0]["signal_date"]:
+            weights = policy["periods"][0]["weights"]
+            assert row["composite"] == pytest.approx(sum(row["scores"][k] * w for k, w in weights.items()))
 
 
 def test_native_scoring_works_without_the_report_benchmark(tmp_path, monkeypatch):

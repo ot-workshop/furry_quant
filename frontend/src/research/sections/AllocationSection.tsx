@@ -16,7 +16,13 @@ import type {
   WeightFrequency,
 } from "../../api/research";
 import { Disclosure } from "../../components/Disclosure";
-import { poolSize, frequencyLabel, type FormState } from "../form";
+import {
+  poolSize,
+  frequencyLabel,
+  tradingDates,
+  canMixSavedFormulas,
+  type FormState,
+} from "../form";
 const frequencies = Object.entries(frequencyLabel).map(([value, label]) => ({
   value,
   label,
@@ -115,6 +121,36 @@ export function FactorLimits({
   );
 }
 
+export function HoldingPeriod({
+  value,
+  onChange,
+  name,
+}: {
+  value?: number;
+  onChange?: (value: number) => void;
+  name?: string;
+}) {
+  return (
+    <Form.Item
+      name={name}
+      label="收益标签持有期"
+      tooltip="信号日后的首个交易日开盘买入，持有指定交易日后按开盘价计算收益。"
+    >
+      <InputNumber<number>
+        autoComplete="off"
+        style={{ width: "100%" }}
+        min={1}
+        max={252}
+        precision={0}
+        aria-label="收益标签持有期"
+        value={value}
+        suffix="交易日"
+        onChange={(v) => onChange?.(v ?? 1)}
+      />
+    </Form.Item>
+  );
+}
+
 export function AllocationSection({
   form,
   options,
@@ -137,6 +173,8 @@ export function AllocationSection({
           row.name) + (row.window ? " · " + row.window + "日" : ""),
     }));
   const { rules } = config;
+  const fixedPool = canMixSavedFormulas(form, options);
+  const dates = tradingDates(form, options);
   const set = (patch: Partial<Allocation>) =>
     update({ allocation: { ...config, ...patch } });
   const number = (
@@ -183,22 +221,10 @@ export function AllocationSection({
             />
           </Form.Item>
           {number("maximum_change", "单次最大变动", 0, 100, "个百分点", 100)}
-          <Form.Item
-            label="收益标签持有期"
-            tooltip="信号日后的首个交易日开盘买入，持有指定交易日后按开盘价计算收益。"
-          >
-            <InputNumber
-              autoComplete="off"
-              style={{ width: "100%" }}
-              min={1}
-              max={252}
-              precision={0}
-              aria-label="收益标签持有期"
-              value={config.holding_sessions}
-              suffix="交易日"
-              onChange={(v) => set({ holding_sessions: v ?? 1 })}
-            />
-          </Form.Item>
+          <HoldingPeriod
+            value={config.holding_sessions}
+            onChange={(v) => set({ holding_sessions: v })}
+          />
         </div>
         <Flex vertical gap={16}>
           <FactorLimits
@@ -237,11 +263,29 @@ export function AllocationSection({
               {number("half_life", "衰减半衰期", 1, 504, "交易日")}
               {number("static_share", "初始权重占比", 0, 100, "%", 100)}
               {number("smoothing", "沿用上期权重比例", 0, 100, "%", 100)}
+              {fixedPool && (
+                <Form.Item
+                  label="调权历史起点（可选）"
+                  tooltip="默认从回测首日调权。提前积累权重时，预热期不计入账户收益。"
+                >
+                  <Input
+                    type="date"
+                    aria-label="调权历史起点"
+                    min={dates[2]}
+                    max={form.start}
+                    autoComplete="off"
+                    value={config.weight_start ?? ""}
+                    onChange={(e) =>
+                      set({ weight_start: e.target.value || undefined })
+                    }
+                  />
+                </Form.Item>
+              )}
               <Form.Item label="留出起点（可选）">
                 <Input
                   type="date"
                   aria-label="留出起点"
-                  min={form.start}
+                  min={fixedPool ? dates[1] : form.start}
                   max={form.end}
                   autoComplete="off"
                   value={config.holdout_start ?? ""}

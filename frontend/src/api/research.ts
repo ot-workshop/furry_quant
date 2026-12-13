@@ -218,6 +218,7 @@ export interface FactorLimit {
   frequency?: WeightFrequency;
 }
 export interface Allocation {
+  weight_start?: string;
   frequency: WeightFrequency;
   holding_sessions: number;
   holdout_start?: string;

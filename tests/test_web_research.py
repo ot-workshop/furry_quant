@@ -257,15 +257,18 @@ def test_duplicate_json_fields_and_missing_idempotency_are_rejected(workspace):
     assert client.get("/api/v1/research/tasks").json()["total"] == 0
 
 
-def test_native_worker_uses_subset_and_exact_artifact_links(workspace):
+def test_native_worker_uses_subset_and_exact_artifact_links(workspace, factor_computations):
+    calls = factor_computations
     data, runs, request = workspace
     service = make_service(runs, data)
     original_pointer = (fixture_root(data) / "manifest.json").read_bytes()
     task = service.submit(request, "native-subset-123")
+    assert calls == []
     service.store.claim()
     completed = run_claimed(service, task["id"])
     assert completed["status"] == "succeeded", completed["error"]
     assert completed["progress"] == {"completed": 4, "total": 4}
+    assert len(calls) == 1 and calls[0] > 0
     store = ResultStore(runs)
     result = completed["result"]
     factors = store.get("factors", result["factor_run_id"])
@@ -287,6 +290,7 @@ def test_native_worker_uses_subset_and_exact_artifact_links(workspace):
     service.store.claim()
     run_claimed(service, repeated["id"])
     assert service.store.get(repeated["id"])["result"]["backtest_reused"]
+    assert len(calls) == 1
 
 
 def test_worker_failures_do_not_publish_success_or_expose_credentials(workspace, monkeypatch):

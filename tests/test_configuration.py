@@ -277,3 +277,24 @@ def test_utf8_bom_is_supported_and_duplicate_fields_are_rejected(tmp_path):
     path.write_text('{"data":{},"data":{}}', encoding="utf-8")
     with pytest.raises(ValueError, match="duplicate"):
         load_config(path)
+
+
+def test_dynamic_config_round_trips_without_losing_weight_history_or_holdout(tmp_path):
+    doc = valid_document()
+    doc["allocation"] = {
+        "frequency": "weekly",
+        "weight_start": "2026-08-10",
+        "holdout_start": "2026-08-31",
+        "holding_sessions": 3,
+        "limits": {"momentum": {"maximum": 0.5}, "value": {}, "volatility": {"frequency": "monthly"}},
+    }
+    config = load_config(write_config(tmp_path / "config.json", doc))
+    saved = config.as_dict()
+    assert saved["allocation"]["limits"]["momentum"]["maximum"] == 0.5
+    assert saved["allocation"]["rules"]["window_sessions"] == 126
+    assert saved["allocation"]["holding_sessions"] == 3
+    assert load_config(write_config(tmp_path / "again.json", saved)) == config
+    for invalid in ({"weight_start": "2026-09-21"}, {"holdout_start": "2025-01-02"}, {"holding_sessions": True}):
+        bad = {**doc, "allocation": {**doc["allocation"], **invalid}}
+        with pytest.raises(ValueError):
+            load_config(write_config(tmp_path / "bad.json", bad))

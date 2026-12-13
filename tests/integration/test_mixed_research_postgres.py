@@ -207,7 +207,8 @@ def test_mixed_public_request_rejects_unsupported_or_invalid_inputs(mixed, case)
     assert queue.list()["total"] == 0
 
 
-def test_dynamic_saved_formula_pins_limits_and_one_native_account(mixed):
+def test_dynamic_saved_formula_pins_limits_and_one_native_account(mixed, factor_computations):
+    calls = factor_computations
     client, _, store, execute, _, source, request = mixed
     key = "saved_formula_" + source["id"].removeprefix("saved-formula-")
     request["allocation"] = {
@@ -219,8 +220,10 @@ def test_dynamic_saved_formula_pins_limits_and_one_native_account(mixed):
         "rules": {"window_sessions": 8, "minimum_common_days": 2, "minimum_common_stocks": 3},
     }
     created = ready(submit(client, request), 202)
+    assert calls == []
     task = execute(created["id"])
     assert task["status"] == "succeeded", (task.get("error"), task.get("failure"))
+    assert len(calls) == 1 and calls[0] > 0
     result = task["result"]
     account = store.get("backtests", result["backtest_run_id"])
     detail = ready(client.get("/api/v1/backtests/" + result["backtest_run_id"]))

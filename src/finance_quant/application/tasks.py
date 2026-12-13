@@ -44,7 +44,7 @@ class TaskService:
             raise ValueError("旧版调权任务仅支持查看，请在新建研究中选择动态权重")
         if has_saved_formulas(document):
             return submit_mixed_research(self, document, key)
-        request, execution = validate_request(document, self.data_root, self.runs_root)
+        request, execution = validate_request(document, self.data_root, self.runs_root, defer_scoring=True)
         return self.store.create(request, execution, key)
 
     def submit_experiment(self, document: dict, key: str, *, result_store=None) -> dict[str, Any]:

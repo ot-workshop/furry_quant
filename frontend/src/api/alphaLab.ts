@@ -245,6 +245,7 @@ export type LabAccount = {
   run_id?: string;
 };
 export type LabPortfolio = {
+  holding_sessions?: number;
   evidence_policy?: EvidencePolicy;
   id: string;
   source: "imported" | "qlib";
@@ -256,6 +257,7 @@ export type LabPortfolio = {
   accounts: Partial<Record<Frequency, LabAccount>>;
 };
 export type PortfolioRequest = {
+  holding_sessions: number;
   evidence_policy: EvidencePolicy;
   model_id: string;
   candidate_ids: string[];
