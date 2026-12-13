@@ -3,6 +3,7 @@ import { AppShell } from "./app/AppShell";
 import { useRoute, type Route } from "./app/routes";
 import { Loading } from "./components/ui";
 
+const StrategiesPage = lazy(() => import("./pages/StrategiesPage"));
 const DashboardPage = lazy(() => import("./pages/DashboardPage"));
 const ResearchNewPage = lazy(() => import("./pages/ResearchNewPage"));
 const FormulaResearchPage = lazy(() => import("./pages/FormulaResearchPage"));
@@ -50,6 +51,8 @@ function Page({
           dynamicSnapshot={route.search.get("dynamic_snapshot")}
         />
       );
+    case "strategies":
+      return <StrategiesPage route={route} />;
     case "tasks":
       return <TasksPage focus={route.search.get("focus")} />;
     case "formula-help":

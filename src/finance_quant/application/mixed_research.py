@@ -32,14 +32,14 @@ def has_saved_formulas(document) -> bool:
     return isinstance(factors, list) and any(isinstance(item, dict) and "saved_formula" in item for item in factors)
 
 
-def _active_binding(connection, entry_id, revision) -> dict:
+def active_binding(connection, entry_id, revision) -> dict:
     try:
         return active_revision(connection, entry_id, revision)
     except FileNotFoundError:
         raise ValueError("未找到所选的已保存公式，请刷新公式列表") from None
 
 
-def _bind_factors(connection, items):
+def bind_research_factors(connection, items):
     if len(items) > 20:
         raise ValueError("一次研究最多选择 20 个因子实例")
     specs, references = [], {}
@@ -55,7 +55,7 @@ def _bind_factors(connection, items):
         if entry_id in references:
             raise ValueError("同一条已保存公式只能选择一次")
         references[entry_id] = revision
-        row = _active_binding(connection, entry_id, revision)
+        row = active_binding(connection, entry_id, revision)
         version = read_formula_version(row["formula_version"])
         if "formula_id" in reference and reference["formula_id"] != row["formula_id"]:
             raise TaskConflict("公式内容与选中的固定版本不一致，请刷新公式列表")
@@ -113,15 +113,9 @@ def _formula_snapshot(data_root, data):
     )
 
 
-def _submit(connection, service, document, key):
-    store = service.store
-    with connection.begin():
-        replay = store.find_research_replay(document, key, connection=connection)
-        if replay is not None:
-            return replay
-        factors, references = _bind_factors(connection, document["factors"])
-
-    frozen = _formula_snapshot(service.data_root, document.get("data"))
+def prepare_account(service, document, factors=None, *, pinned=None):
+    """Normalize in one place for direct submissions and saved strategies."""
+    frozen = _formula_snapshot(service.data_root, document.get("data")) if factors else None
     request, execution = validate_request(
         document,
         service.data_root,
@@ -129,12 +123,26 @@ def _submit(connection, service, document, key):
         frozen_snapshot=frozen,
         bound_factors=factors,
         defer_scoring=True,
+        **(pinned or {}),
     )
     if frozen is not None:
         execution.update(frozen.binding())
-    # JSONB may normalize numbers; keep the exact validated expression document.
-    execution[BOUND_FACTORS] = json.dumps(factors.as_list(), ensure_ascii=False, allow_nan=False)
-    request["factors"] = public_factors(factors)
+    if factors:
+        # JSONB may normalize numbers. Keep the exact validated expression document.
+        execution[BOUND_FACTORS] = json.dumps(factors.as_list(), ensure_ascii=False, allow_nan=False)
+        request["factors"] = public_factors(factors)
+    return request, execution
+
+
+def _submit(connection, service, document, key):
+    store = service.store
+    with connection.begin():
+        replay = store.find_research_replay(document, key, connection=connection)
+        if replay is not None:
+            return replay
+        factors, references = bind_research_factors(connection, document["factors"])
+
+    request, execution = prepare_account(service, document, factors)
 
     with connection.begin():
         lock_submissions(connection)
@@ -142,7 +150,7 @@ def _submit(connection, service, document, key):
         if replay is not None:
             return replay
         for entry_id, revision in references.items():
-            _active_binding(connection, entry_id, revision)
+            active_binding(connection, entry_id, revision)
         return store.create(request, execution, key, connection=connection, submission=document)
 
 
@@ -244,6 +252,20 @@ def public_factors(config):
 BOUND_CANDIDATES = "bound_candidates"
 
 
+def bind_experiment_document(document, execution, bound):
+    """Pin complete expressions privately and expose only the matched public revisions."""
+    if not bound:
+        return document
+    execution[BOUND_CANDIDATES] = json.dumps(
+        {key: value.as_list() for key, value in bound.items()}, ensure_ascii=False, allow_nan=False
+    )
+    public = [
+        {**item, "factors": public_factors(bound[item["id"]])} if item["id"] in bound else item
+        for item in document["plan"]["candidates"]
+    ]
+    return {**document, "plan": {**document["plan"], "candidates": public}}
+
+
 def submit_formula_experiment(service, document, key, prepare):
     """Use the same immutable revisions and replay protocol as single-account research."""
     data = document.get("data")
@@ -264,16 +286,9 @@ def submit_formula_experiment(service, document, key, prepare):
                     identifier = item.get("id")
                     if not isinstance(identifier, str) or identifier in bound:
                         raise ValueError("候选方案编号无效或重复")
-                    bound[identifier], _ = _bind_factors(connection, item["factors"])
+                    bound[identifier], _ = bind_research_factors(connection, item["factors"])
             execution, total = prepare(document, bound)
-            execution[BOUND_CANDIDATES] = json.dumps(
-                {key: value.as_list() for key, value in bound.items()}, ensure_ascii=False, allow_nan=False
-            )
-            public = [
-                {**item, "factors": public_factors(bound[item["id"]])} if item["id"] in bound else item
-                for item in items
-            ]
-            request = {**document, "plan": {**document["plan"], "candidates": public}}
+            request = bind_experiment_document(document, execution, bound)
             with connection.begin():
                 lock_submissions(connection)
                 replay = store.find_experiment_replay(document, key, connection=connection)
@@ -282,7 +297,7 @@ def submit_formula_experiment(service, document, key, prepare):
                 for config in bound.values():
                     for spec in config.specs:
                         if ref := spec.saved_formula:
-                            _active_binding(connection, ref["id"], ref["revision"])
+                            active_binding(connection, ref["id"], ref["revision"])
                 return store.create_experiment(
                     request, execution, key, total=total, connection=connection, submission=document
                 )

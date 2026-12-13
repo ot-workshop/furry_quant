@@ -502,6 +502,12 @@ def builtin_factor(item) -> FactorSpec:
     )
 
 
+def research_name(name):
+    if not isinstance(name, str) or not name.strip() or len(name) > 80 or any(ord(c) < 32 for c in name):
+        raise ValueError("研究名称须为1至80个字符，不含换行")
+    return name.strip()
+
+
 def validate_request(
     document: dict,
     data_root: Path,
@@ -535,9 +541,7 @@ def validate_request(
         neutralization = replace(
             neutralization, industry_version=neutral_extra["neutralization"].get("industry_version")
         )
-    name = document["name"]
-    if not isinstance(name, str) or not name.strip() or len(name) > 80 or any(ord(c) < 32 for c in name):
-        raise ValueError("研究名称须为1至80个字符，不含换行")
+    name = research_name(document["name"])
     _fields(document["backtest"], ("start", "end"), tuple(BacktestConfig.__dataclass_fields__)[2:], "回测")
     backtest = BacktestConfig(**document["backtest"])
     if neutralization.mode == "industry":

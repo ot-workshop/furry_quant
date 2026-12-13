@@ -416,6 +416,7 @@ def run_experiment_task(context, request: dict, execution: dict) -> dict:
         projection = check_market_projection(
             context.data_root, data, validate_experiment_document(request, bound_factors=bindings)
         )
+    strategy_source = execution.get("strategy_source")
     request, execution = validate_experiment_inputs(
         request,
         context.data_root,
@@ -426,6 +427,10 @@ def run_experiment_task(context, request: dict, execution: dict) -> dict:
         bound_factors=bindings,
         warehouse_source=(projection.root, projection.manifest_sha256) if projection else None,
     )
+    if strategy_source:
+        if strategy_source["manifest_sha256"] != execution.get("manifest_sha256"):
+            raise ValueError("策略绑定的行情清单已变化，请核对数据版本")
+        execution["strategy_source"] = strategy_source
     plan = _plan(request, bound_factors=bindings)
     evidence = execution.get("factor_selection")
     verify_queued_selection(context.result_store_factory(None), evidence)

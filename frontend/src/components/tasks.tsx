@@ -372,7 +372,10 @@ function RequestSummary({ task }: { task: ResearchTask }) {
     );
   }
 
-  const request = task.request as ResearchRequest;
+  return <ResearchSummary request={task.request as ResearchRequest} />;
+}
+
+export function ResearchSummary({ request }: { request: ResearchRequest }) {
   return (
     <Descriptions
       size="small"
@@ -458,6 +461,16 @@ export function TaskDetail({
             {task.name}
           </Typography.Text>
         </div>
+      )}
+      {task.strategy_source && (
+        <AppLink
+          to={paths.strategy(
+            task.strategy_source.id,
+            task.strategy_source.revision,
+          )}
+        >
+          查看策略 · 第 {task.strategy_source.revision} 版
+        </AppLink>
       )}
       {task.kind !== "backtest_purge" &&
       !isExperimentTask(task) &&

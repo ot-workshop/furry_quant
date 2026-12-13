@@ -3,6 +3,7 @@ import { useEffect, useSyncExternalStore } from "react";
 export type Section =
   | "dashboard"
   | "research"
+  | "strategies"
   | "formulas"
   | "formula-help"
   | "formula-from-text"
@@ -26,6 +27,7 @@ export interface Route {
 const SECTIONS: Record<string, Section> = {
   "": "dashboard",
   research: "research",
+  strategies: "strategies",
   formulas: "formulas",
   "factor-research": "factor-research",
   "forward-registrations": "forward-registrations",
@@ -113,7 +115,7 @@ export function navigate(
   const depth = inTasks && origin?.returnFocus ? 0 : origin?.taskDepth;
   const keep =
     typeof depth === "number" &&
-    /^\/(factor-research|backtests|evaluations|factors|experiments|research|formulas|forward-registrations)(\/|\?|$)/.test(
+    /^\/(factor-research|backtests|evaluations|factors|experiments|research|strategies|formulas|forward-registrations)(\/|\?|$)/.test(
       path,
     );
   // Keep scoped subpages only across tabs of this model, never across independent task entries.
@@ -198,6 +200,13 @@ const factorResearchHome = "/factor-research";
 
 export const paths = {
   dashboard: () => "/",
+  strategies: () => "/strategies",
+  strategy: (id: string, revision: number) =>
+    `/strategies/${encode(id)}/${revision}`,
+  editStrategy: (id: string, revision: number, dynamic = false) =>
+    paths.strategy(id, revision) +
+    "/edit" +
+    (dynamic ? "?weights=dynamic" : ""),
   reuseAccount: (runId: string) => `/research/new?backtest=${encode(runId)}`,
   newResearch: (fromTask?: string) =>
     `/research/new${fromTask ? `?from=${encode(fromTask)}` : ""}`,

@@ -336,6 +336,7 @@ export interface TaskErrorDetails {
 }
 
 export interface ResearchTask {
+  strategy_source?: { id: string; revision: number };
   training_summary?: {
     snapshot_id: string;
     stock_count: number;
@@ -455,7 +456,7 @@ export interface TaskList {
 
 const id = encodeURIComponent;
 
-function submittedFactors(factors: ResearchFactor[]) {
+export function submittedFactors(factors: ResearchFactor[]) {
   return factors.map(({ saved_formula, ...factor }) =>
     saved_formula
       ? {

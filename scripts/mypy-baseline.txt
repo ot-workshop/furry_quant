@@ -16,7 +16,6 @@ src/finance_quant/application/quote_quality.py [attr-defined] "CrosscheckError" 
 src/finance_quant/application/research_requests.py [union-attr] Item "None" of "Any | None" has no attribute "validate_range" | industry.validate_range(backtest.end)
 src/finance_quant/application/research_requests.py [union-attr] Item "None" of "Path | Any | None" has no attribute "resolve" | pins = {"mode": "index_warehouse", "warehouse_dir": str(root.resolve()), "manifest_sha256": digest}
 src/finance_quant/application/research_requests.py [var-annotated] Need type annotation for "found" (hint: "found: dict[<type>, <type>] = ...") | found = {}
-src/finance_quant/application/tasks.py [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", target has type "Sequence[Any]") | execution[REFERENCE_KEY] = capture_experiment_references(document, plan, self.data_root)
 src/finance_quant/data/benchmarks.py [assignment] Incompatible types in assignment (expression has type "dict[str, Any]", target has type "str") | item["coverage"] = {k: manifest[k] for k in ("start", "end", "rows", "source")}
 src/finance_quant/data/industries.py [var-annotated] Need type annotation for "excluded_members" (hint: "excluded_members: list[<type>] = ...") | excluded_members = []
 src/finance_quant/data/managed.py [attr-defined] "Exception" has no attribute "category" | stage = exc.category

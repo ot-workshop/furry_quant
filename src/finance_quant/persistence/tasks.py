@@ -158,6 +158,8 @@ class PgTaskStore:
         mode = row["execution"].get("mode") if isinstance(row["execution"], dict) else None
         if mode:
             add_plan_summary(result, row["execution"])
+        if isinstance(row["execution"], dict) and (source := row["execution"].get("strategy_source")):
+            result["strategy_source"] = {key: source[key] for key in ("id", "revision")}
         if mode == FORMULA_SEARCH_MODE:
             result["formula_search"] = {key: row["execution"][key] for key in ("sample", "budget")}
         if isinstance(mode, str) and mode in FORWARD_ATTEMPT_KINDS:

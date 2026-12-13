@@ -16,6 +16,12 @@ from finance_quant.application import market_download as downloads
 from finance_quant.application.factor_coverage import factor_coverage
 from finance_quant.application.market_download import shared_root, status
 from finance_quant.application.research_requests import research_options
+from finance_quant.application.strategy_workflow import (
+    read_strategy,
+    save_strategy,
+    strategy_catalog,
+    submit_strategy_run,
+)
 from finance_quant.data.financials import financial_root
 from finance_quant.data.industries import industry_root
 from finance_quant.research.dynamic_weights import WeightRules
@@ -228,6 +234,8 @@ def research_router(service, *, result_store=None):
             return await run_in_threadpool(submit, document, key)
         except FinancialVersionChanged as error:
             return JSONResponse({"code": "financial_version_changed", "detail": str(error)}, status_code=409)
+        except FileNotFoundError:
+            raise HTTPException(404, "指定版本或研究所需数据不存在") from None
         except TaskConflict as error:
             raise HTTPException(409, str(error)) from None
         except (ValueError, TypeError) as error:
@@ -236,6 +244,25 @@ def research_router(service, *, result_store=None):
             raise HTTPException(422, str(error) if isinstance(error, ValueError) else "配置字段类型不正确") from None
         except RuntimeError:
             raise HTTPException(503, "任务服务暂不可用，请检查数据库连接") from None
+
+    @router.get("/strategies")
+    def strategies():
+        return strategy_catalog(service)
+
+    @router.get("/strategies/{identifier}/revisions/{revision}")
+    def strategy(identifier: str, revision: int):
+        try:
+            return read_strategy(service, identifier, revision)
+        except (FileNotFoundError, ValueError):
+            raise HTTPException(404, "找不到指定策略版本") from None
+
+    @router.post("/strategies", status_code=201)
+    async def save(request: Request):
+        return await queue(request, partial(save_strategy, service))
+
+    @router.post("/strategies/{identifier}/revisions/{revision}/runs", status_code=202)
+    async def launch(identifier: str, revision: int, request: Request):
+        return await queue(request, partial(submit_strategy_run, service, identifier, revision))
 
     @router.post("/tasks", status_code=202)
     async def submit(request: Request):

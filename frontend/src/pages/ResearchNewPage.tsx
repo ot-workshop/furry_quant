@@ -4,6 +4,7 @@ import {
   CheckCircleFilled,
   ExclamationCircleFilled,
   RocketOutlined,
+  SaveOutlined,
   UndoOutlined,
 } from "@ant-design/icons";
 import { ApiError, describeError, newIdempotencyKey } from "../api/http";
@@ -18,6 +19,7 @@ import {
   type ResearchOptions,
   type ResearchSource,
 } from "../api/research";
+import { strategyApi, type StrategyDetail } from "../api/strategies";
 import { TopKComparison } from "../research/TopKComparison";
 import { navigate, paths } from "../app/routes";
 import {
@@ -66,12 +68,16 @@ export default function ResearchNewPage({
   formulaRef = null,
   marketVersion = null,
   dynamicSnapshot = null,
+  strategy,
+  enableDynamic = false,
 }: {
   fromTask: string | null;
   backtestId?: string | null;
   formulaRef?: string | null;
   marketVersion?: string | null;
   dynamicSnapshot?: string | null;
+  strategy?: StrategyDetail;
+  enableDynamic?: boolean;
 }) {
   const options = useApiResource((signal) => researchApi.options(signal), []);
   const training = useTrainingDraft(options.data);
@@ -175,18 +181,22 @@ export default function ResearchNewPage({
       key={
         training.enabled
           ? training.query
-          : (formulaRef ??
-            backtestId ??
-            chosen?.task_id ??
-            marketVersion ??
-            dynamicSnapshot ??
-            "draft")
+          : strategy
+            ? strategy.id + "-" + strategy.revision + "-" + enableDynamic
+            : (formulaRef ??
+              backtestId ??
+              chosen?.task_id ??
+              marketVersion ??
+              dynamicSnapshot ??
+              "draft")
       }
       training={training.data}
       formulaCatalog={formulaCatalog}
       saved={saved}
       options={options.data}
       source={chosen}
+      strategy={strategy}
+      enableDynamic={enableDynamic}
       marketVersion={marketVersion}
       dynamicSnapshot={dynamicSnapshot}
     />
@@ -199,6 +209,8 @@ function ResearchForm({
   formulaCatalog,
   saved,
   source,
+  strategy,
+  enableDynamic,
   marketVersion,
   dynamicSnapshot,
 }: {
@@ -207,14 +219,17 @@ function ResearchForm({
   formulaCatalog: ApiState<{ items: SavedFormula[] }>;
   saved?: SavedFormula;
   source?: ResearchSource;
+  strategy?: StrategyDetail;
+  enableDynamic: boolean;
   marketVersion: string | null;
   dynamicSnapshot: string | null;
 }) {
   const { message } = App.useApp();
   const [options, setOptions] = useState(initialOptions);
+  const original = strategy?.request ?? source?.request;
   const restored = useMemo(
-    () => (source ? formFromRequest(source.request, initialOptions) : null),
-    [source, initialOptions],
+    () => (original ? formFromRequest(original, initialOptions) : null),
+    [original, initialOptions],
   );
   const [form, setForm] = useState<FormState>(() => {
     if (saved) {
@@ -229,7 +244,10 @@ function ResearchForm({
       return initial;
     }
     if (training) return training.form;
-    if (restored) return restored.form;
+    if (restored)
+      return strategy && enableDynamic
+        ? { ...restored.form, dynamic: true }
+        : restored.form;
     const draft = marketVersion ? null : readDraft();
     let initial = draft
       ? mergeDraft(defaultForm(options), draft, options)
@@ -275,17 +293,19 @@ function ResearchForm({
     return pruneFactors(initial, options);
   });
   const [notice, setNotice] = useState<string[]>(() =>
-    source && restored
-      ? [
-          `已载入任务「${source.label}」的配置，可修改后重新提交。`,
-          ...(source.common
-            ? [
-                "原回测使用多个方案的共同样本。新建单独研究只按当前因子筛选，股票样本可能改变。",
-              ]
-            : []),
-          ...restored.warnings,
-        ]
-      : [],
+    strategy && restored
+      ? restored.warnings
+      : source && restored
+        ? [
+            `已载入任务「${source.label}」的配置，可修改后重新提交。`,
+            ...(source.common
+              ? [
+                  "原回测使用多个方案的共同样本。新建单独研究只按当前因子筛选，股票样本可能改变。",
+                ]
+              : []),
+            ...restored.warnings,
+          ]
+        : [],
   );
   const [financialVersionChanged, setFinancialVersionChanged] = useState(false);
   const [refreshingFinancials, setRefreshingFinancials] = useState(false);
@@ -297,11 +317,15 @@ function ResearchForm({
     restoreFocus.current = false;
     if (document.activeElement === document.body) submitButton.current?.focus();
   }, [financialVersionChanged]);
-  const [submitting, setSubmitting] = useState(false);
+  const [submitting, setSubmitting] = useState<"research" | "strategy" | null>(
+    null,
+  );
   const [submitError, setSubmitError] = useState<string | null>(null);
   const idempotency = useRef<{ fingerprint: string; key: string } | null>(null);
 
-  useEffect(() => saveDraft(form), [form]);
+  useEffect(() => {
+    if (!strategy) saveDraft(form);
+  }, [form, strategy]);
 
   const built = useMemo(
     () => buildRequest(form, options, formulaCatalog.data?.items ?? []),
@@ -312,15 +336,26 @@ function ResearchForm({
     setForm((current) => ({ ...current, ...patch }));
   };
 
-  async function submit() {
+  async function submit(action: "research" | "strategy") {
     const request = built.request;
     if (!request || submitting || financialVersionChanged) return;
-    const fingerprint = JSON.stringify(request);
+    const fingerprint = JSON.stringify([action, request]);
     if (idempotency.current?.fingerprint !== fingerprint)
       idempotency.current = { fingerprint, key: newIdempotencyKey("research") };
-    setSubmitting(true);
+    setSubmitting(action);
     setSubmitError(null);
     try {
+      if (action === "strategy") {
+        const version = await strategyApi.save(
+          request,
+          idempotency.current.key,
+          strategy,
+        );
+        idempotency.current = null;
+        message.success(`已保存「${version.name}」第 ${version.revision} 版`);
+        navigate(paths.strategy(version.id, version.revision));
+        return;
+      }
       const task = await researchApi.submit(request, idempotency.current.key);
       idempotency.current = null;
       message.success(`已提交「${task.name}」，正在排队运行`);
@@ -342,7 +377,7 @@ function ResearchForm({
       )
         formulaCatalog.reload();
     } finally {
-      setSubmitting(false);
+      setSubmitting(null);
     }
   }
 
@@ -402,20 +437,39 @@ function ResearchForm({
   return (
     <>
       <PageHeader
-        title="新建研究"
-        subtitle="选择数据与股票池，设置因子和回测参数；提交后在后台计算因子、回测与评估"
+        title={strategy ? "编辑策略" : "新建研究"}
+        back={
+          strategy
+            ? {
+                to: paths.strategy(strategy.id, strategy.revision),
+                label: "返回策略详情",
+              }
+            : undefined
+        }
+        subtitle={
+          strategy
+            ? `基于「${strategy.name}」第 ${strategy.revision} 版。保存将创建新版本，既有回测保持原配置。`
+            : "选择数据与股票池，设置因子和回测参数。可保存策略或直接提交研究。"
+        }
         extra={
           <>
-            <AppLink to={paths.formulas()}>使用已保存公式</AppLink>
+            {!strategy && (
+              <AppLink to={paths.formulas()}>使用已保存公式</AppLink>
+            )}
             <Button
               icon={<UndoOutlined />}
               onClick={() => {
+                if (strategy && restored) {
+                  setForm(restored.form);
+                  setNotice(restored.warnings);
+                  return;
+                }
                 clearDraft();
                 setForm(defaultForm(options));
                 setNotice([]);
               }}
             >
-              恢复默认
+              {strategy ? "还原此版本" : "恢复默认"}
             </Button>
           </>
         }
@@ -539,7 +593,8 @@ function ResearchForm({
               </div>
             ) : (
               <Typography.Text type="success">
-                <CheckCircleFilled /> 配置检查通过，可以提交
+                <CheckCircleFilled />{" "}
+                {strategy ? "配置检查通过，可以保存" : "配置检查通过，可以提交"}
               </Typography.Text>
             )}
             {financialVersionChanged && (
@@ -575,21 +630,39 @@ function ResearchForm({
               type="primary"
               block
               size="large"
-              icon={<RocketOutlined />}
+              icon={strategy ? <SaveOutlined /> : <RocketOutlined />}
               style={{ marginTop: 16 }}
               ref={submitButton}
-              disabled={!built.request || financialVersionChanged}
-              loading={submitting}
-              onClick={() => void submit()}
-            >
-              提交研究
-            </Button>
-            <TopKComparison
-              request={
-                financialVersionChanged || submitting ? null : built.request
+              disabled={
+                !built.request || financialVersionChanged || !!submitting
               }
-              size={poolSize(form, options)}
-            />
+              loading={submitting === (strategy ? "strategy" : "research")}
+              onClick={() => void submit(strategy ? "strategy" : "research")}
+            >
+              {strategy ? "保存新版本" : "提交研究"}
+            </Button>
+            {!strategy && (
+              <>
+                <Button
+                  block
+                  style={{ marginTop: 8 }}
+                  icon={<SaveOutlined />}
+                  loading={submitting === "strategy"}
+                  disabled={
+                    !built.request || financialVersionChanged || !!submitting
+                  }
+                  onClick={() => void submit("strategy")}
+                >
+                  保存为策略
+                </Button>
+                <TopKComparison
+                  request={
+                    financialVersionChanged || submitting ? null : built.request
+                  }
+                  size={poolSize(form, options)}
+                />
+              </>
+            )}
           </Card>
         </div>
       </div>

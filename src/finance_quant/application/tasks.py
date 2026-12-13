@@ -18,10 +18,11 @@ from finance_quant.application.experiment_tasks import (
 )
 from finance_quant.application.mixed_research import (
     has_saved_formulas,
+    prepare_account,
     submit_formula_experiment,
     submit_mixed_research,
 )
-from finance_quant.application.research_requests import lookup_snapshot_meta, validate_request
+from finance_quant.application.research_requests import lookup_snapshot_meta
 from finance_quant.configuration import _normalize_codes
 from finance_quant.data.execution_universe import validate_snapshot_pool
 from finance_quant.task_contracts import TaskConflict as TaskConflict
@@ -43,7 +44,7 @@ class TaskService:
 
         if has_saved_formulas(document):
             return submit_mixed_research(self, document, key)
-        request, execution = validate_request(document, self.data_root, self.runs_root, defer_scoring=True)
+        request, execution = prepare_account(self, document)
         return self.store.create(request, execution, key)
 
     def submit_experiment(self, document: dict, key: str, *, result_store=None) -> dict[str, Any]:
@@ -58,17 +59,17 @@ class TaskService:
         plan = document.get("plan") if isinstance(document, dict) else None
         items = plan.get("candidates") if isinstance(plan, dict) else None
         if isinstance(items, list) and any(has_saved_formulas(item) for item in items):
-            return submit_formula_experiment(self, document, key, self._prepare_experiment)
-        execution, total = self._prepare_experiment(document)
+            return submit_formula_experiment(self, document, key, self.prepare_experiment)
+        execution, total = self.prepare_experiment(document)
         return self.store.create_experiment(document, execution, key, total=total)
 
-    def _prepare_experiment(self, document, bound=None):
+    def prepare_experiment(self, document, bound=None, *, references=None):
         # Cheap checks only: the expensive validation runs in the worker's prepare stage,
         # so a comparison submission returns as soon as it is queued.
         plan = validate_experiment_document(document, bound_factors=bound)
         validate_experiment_submission_fields(document, plan)
         validate_selection_reference(document, plan)
-        execution = {
+        execution: dict[str, Any] = {
             "prepare_state": "pending",
             "candidates": [candidate.id for candidate in plan.candidates],
         }
@@ -86,5 +87,7 @@ class TaskService:
                 files=manifest["files"],
                 manifest_sha256=manifest_sha256,
             )
-        execution[REFERENCE_KEY] = capture_experiment_references(document, plan, self.data_root)
+        execution[REFERENCE_KEY] = (
+            references if references is not None else capture_experiment_references(document, plan, self.data_root)
+        )
         return execution, experiment_total(document)
