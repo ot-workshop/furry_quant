@@ -196,7 +196,7 @@ def validate_selection_reference(document: dict, plan: ExperimentPlan) -> None:
     except (TypeError, OverflowError):
         raise ValueError("因子筛选参数字段或数值无效，请重新筛选") from None
     if any(period.start <= selection.cutoff for period in plan.periods):
-        raise ValueError("因子筛选后的开发、验证、测试区间必须全部晚于推荐截止日")
+        raise ValueError("因子筛选后的训练、验证区间必须全部晚于推荐截止日")
     if not any(candidate.id == "milp" for candidate in plan.candidates):
         raise ValueError("比较计划缺少来源筛选的 MILP 候选方案")
     data = document["data"]
@@ -376,7 +376,7 @@ def experiment_total(document: dict) -> int:
     comparison = document["plan"].get("comparison")
     if comparison:
         return 1 + len(document["plan"]["candidates"]) * (2 if comparison["sample_mode"] == "common" else 1)
-    return 1 + 2 * len(document["plan"]["candidates"]) + 1
+    return 1 + len(document["plan"]["candidates"]) + 1
 
 
 def _execution_document(request: dict, plan: ExperimentPlan) -> dict:
@@ -387,7 +387,10 @@ def _execution_document(request: dict, plan: ExperimentPlan) -> dict:
 
 
 def run_experiment_task(context, request: dict, execution: dict) -> dict:
-    pending = execution.get("prepare_state") == "pending"
+    if execution.get("prepare_state") == "prepared":
+        raise ValueError("准备结果已记录，任务不应重复执行准备阶段")
+    if execution.get("prepare_state") != "pending":
+        raise ValueError("方案比较缺少准备状态，请重新提交")
     bindings = bound_candidates_for_task(request, execution)
     projected = None
     comparison_sample = None
@@ -395,95 +398,80 @@ def run_experiment_task(context, request: dict, execution: dict) -> dict:
     frozen_snapshot = None
     projection = None
     dataset_record = None
-    if pending:
-        # Legacy fully prepared tasks skip this branch. New fixed-pool tasks must
-        # provide a verified leaf; a missing pin must not fall back to the registry.
-        context.stage("prepare", "准备股票池并检查各候选方案的历史预热", 0)
+    context.stage("prepare", "准备股票池并检查各候选方案的历史预热", 0)
 
-        data = request.get("data")
-        frozen_snapshot = (
-            load_frozen_snapshot(context.data_root, execution)
-            if isinstance(data, dict) and data.get("mode") == "snapshot"
-            else None
-        )
-        if (
-            context.repository is not None
-            and isinstance(data, dict)
-            and data.get("mode") == "market_warehouse"
-            and data.get("codes") is not None
-        ):
-            projection = check_market_projection(context.data_root, data, validate_experiment_document(request))
-        request, execution = validate_experiment_inputs(
-            request,
-            context.data_root,
-            context.runs_root,
-            result_store=context.result_store_factory(None),
-            frozen_snapshot=frozen_snapshot,
-            reference_versions=execution.get(REFERENCE_KEY),
-            bound_factors=bindings,
-            warehouse_source=(projection.root, projection.manifest_sha256) if projection else None,
-        )
-    if execution.get("prepare_state") == "prepared":
-        # A prepared payload belongs to this worker's own single write; seeing it again means
-        # the task is being re-run after preparation, which must not project or register again.
-        raise ValueError("准备结果已记录，任务不应重复执行准备阶段")
-
+    data = request.get("data")
+    frozen_snapshot = (
+        load_frozen_snapshot(context.data_root, execution)
+        if isinstance(data, dict) and data.get("mode") == "snapshot"
+        else None
+    )
+    if (
+        context.repository is not None
+        and isinstance(data, dict)
+        and data.get("mode") == "market_warehouse"
+        and data.get("codes") is not None
+    ):
+        projection = check_market_projection(context.data_root, data, validate_experiment_document(request))
+    request, execution = validate_experiment_inputs(
+        request,
+        context.data_root,
+        context.runs_root,
+        result_store=context.result_store_factory(None),
+        frozen_snapshot=frozen_snapshot,
+        reference_versions=execution.get(REFERENCE_KEY),
+        bound_factors=bindings,
+        warehouse_source=(projection.root, projection.manifest_sha256) if projection else None,
+    )
     plan = _plan(request, bound_factors=bindings)
-    if not pending:
-        context.stage("prepare", "准备股票池并检查各候选方案的历史预热", 0)
-        if request["data"]["mode"] in WAREHOUSE_SCHEMAS:
-            check_warehouse(context.data_root, request["data"], plan, execution=execution)
     evidence = execution.get("factor_selection")
     verify_queued_selection(context.result_store_factory(None), evidence)
-    if pending:
-        if plan.comparison:
-            source_data = (
-                _data_config(frozen_snapshot.inputs[3], request["data"]["codes"])
-                if frozen_snapshot is not None
-                else dynamic_data(Path(execution["warehouse_dir"]), request)
-            )
-            document = _execution_document(request, plan)
-            config = request_config(
-                document,
-                source_data,
-                context.runs_root,
-                context.data_root,
-                references_frozen=REFERENCE_KEY in execution,
-            )
-            prepared_sample = prepare_comparison(
-                config, plan, document, expected_sha=execution.get("manifest_sha256"), frozen_snapshot=frozen_snapshot
-            )
-            # Only the sample decisions cross the write boundary. Warehouse freeze preserves
-            # the manifest bytes; snapshot projection can produce a different dataset below.
-            source_meta = prepared_sample["meta"]
-            comparison_source = (source_meta["id"], source_meta["manifest_sha256"])
-            comparison_sample = {
-                **{key: value for key, value in prepared_sample.items() if key != "meta"},
-                "source_details": snapshot_source_metadata(source_meta),
-            }
-            del prepared_sample, source_meta
-        del frozen_snapshot  # Do not retain the preflight frames during execution.
+    if plan.comparison:
+        source_data = (
+            _data_config(frozen_snapshot.inputs[3], request["data"]["codes"])
+            if frozen_snapshot is not None
+            else dynamic_data(Path(execution["warehouse_dir"]), request)
+        )
+        document = _execution_document(request, plan)
+        config = request_config(
+            document,
+            source_data,
+            context.runs_root,
+            context.data_root,
+            references_frozen=REFERENCE_KEY in execution,
+        )
+        prepared_sample = prepare_comparison(
+            config, plan, document, expected_sha=execution.get("manifest_sha256"), frozen_snapshot=frozen_snapshot
+        )
+        # Only the sample decisions cross the write boundary. Warehouse freeze preserves
+        # the manifest bytes; snapshot projection can produce a different dataset below.
+        source_meta = prepared_sample["meta"]
+        comparison_source = (source_meta["id"], source_meta["manifest_sha256"])
+        comparison_sample = {
+            **{key: value for key, value in prepared_sample.items() if key != "meta"},
+            "source_details": snapshot_source_metadata(source_meta),
+        }
+        del prepared_sample, source_meta
+    del frozen_snapshot  # Do not retain the preflight frames during execution.
 
-        # Inputs and sample decisions are verified: record the result once, and only
-        # for this still-pending running task. A second write is a conflict, so projection
-        # and registration can never run twice for one task.
-        saved = {**execution, "prepare_state": "prepared"}
-        if projection is not None:
-            if execution["manifest_sha256"] != projection.manifest_sha256 or request["data"]["codes"] != list(
-                projection.codes
-            ):
-                raise ValueError("准备阶段的股票池或仓库清单发生变化")
-            repository = context.repository
-            dataset_record = repository.freeze_market_projection(
-                projection, context.storage_root, request=request["data"]
-            )
-            saved["frozen_dataset_id"] = dataset_record["id"]
-            with repository.engine.begin() as connection:
-                repository.register_dataset(dataset_record, connection=connection)
-                context.store.save_prepared(context.identifier, saved, connection=connection)
-        else:
-            context.store.save_prepared(context.identifier, saved)
-        execution = saved
+    # Inputs and sample decisions are verified: record the result once, and only
+    # for this still-pending running task. A second write is a conflict, so projection
+    # and registration can never run twice for one task.
+    saved = {**execution, "prepare_state": "prepared"}
+    if projection is not None:
+        if execution["manifest_sha256"] != projection.manifest_sha256 or request["data"]["codes"] != list(
+            projection.codes
+        ):
+            raise ValueError("准备阶段的股票池或仓库清单发生变化")
+        repository = context.repository
+        dataset_record = repository.freeze_market_projection(projection, context.storage_root, request=request["data"])
+        saved["frozen_dataset_id"] = dataset_record["id"]
+        with repository.engine.begin() as connection:
+            repository.register_dataset(dataset_record, connection=connection)
+            context.store.save_prepared(context.identifier, saved, connection=connection)
+    else:
+        context.store.save_prepared(context.identifier, saved)
+    execution = saved
     dynamic = request["data"]["mode"] != "snapshot" or "filters" in request["data"]
     if execution["mode"] != "snapshot":
         if dataset_record is None:
@@ -506,7 +494,9 @@ def run_experiment_task(context, request: dict, execution: dict) -> dict:
     def progress(completed, total, message):
         context.stage("experiment", message, 1 + completed)
 
-    context.stage("experiment", "运行各方案及共同样本收益对照" if plan.comparison else "运行开发与验证区间", 1)
+    context.stage(
+        "experiment", "运行各方案及共同样本收益对照" if plan.comparison else "训练段选优并冻结，验证入选方案", 1
+    )
     completed = run_experiment(
         config,
         plan,

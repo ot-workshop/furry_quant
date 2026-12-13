@@ -1,15 +1,7 @@
 scripts/transformer_cpu/conditioned_worker.py [assignment] Incompatible types in assignment (expression has type "None", variable has type "list[tuple[Any, Any, Any]]") | pending = None
 scripts/transformer_cpu/conditioned_worker.py [union-attr] Item "None" of "Any | None" has no attribute "unsqueeze" | numeric = self.numeric(self.context.unsqueeze(0)) + self.context_position
-src/finance_quant/application/alpha_models.py [var-annotated] Need type annotation for "by_id" (hint: "by_id: dict[<type>, <type>] = ...") | by_id = {}
 src/finance_quant/application/alpha_retrieval.py [var-annotated] Need type annotation for "by_document" (hint: "by_document: dict[<type>, <type>] = ...") | by_document = {}
 src/finance_quant/application/alpha_retrieval.py [var-annotated] Need type annotation for "citations" (hint: "citations: list[<type>] = ...") | citations = []
-src/finance_quant/application/alpha_search.py [index] Unsupported target for indexed assignment ("str | int | None") | attempt["model_evidence"]["feedback"] = feedback
-src/finance_quant/application/alpha_search.py [index] Unsupported target for indexed assignment ("str | int | None") | attempt["model_evidence"]["feedback"] = proposer.observe(
-src/finance_quant/application/alpha_search.py [union-attr] Item "None" of "Any | None" has no attribute "observe" | attempt["model_evidence"]["feedback"] = proposer.observe(
-src/finance_quant/application/alpha_search.py [union-attr] Item "None" of "Any | None" has no attribute "observe" | feedback = proposer.observe(None, deadline=deadline)
-src/finance_quant/application/alpha_search.py [union-attr] Item "None" of "Any | None" has no attribute "propose" | proposal = proposer.propose(slot, attempts, deadline=deadline)
-src/finance_quant/application/alpha_search_model.py [attr-defined] "_Proposer" has no attribute "runtime" | proposer.runtime = ready
-src/finance_quant/application/dynamic_weight_tasks.py [var-annotated] Need type annotation for "rows_by_execution" (hint: "rows_by_execution: dict[<type>, <type>] = ...") | rows_by_execution = {}
 src/finance_quant/application/experiment_tasks.py [arg-type] Argument 1 to "Path" has incompatible type "Any | None"; expected "str | PathLike[str]" | root = Path(execution.get("warehouse_dir", execution.get("snapshot_dir")))
 src/finance_quant/application/experiment_tasks.py [arg-type] Argument 1 to "Path" has incompatible type "Any | None"; expected "str | PathLike[str]" | root = Path(execution.get("warehouse_dir", execution.get("snapshot_dir")))
 src/finance_quant/application/factor_coverage.py [index] Invalid index type "str | None" for "dict[str, str]"; expected type "str" | }[spec.missing_policy]

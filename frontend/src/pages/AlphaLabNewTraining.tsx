@@ -27,7 +27,7 @@ import {
 } from "./AlphaLabNavigation";
 
 type TrainingForm = LabPlan & { seed_formulas?: string };
-const PRESET_KEY = "furry-alpha-lab-preset-v1";
+const PRESET_KEY = "furry-alpha-lab-preset-v2";
 
 function parameters(plan: TrainingForm, constantCount: number) {
   const { architecture, training, data } = plan;
@@ -71,18 +71,33 @@ function parameters(plan: TrainingForm, constantCount: number) {
 
 export function NewTraining({
   parent: explicitParent,
+  seedModel,
+  seedId,
   from,
 }: {
   parent: string | null;
+  seedModel?: string | null;
+  seedId?: string | null;
   from?: string | null;
 }) {
+  const seed = useApiResource(
+    seedModel && seedId
+      ? async (signal) => {
+          const [model, candidate] = await Promise.all([
+            lab.model(seedModel, signal),
+            lab.candidate(seedModel, seedId, signal),
+          ]);
+          return { ...model.plan, parent: null, seeds: [candidate.expression] };
+        }
+      : null,
+    [seedModel, seedId],
+  );
   const copied = useApiResource(
     from ? (signal) => lab.plan(from, signal) : null,
     [from],
   );
   const parent = explicitParent ?? copied.data?.parent ?? null;
   const options = useApiResource(lab.options, []);
-  const models = useApiResource(lab.models, []);
   const original = useApiResource(
     parent ? (signal) => lab.model(parent, signal) : null,
     [parent],
@@ -139,23 +154,22 @@ export function NewTraining({
         />
       </>
     );
-  if (
-    !options.data ||
-    models.loading ||
-    (from && !copied.data) ||
-    (parent && !original.data)
-  )
+  if (!options.data || (from && !copied.data) || (parent && !original.data))
     return (
       <>
         {header}
         <Loading rows={5} />
       </>
     );
-  const archived = models.data?.items.find(
-    (item) => item.source === "imported",
-  )?.plan;
+  if (seedModel && (!seedId || parent || from || seed.error))
+    return (
+      <ErrorState
+        message={seed.error ?? "请从指定候选公式重新进入新建训练。"}
+      />
+    );
+  if (seedModel && !seed.data) return <Loading rows={5} />;
   const selected =
-    copied.data ?? original.data?.plan ?? archived ?? options.data.defaults;
+    seed.data ?? copied.data ?? original.data?.plan ?? options.data.defaults;
   const recordedTurnoverPenalty = selected.reward.turnover_penalty ?? 0;
   const initial: TrainingForm = {
     ...structuredClone(selected),

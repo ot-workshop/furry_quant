@@ -94,7 +94,7 @@ export function ReselectArchive({ model }: { model: LabModel }) {
 }
 
 export function TrainingReview({ review }: { review: LabPreflight }) {
-  const names = { train: "训练", validation: "验证", holdout: "留出" } as const;
+  const names = { train: "训练", validation: "验证" } as const;
   return (
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
       <Descriptions

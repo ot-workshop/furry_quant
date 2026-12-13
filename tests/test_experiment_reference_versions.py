@@ -92,7 +92,7 @@ def test_reference_versions_survive_a_newer_publish(workspace_ref, industry_pres
     store = ResultStore(service.runs_root)
     saved = store.get("experiments", task["result"]["experiment_run_id"], hydrate=False)
     assert saved["metadata"]["provenance"].get("financial_version") == financial
-    assert len(saved["rows"]) == 5
+    assert len(saved["rows"]) == 3
     for entry in saved["rows"]:
         provenance = store.get("factors", entry["factor_run_id"], hydrate=False)["metadata"]["provenance"]
         assert provenance.get("industry_version") == industry
@@ -269,7 +269,7 @@ def test_scoring_and_filter_industries_stay_separate(workspace_ref, pin_scoring,
     assert task["status"] == "succeeded", task["error"]
     store = ResultStore(service.runs_root)
     saved = store.get("experiments", task["result"]["experiment_run_id"], hydrate=False)
-    assert len(saved["rows"]) == 5
+    assert len(saved["rows"]) == 3
     expected_members = {SYMBOLS[0], SYMBOLS[2]} if pin_filter else set(SYMBOLS)
     for entry in saved["rows"]:
         factor = store.get("factors", entry["factor_run_id"])

@@ -319,7 +319,7 @@ function SampleBudget({ sample, budget }: FormulaSearchInputs) {
       </p>
       <p className="formula-muted">
         {budget.candidate_count} 条公式 · {budget.fold_count} 折 ·{" "}
-        {budget.trial_limit} 个验证名额 · 串行 · Worker 限时{" "}
+        {budget.trial_limit} 个训练名额 · 串行 · Worker 限时{" "}
         {budget.wall_seconds} 秒
       </p>
       <Disclosure label="样例及预算版本">
@@ -550,29 +550,34 @@ function SearchResult({
         </Card>
       ) : null}
       {result.folds.length ? (
-        <Card title="留出段结果">
+        <Card title="验证段结果">
           <ul className="formula-search-list">
             {result.folds.map((fold) => {
               const winner = result.candidates.find(
-                (item) => item.formula_id === fold.held_out?.winner,
+                (item) => item.formula_id === fold.validation_result?.winner,
               );
               return (
                 <li key={fold.fold}>
                   <h4>第 {fold.fold} 折</h4>
                   <p>
                     训练 {fold.train.join(" 至 ")} · 验证{" "}
-                    {fold.validation.join(" 至 ")} · 留出{" "}
-                    {fold.test.join(" 至 ")}
+                    {fold.validation.join(" 至 ")}
                   </p>
                   {winner ? (
                     <p>
                       {label(winner)} · 总收益{" "}
-                      {formatPercent(fold.held_out?.metrics?.total_return)} ·
-                      最大回撤{" "}
-                      {formatPercent(fold.held_out?.metrics?.max_drawdown)}
+                      {formatPercent(
+                        fold.validation_result?.metrics?.total_return,
+                      )}{" "}
+                      · 最大回撤{" "}
+                      {formatPercent(
+                        fold.validation_result?.metrics?.max_drawdown,
+                      )}
                     </p>
                   ) : (
-                    <p>{reason(fold.held_out?.reason) || "未评估留出段"}</p>
+                    <p>
+                      {reason(fold.validation_result?.reason) || "未评估验证段"}
+                    </p>
                   )}
                 </li>
               );

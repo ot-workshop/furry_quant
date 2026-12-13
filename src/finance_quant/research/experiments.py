@@ -1,4 +1,4 @@
-"""Strict plans and validation-only selection for retrospective split experiments."""
+"""Strict plans and training-only selection for retrospective split experiments."""
 
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ from finance_quant.research.comparison import ComparisonSettings, comparison_mar
 from finance_quant.research.neutralization import NeutralizationConfig, parse_neutralization
 from finance_quant.research.registry import FactorConfig, FactorSpec
 
-PERIODS = ("development", "validation", "test")
-SELECTION_METRIC = "validation_excess_return"
+PERIODS = ("train", "validation")
+SELECTION_METRIC = "train_excess_return"
 VALUATION_SOURCE_LIMITATION = "BaoStock 回退仅覆盖行情与复权；估值仍来自 Tushare，未独立核验估值披露时点。"
 
 
@@ -65,7 +65,7 @@ class Candidate:
     allocation: dict | None = None
 
     def period_allocation(self, period):
-        """Only the test account applies the split cutoff. Earlier accounts end before it."""
+        """Each account only uses its own dates and already realized evidence."""
         if not self.allocation:
             return None
         return {k: v for k, v in self.allocation.items() if k != "holdout_start" or v <= period.end}
@@ -110,7 +110,7 @@ class ExperimentPlan:
             obj = _object(periods_obj[key], {"start", "end"}, key)
             period = Period(key, _date(obj["start"]), _date(obj["end"]))
             if period.start > period.end or (periods and period.start <= periods[-1].end):
-                raise ValueError("开发、验证、测试区间须按时间先后排列且互不重叠")
+                raise ValueError("训练、验证区间须按时间先后排列且互不重叠")
             periods.append(period)
         candidate_list = document["candidates"]
         if not isinstance(candidate_list, list) or not 2 <= len(candidate_list) <= 8:
@@ -145,10 +145,8 @@ class ExperimentPlan:
             policy = None
             if "allocation" in item:
                 policy = allocation_config(item["allocation"], factors.weights, periods[0].start, periods[-1].end)
-                if not comparison:
-                    if "holdout_start" in policy and policy["holdout_start"] != periods[-1].start:
-                        raise ValueError("分段比较的留出起点必须与测试段起点一致")
-                    policy["holdout_start"] = periods[-1].start
+                if not comparison and "holdout_start" in policy:
+                    raise ValueError("两段比较使用已兑现收益滚动调权，不接受额外留出起点")
             candidates.append(
                 Candidate(
                     identifier,
@@ -204,25 +202,23 @@ def load_experiment_plan(path: Path) -> ExperimentPlan:
 
 
 def select_candidate(rows: list[dict], candidate_ids: list[str]) -> dict:
-    """No test or development rows enter selection, including missing-data checks."""
+    """Select only from training results, ignoring all validation rows."""
     if len(candidate_ids) < 2 or len(set(candidate_ids)) != len(candidate_ids):
         raise ValueError("选择至少需要两个不同的候选方案")
-    validation = [row for row in rows if row["period"] == "validation"]
-    if len(validation) != len(candidate_ids) or sorted(row["candidate_id"] for row in validation) != sorted(
-        candidate_ids
-    ):
-        raise ValueError("每个候选方案须恰好有一个验证区间结果")
+    train = [row for row in rows if row["period"] == "train"]
+    if len(train) != len(candidate_ids) or sorted(row["candidate_id"] for row in train) != sorted(candidate_ids):
+        raise ValueError("每个候选方案须恰好有一个训练区间结果")
     ranking = []
-    for row in validation:
+    for row in train:
         # Derive from actual net cumulative returns; do not trust a precomputed score.
         total, benchmark = row["metrics"]["total_return"], row["metrics"]["benchmark_return"]
         if any(
             isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in (total, benchmark)
         ):
-            raise ValueError("验证区间收益须为有限数值")
+            raise ValueError("训练区间收益须为有限数值")
         score = total - benchmark
         if not math.isfinite(score):
-            raise ValueError("验证区间得分须为有限数值")
+            raise ValueError("训练区间得分须为有限数值")
         ranking.append({"candidate_id": row["candidate_id"], "score": score})
     ranking.sort(key=lambda item: (-item["score"], item["candidate_id"]))
     return {
@@ -243,7 +239,7 @@ def experiment_markdown(result: dict) -> str:
         return comparison_markdown(result)
     """A portable record; separate accounts and prior data exposure stay explicit."""
     names = {c["id"]: c["name"] for c in result["plan"]["candidates"]}
-    periods = {"development": "开发", "validation": "验证", "test": "测试"}
+    periods = {"train": "训练", "validation": "验证"}
     source_label = result["metadata"].get("source_label") if result["shared_parameters"].get("universe") else None
     lines = [
         f"# {result['metadata']['name']}",
@@ -274,9 +270,9 @@ def experiment_markdown(result: dict) -> str:
     selection = result["selection"]
     lines += [
         "",
-        "规则：按验证区间累计净收益减基准累计收益从高到低选择；同分按候选 ID 升序。",
+        "规则：按训练区间累计净收益减基准累计收益从高到低选择；同分按候选 ID 升序。",
         f"锁定方案：{names[selection['candidate_id']]}（{selection['candidate_id']}）；锁定时间 {selection['locked_at']}。",
-        "开发区间仅供观察；测试区间只运行锁定方案。每段重置资金与持仓，不能拼接净值。",
+        "训练结束即冻结选择。验证区间只运行锁定方案。每段重置资金与持仓，不能拼接净值。",
         "",
         "## 共用配置",
         "",

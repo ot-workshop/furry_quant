@@ -112,7 +112,7 @@ def execute_training(context, execution):
         if "candidate_sha256" in execution and file_sha256(archive_path) != execution["candidate_sha256"]:
             raise ValueError("父模型候选档案在提交后发生变化，请重新提交")
     timings = {"preparation_seconds": started - begin}
-    with closing(create_archive(archive_path, train_selection=True)) as archive, archive:
+    with closing(create_archive(archive_path)) as archive, archive:
         runtime, updates, cancelled = run_policy(
             context, root, plan, saved, scorer, train, anchors, panels, archive, state
         )
@@ -170,7 +170,6 @@ def execute_training(context, execution):
             "selection_policy": TRAIN_SELECTION,
             "scoring_version": SCORING_VERSION,
             "selection_sha256": seal["sha256"] if seal is not None else None,
-            "portfolio_years": [],
             "selection_counts": counts,
             "context_sha256": context_digest,
         },

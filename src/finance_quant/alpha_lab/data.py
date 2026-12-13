@@ -6,17 +6,51 @@ import numpy as np
 import pandas as pd
 from scipy.stats import rankdata
 
-from finance_quant.alpha_lab.config import PRICE
-from finance_quant.application.alpha_search_queue import _config, available_formula_fields
+from finance_quant.alpha_lab.config import PRICE, Training
 from finance_quant.application.research_requests import financial_summary, lookup_snapshot_meta
 from finance_quant.application.task_context import project_bound_snapshot, register_snapshot_dataset
+from finance_quant.configuration import DataConfig, ResearchConfig
 from finance_quant.data.execution_universe import validate_snapshot_pool
 from finance_quant.data.financials import FinancialBinding, financial_root
 from finance_quant.data.market import snapshot_market_columns
+from finance_quant.data.validation_config import CrosscheckConfig
 from finance_quant.research.allocation import execution_market as execution_market
 from finance_quant.research.factor_expression import FIELDS, FINANCIAL_INPUTS
 from finance_quant.research.fundamentals import load_fundamentals
 from finance_quant.research.manual_formula import ExpressionVersion
+
+
+def suggested_periods(calendar, manifest):
+    """Reserve context history, then divide only actual sessions in the snapshot."""
+    dates = pd.DatetimeIndex(calendar.loc[calendar["is_open"], "date"]).sort_values().unique()
+    first, last = (pd.Timestamp(str(manifest[key])) for key in ("start", "end"))
+    days = dates[(dates >= first) & (dates <= last)]
+    start = max(1, Training().lookback + 2 - int(dates.searchsorted(first)))
+    if len(days) - start < 4:
+        return None
+    split = min(len(days) - 2, start + (len(days) - start) * 4 // 5)
+    return {"train": [days[start].date(), days[split - 1].date()], "validation": [days[split].date(), days[-1].date()]}
+
+
+def available_formula_fields(market_columns, financial):
+    return [
+        name
+        for name, columns in FIELDS.items()
+        if (bool(financial) if name in FINANCIAL_INPUTS else set(columns).issubset(market_columns))
+    ]
+
+
+def _config(frozen, runs_root, portfolio, financial):
+    manifest = frozen.inputs[3]
+    data = DataConfig(
+        frozen.root,
+        manifest["start"],
+        manifest["end"],
+        manifest["codes"],
+        manifest["benchmark"],
+        CrosscheckConfig(manifest.get("cross_validation", {}).get("mode", "off")),
+    )
+    return ResearchConfig(data, portfolio, runs_root, financials=financial)
 
 
 def pin(data_root, plan):
@@ -38,8 +72,8 @@ def pin(data_root, plan):
         raise ValueError("所选快照缺少公式字段 " + "、".join(sorted(missing)))
     periods = plan.periods
     beginning, ending = (pd.Timestamp(str(manifest[k])).date() for k in ("start", "end"))
-    if periods.train[0] <= beginning or periods.holdout[1] > ending:
-        raise ValueError("请保留训练预热行情，三段日期都须位于快照覆盖范围")
+    if periods.train[0] <= beginning or periods.validation[1] > ending:
+        raise ValueError("请保留训练预热行情，两段日期都须位于快照覆盖范围")
     plan = plan.model_copy(update={"data": data.model_copy(update={"codes": codes, "financial_version": version})})
     return plan, {
         "snapshot_dir": relative.as_posix(),

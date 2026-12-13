@@ -21,7 +21,7 @@ def inspect_training(service, execution):
         service.data_root, service.runs_root, plan, execution["snapshot"]
     )
     periods = {}
-    for key in ("train", "validation", "holdout"):
+    for key in ("train", "validation"):
         first, last = interval(sessions, getattr(plan.periods, key))
         periods[key] = {
             "first": str(sessions[first + 1].date()),

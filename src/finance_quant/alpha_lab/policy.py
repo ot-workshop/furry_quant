@@ -3,6 +3,7 @@
 import json
 import subprocess
 from random import Random
+from statistics import pstdev
 
 from finance_quant.alpha_lab.artifacts import (
     write,
@@ -10,9 +11,18 @@ from finance_quant.alpha_lab.artifacts import (
 from finance_quant.alpha_lab.data import (
     version_for,
 )
-from finance_quant.application.alpha_search import _policy_rewards
-from finance_quant.application.alpha_search_model import SCRIPTS, _environment, _model_python
+from finance_quant.alpha_lab.runtime import SCRIPTS, _environment, _model_python
 from finance_quant.research.alpha_formula_grammar import NUMERIC_CONSTANTS, FormulaGrammar
+
+
+def _policy_rewards(rewards):
+    valid = [reward for reward in rewards if reward is not None]
+    mean = sum(valid) / len(valid) if valid else 0.0
+    scale = pstdev(valid) if len(valid) > 1 else 0.0
+    if not scale:
+        return [-1.0 if reward is None else 0.0 for reward in rewards]
+    return [-1.0 if reward is None else max(-0.9, min(0.9, (reward - mean) / (3 * scale))) for reward in rewards]
+
 
 WORKER = SCRIPTS / "conditioned_worker.py"
 

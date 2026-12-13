@@ -22,8 +22,7 @@ import { TemporalAuditPanel } from "../components/audit";
 import { FormulaArtifactSource } from "../components/FormulaArtifactSource";
 import { BacktestLifecyclePanel } from "../components/BacktestLifecyclePanel";
 import { AllocationResult } from "../components/AllocationResult";
-import { DynamicWeightResult } from "../components/DynamicWeightResult";
-import { MonthlyWeightResult } from "../components/MonthlyWeightResult";
+
 import { UniversePanel } from "../components/UniversePanel";
 import {
   CostsPanel,
@@ -315,12 +314,7 @@ export default function BacktestDetailPage({
         <FormulaArtifactSource source={data.formula_source} runId={id} />
       ) : null}
       {data.allocation && <AllocationResult data={data.allocation} />}
-      {data.dynamic_weights && (
-        <DynamicWeightResult runId={id} result={data.dynamic_weights} />
-      )}
-      {data.monthly_weights && (
-        <MonthlyWeightResult result={data.monthly_weights} />
-      )}
+
       <Card className="kpi-card">
         <div className="kpi-grid">
           {KPIS.map((key) => {

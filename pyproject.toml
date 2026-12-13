@@ -62,9 +62,7 @@ source_modules = [
 ]
 forbidden_modules = ["finance_quant.web", "finance_quant.api", "finance_quant.research_api", "fastapi"]
 allow_indirect_imports = true
-# Existing forward-registration parsing must move into application before this dependency can go.
-ignore_imports = ["finance_quant.application.alpha_forward -> finance_quant.web.forward_writes"]
-unmatched_ignore_imports_alerting = "error"
+
 
 [[tool.importlinter.contracts]]
 name = "Only the existing account workflows can call the Qlib runner"
@@ -73,7 +71,6 @@ protected_modules = ["finance_quant.integrations.qlib_runner"]
 allowed_importers = [
   "finance_quant.application.real_workflow",
   "finance_quant.application.historical_workflow",
-  "finance_quant.application.monthly_weights",
 ]
 
 [[tool.importlinter.contracts]]
@@ -86,9 +83,7 @@ source_modules = [
 ]
 forbidden_modules = ["qlib"]
 allow_indirect_imports = true
-# Evaluation uses Qlib's cross-sectional IC helper, not its trading engine.
-ignore_imports = ["finance_quant.research.evaluation -> qlib"]
-unmatched_ignore_imports_alerting = "error"
+
 
 [tool.ruff]
 line-length = 120

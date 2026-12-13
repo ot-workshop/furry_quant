@@ -109,34 +109,20 @@
 ### 任务与回测的对应关系
 
 - `GET /api/v1/research/tasks?view=all&offset=0&limit=20` 先筛选后分页。`total` 是当前筛选的总条数，`counts` 分别统计 all、active、succeeded、paused、failed。已暂停指返回了本次模型的中断训练。未传 view 时保留原有响应结构。
-- 联合训练使用 `/factor-research/training/{task}`，历史分折训练使用 `/factor-research/models/{task}`。失败训练的「复用配置」只加载原任务参数，用户确认提交后才创建新任务。
+- 联合训练使用 `/factor-research/training/{task}`。失败训练的「复用配置」只加载原任务参数，用户确认提交后才创建新任务。
 - 补跑记录使用 `/factor-research/candidates/{model}?validation={task}`，加上 `candidate={formula}` 打开该批的指定公式。回测、委托和成交均取自该次任务的 validation_runs。没有补跑任务的原始训练回测用 run 参数，并核对其模型与公式来源。
-- 组合回测使用 `/factor-research/portfolios/{model}?run={task}`。任务未完成时按请求中的 model_id 定位，结果中的模型和任务必须与链接一致。
+- 冻结候选只带入普通研究和方案比较，统一使用研究任务编号与各自的回测编号。
 - 浏览器历史记录保存来源任务位置与展开状态。直接打开模型链接时只读指定对象，不自动选择其他任务。
+
+### 合成模板演示
+
+从公式库的「使用说明」进入「自动生成候选」。`/factor-research/samples` 仅使用已登记的合成样例。滚动计划每折只接收 `train` 与 `validation`。各候选在训练段按相同有效样本计算 Rank IC，冻结名单后，仅验证每折入选公式。预热数据不计入排名。第一版三段样例不能继续执行。
 
 ### AlphaGPT 候选验证
 
-「Transformer 训练与模型」用 `/api/v1/formulas/alpha-models` 单独提交、列出并读取模型任务。每个训练任务按持有周期和折保存真实权重、优化器和随机数状态，任务结果公开版本和摘要。续训校验父模型的词表、版本和日期边界，生成新的版本。旧搜索任务仍可按原路径查看。
+训练、预检、续训、重选及单因子验证使用 `/api/v1/alpha-lab`。参见[工作台协议](conditioned-alpha.md)。`POST /api/v1/alpha-lab/mutations` 只生成预览。选择变体后才将它加入训练种子。
 
-模型详情通过 `/api/v1/formulas/alpha-models/{id}/candidate-scores` 读取逐候选训练 Rank IC。旧任务从冻结的训练行情、财务和可用时点复算。勾选公式会把原模型和折内候选编号作为 `model_seeds` 带入因子研究。服务端从训练记录解析表达式并冻结分折种子，核对持有周期、计算字段和验证起点。
-
-「因子研究」从公式库、文字草稿或手写录入种子。草稿请求可以传递所选计算字段，服务端按这些字段校验公式。候选从种子表达式树做窗口和算子替换、方向反转及组合，也可选择已保存的 Transformer 生成候选。加载生成不做梯度更新。候选沿用训练期计算、验证选优和 Qlib 回测。模型所用的标签截止早于相应验证起点，研究可用字段必须涵盖所选模型词表。
-
-AlphaGPT 的行情数据集可选择「新建研究」使用的已发布 A 股固定股票池。搜索冻结行情和所选股票，留出执行直接调用普通固定池研究的 `run_configured`，沿用 Qlib 撮合、交易费用、持仓和绩效产物。真实历史行情的计划以 `certification=unverified` 保留可用时点状态。标签按交易日 18:00 估计当日行情可用，继续遵守训练与验证的边界和隔离规则。页面和报告保留历史时点未认证的标记。历史动态成分池与全市场动态筛选未纳入此入口。
-
-Transformer 每折以固定随机种子初始化，默认每批抽 1024 条公式并更新 400 次。模型用成熟训练标签的平均 Rank IC 为公式打分，每批减去该批的奖励均值后更新一次。重复抽样会复用同折训练奖励。每折训练完成后，验证候选包括用户种子和训练奖励最好的模型公式。验证候选数与训练抽样数分别配置，留出期仅评估验证选出的公式。
-
-Transformer 搜索页可从现有公式库加入已保存的公式，也可将推理服务生成并审核的草稿加入种子。用户也可直接粘贴表达式。种子的字段必须在本次研究已选的计算字段内。任务冻结所提交的表达式，后续公式库修订不会改变该任务的输入。
-
-训练时，每条种子作为可组合的子公式加入词表，并在本折训练窗口用正式公式求值器计算分数。种子的训练 Rank IC 决定该 token 的采样先验，验证与留出成绩不参与该先验。折次结果的 `training.seeds` 记录训练分数及使用该种子的采样次数。含种子的生成公式展开后与其他公式一起验证。
-
-`GET /api/v1/formulas/alpha-search/options` 中的 `transformer` 提供设备可用性、批量训练默认值和范围。请求通过 `device` 指定 `cpu` 或 `cuda`，通过 `training` 指定 `batch_size` 与 `updates_per_fold`。设备和训练设置在入队时冻结，Worker 会核对运行环境。用户选 GPU 时，CUDA 不可用会返回明确错误。结果中每折的 `training` 记录实际抽样数、更新次数、耗时、模型参数和梯度设备以及峰值 CUDA 显存。
-
-本地默认查找 `scripts/transformer_cpu/.venv` 与 `scripts/transformer_cuda/.venv`。也可为 API 和 Worker 设置 `FINANCE_QUANT_ALPHA_MODEL_PYTHON` 与 `FINANCE_QUANT_ALPHA_CUDA_PYTHON`，分别指向 PyTorch 2.7.1+cpu 和 2.7.1+cu128 的独立 Python 环境。Windows 可用 `nvidia-smi` 检查驱动，再用 CUDA 环境的 Python 检查 `torch.cuda.is_available()`。Docker 可构建 `application-cuda` 目标并使用 `docker-compose.cuda.yaml` 覆盖文件，API 与 Worker 都需要可见的 NVIDIA GPU。
-
-候选的 `model_evidence` 记录 token、来源批次及训练奖励。旧版单条更新结果仍可显示此前记录的 `feedback` 和权重摘要。
-
-每个完成验证计算的候选在 `validation_individual` 保存独立样本统计。达到有效 Rank IC 日期门槛且平均 Rank IC 大于 0 的候选进入共同样本验证。折次的 `validation` 保存同一批股票日及共同有效日期上的统计，按平均 Rank IC 降序选优，同分按公式 ID 升序。若共同样本不足或平均 Rank IC 均不大于 0，该折没有入选公式。候选的 `reason` 记录排除原因，`can_preview` 表示它是否通过共同验证。
+`POST /api/v1/formulas/from-training` 接受模型编号和已冻结的候选编号列表。客户端只将模型编号和带版本的库引用传给目标页。缺失模型、公式改版或原股票池不可用时，必须提示用户重新选择。
 
 ### 因子证据体检
 
@@ -163,7 +149,7 @@ Transformer 搜索页可从现有公式库加入已保存的公式，也可将�
 
 ### 收益来源对照
 
-使用相同的 `POST /api/v1/research/experiments` 队列入口。`plan.comparison` 包含 `baseline_id` 和 `sample_mode`（`common` 或 `independent`），此时 `plan.periods` 只有 `analysis: {start, end}`。各候选额外接受 `neutralization`；所有方案仍共用行情、财务、行业版本、股票池规则和交易参数。普通三段比较的请求与结果结构不变，不能把MILP选优来源混入历史收益对照。
+使用相同的 `POST /api/v1/research/experiments` 队列入口。`plan.comparison` 包含 `baseline_id` 和 `sample_mode`（`common` 或 `independent`），此时 `plan.periods` 只有 `analysis: {start, end}`。各候选额外接受 `neutralization`；所有方案仍共用行情、财务、行业版本、股票池规则和交易参数。历史收益对照不执行选优，也不接受 MILP 选优来源。
 
 结果仍位于 `/api/v1/experiments/{id}`，元数据 `validation_kind=return_comparison`，`selection=null`。`rows` 按 `candidate_id/sample` 记录各次独立回测，`comparisons` 保存独立样本收益差、共同样本收益差和两者差额，`sample_days` 保存逐日基础池、各候选可评分数及共同样本数。共同样本完整股票可通过相应 `factor_run_id` 的评分接口按日查询。共同样本的来源摘要进入回测与结果标识；旧文件不覆写。报告与JSON导出继续使用实验结果的既有下载入口。
 
@@ -173,7 +159,7 @@ Transformer 搜索页可从现有公式库加入已保存的公式，也可将�
 
 Worker 在准备阶段验证提交所选的仓库清单摘要、交易日历与参考资料。已有绑定的排队任务继续使用提交时的版本。相同幂等键与请求返回原任务，同键改参数返回 409。
 
-在项目 Python 环境中运行 `python scripts/generate_multiyear_comparison.py --output <新目录>`，可生成20只股票、2023–2025年合成行情、按公告时点可用的三张财务报表，以及分段比较和收益来源对照的请求 JSON。样例使用工作日历与合成基准，供回测链路联调。
+在项目 Python 环境中运行 `python scripts/generate_multiyear_comparison.py --output <新目录>`，可生成20只股票、2023–2025年合成行情、按公告时点可用的三张财务报表，以及分段比较（前两年训练、第三年验证）和收益来源对照的请求 JSON。样例使用工作日历与合成基准，供回测链路联调。
 
 ### 因子覆盖查询
 
@@ -185,19 +171,19 @@ Worker 在准备阶段验证提交所选的仓库清单摘要、交易日历与�
 
 ## 新建研究的权重设置
 
-固定权重和动态权重共用同一研究表单、提交接口、任务详情、因子评估与回测详情。固定权重省略 `allocation`。动态权重以实例 ID 保存上下限和周期，保存的公式同时固定版本。有相同名称的多个窗口时，不可用行号或名称替代实例 ID。普通研究只生成一个 Qlib 账户。AlphaGPT 组合页可显式选择多个账户比较。
+固定权重和动态权重共用同一研究表单、提交接口、任务详情、因子评估与回测详情。固定权重省略 `allocation`。动态权重以实例 ID 保存上下限和周期，保存的公式同时固定版本。有相同名称的多个窗口时，不可用行号或名称替代实例 ID。普通研究只生成一个 Qlib 账户。从训练候选进入方案比较，可创建多个方案。
 
-- 未筛选固定池支持 `allocation.weight_start` 提前积累权重，`holdout_start` 可早于账户首日。其他股票池保留回测区间内的设置。AlphaGPT 组合设置同名的 `weight_start`，严格留出采用模型原留出边界。两处复用收益标签持有期控件，`holding_sessions` 缺省为 1 个交易日。
+- 未筛选固定池支持 `allocation.weight_start` 提前积累权重，`holdout_start` 可早于账户首日。其他股票池保留回测区间内的设置。研究和方案比较复用收益标签持有期控件，`holding_sessions` 缺省为 1 个交易日。
 - 普通研究与已保存公式混选在提交时检查参数、版本、字段和预热。后台以实际截面检查有效股票数，失败显示具体日期与覆盖情况，不提交账户。
 - 统一周期和逐项覆盖均仅支持日、周、月。股票调仓单独选择。周期首个交易日为生效日，节假日按交易所日历处理。
 - 未到期的因子保持原值。可调因子不足两个时不调整。初始权重合计 100%，每项在上下限内。留出起点可选，设置后不再引入留出期的收益标签。
 - 图表及明细由同一份已发布账户的 `allocation.periods` 提供，列出证据截止、共同有效天数、样本不足及每个因子的实际权重。研究级权重与证券仓位分开显示。
-- 旧 `weight_mode` 任务和结果链接保持可读，已提交的幂等请求可查询原任务。禁止新建旧式三组对照和绑定样例的月度任务，不提供复用按钮。新建研究的动态权重可以回填至收益来源对照，自动添加同因子、同初始权重、同中性化设置的固定对照。
+- 新建研究的动态权重可以回填至收益来源对照，自动添加同因子、同初始权重、同中性化设置的固定对照。
 
 ## 方案比较的权重与公式
 
 - 两类比较均使用 `plan.candidates[].allocation` 保存动态权重，固定方案省略该字段。可比较因子和初始权重相同、调权规则不同的方案。界面复用 `WeightMode`、`AllocationSection` 和 `buildRequest`。详情注明固定或动态权重，并按分段链接到各自的账户。
-- 分段比较将测试首日作为留出起点，仅在决策时点已经兑现的收益可用于调权。测试段不吸收新的测试期收益。来自因子筛选的 MILP 推荐项保持原等权，其他候选可自定义。
+- 分段比较仅有 `train` 和 `validation`。依据 `train_excess_return` 冻结一个方案后才生成验证账户。调权沿用训练段指定的规则，按当时已兑现的标签滚动计算。MILP 推荐保留原等权。
 - 收益来源对照允许滚动回放或指定留出边界。共同样本延伸至估计窗口，预热不计入收益。每日有效交集在因子排名前应用。
-- 普通研究、分段比较和收益来源对照均允许在未筛选的受管固定池混选已保存公式。请求只提交 ID、版本号、可选公式标识及权重。服务端绑定具体版本。过期版本须重新选择。历史成分池及动态筛选仍仅使用内置因子。
+- 普通研究、分段比较和收益来源对照允许在受管固定池混选已保存公式，并支持对固定池做逐日筛选。前端提交 ID、版本号、公式标识和权重。服务端绑定具体版本。历史成分仓库和全市场仓库仍使用内置因子。
 - 股票选择以当前快照的覆盖范围为准。兼容字段 `limits.max_codes` 表示当前列表的最大股票数，不能据此向其他快照添加股票。

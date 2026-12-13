@@ -9,6 +9,7 @@ import argparse
 import copy
 import functools
 import json
+import os
 import re
 import socket
 import subprocess
@@ -193,8 +194,8 @@ def prepare(page, origin, entry, mode):
     expect(primary(page, entry)).to_be_visible()
     if entry == "split":
         dates = page.locator(".ant-card").filter(has=page.get_by_text("分段", exact=True)).locator(".ant-picker input")
-        assert dates.count() == 2
-        for control, value in zip(dates.all(), ("2025-04-01", "2025-05-15"), strict=True):
+        assert dates.count() == 1
+        for control, value in zip(dates.all(), ("2025-04-01",), strict=True):
             control.fill(value)
             control.press("Enter")
             expect(control).to_have_value(value)
@@ -220,7 +221,7 @@ def assert_payload(call, entry):
     assert plan["candidates"][0]["name"] == "独立验收方案 A", plan
     if entry == "split":
         assert plan["periods"]["validation"]["start"] == "2025-04-01"
-        assert plan["periods"]["test"]["start"] == "2025-05-15"
+        assert set(plan["periods"]) == {"train", "validation"}
     else:
         assert plan["comparison"]["sample_mode"] == "independent"
 
@@ -531,7 +532,7 @@ def multiyear_case(browser, dist, width, entry):
             page.get_by_role("button", name=re.compile(r"^全\s*选$")).click()
             periods = [("回测开始日期", "2023-01-02"), ("回测结束日期", "2025-12-31")]
             if entry == "split":
-                periods.extend([("验证段开始", "2024-01-01"), ("测试段开始", "2025-01-01")])
+                periods.append(("验证段开始", "2024-01-01"))
             for label, value in periods:
                 control = page.get_by_role("textbox", name=label)
                 control.fill(value)
@@ -551,8 +552,8 @@ def multiyear_case(browser, dist, width, entry):
             assert request["data"]["codes"] == codes
             actual = request["plan"]["periods"]
             if entry == "split":
-                assert actual["development"]["start"] == "2023-01-02"
-                assert actual["test"]["end"] == "2025-12-31"
+                assert actual["train"]["start"] == "2023-01-02"
+                assert actual["validation"]["end"] == "2025-12-31"
             else:
                 assert actual["analysis"] == {"start": "2023-01-02", "end": "2025-12-31"}
             return {"viewport": width, "entry": entry, "accepted": 1, "stocks": 20}
@@ -582,7 +583,7 @@ def main():
     )
     results = []
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
+        browser = playwright.chromium.launch(channel=os.getenv("FINANCE_QUANT_BROWSER_CHANNEL") or None)
         for width, height in WIDTHS:
             for entry in NAMES:
                 results.append(stop_case(browser, args.dist.resolve(), args.out, width, height, entry))

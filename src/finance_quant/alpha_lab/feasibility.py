@@ -193,5 +193,5 @@ def candidate_feasibility(data_root, model, candidate, version, read_backtest):
         "checked_maximum": checked_maximum,
         "dimensions": dimensions,
         "blockers": blockers,
-        "effect_evidence": "该候选已存验证期摘要，单因子独立留出表现待核验",
+        "effect_evidence": "该候选已存验证期摘要。请结合单因子 Qlib 成交证据判断可行性",
     }

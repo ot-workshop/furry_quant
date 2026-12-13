@@ -50,7 +50,7 @@ function workspace(mode = "snapshot") {
     config,
     state,
     candidates,
-    splits: { validation: "2025-04-01", test: "2025-05-15" },
+    splits: { validation: "2025-04-01" },
   };
 }
 
@@ -71,7 +71,7 @@ for (const mode of ["snapshot", "index_warehouse", "market_warehouse"]) {
       built.request.plan.periods.validation.start,
       splits.validation,
     );
-    assert.equal(built.request.plan.periods.development.end, "2025-03-31");
+    assert.equal(built.request.plan.periods.train.end, "2025-03-31");
     assert.equal(built.request.backtest.initial_cash, state.initialCash);
     assert.equal("start" in built.request.backtest, false);
   });
@@ -162,11 +162,10 @@ test("both comparison forms accept three years and twenty explicit warehouse sto
 
   const split = experiments.buildExperiment(explicit, config, candidates, {
     validation: "2024-01-01",
-    test: "2025-01-01",
   });
   assert.ok(split.request, split.errors.join("\n"));
   assert.deepEqual(split.request.data.codes, pool.codes);
-  assert.equal(split.request.plan.periods.test.end, pool.end);
+  assert.equal(split.request.plan.periods.validation.end, pool.end);
   for (const common of [true, false]) {
     const result = experiments.buildReturnComparison(explicit, config, candidates, candidates[0].id, common);
     assert.ok(result.request, result.errors.join("\n"));

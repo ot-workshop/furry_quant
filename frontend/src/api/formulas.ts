@@ -1,4 +1,3 @@
-import type { AlphaSelection } from "./alphaSearch";
 import { request } from "./http";
 import type { ResearchTask } from "./research";
 
@@ -162,8 +161,7 @@ export interface FormulaSearchResult extends FormulaSearchInputs {
     fold: number;
     train: [string, string];
     validation: [string, string];
-    test: [string, string];
-    held_out: {
+    validation_result: {
       winner: string | null;
       reason?: string;
       metrics?: { total_return?: number | null; max_drawdown?: number | null };
@@ -243,10 +241,16 @@ export const formulaApi = {
       method: "POST",
       body: { expression },
     }),
+  fromTraining: (modelId: string, ids: string[], key: string) =>
+    write<{ items: SavedFormula[] }>(
+      "/formulas/from-training",
+      { model_id: modelId, candidate_ids: ids },
+      key,
+    ),
   save: (
     body:
       | FormulaMutation
-      | ((FormulaSearchSelection | AlphaSelection) & {
+      | (FormulaSearchSelection & {
           name: string;
           preview_task_id: string;
         }),
@@ -266,8 +270,7 @@ export const formulaApi = {
           snapshot_id: string;
           financial_version?: string | null;
         }
-      | FormulaSearchSelection
-      | AlphaSelection,
+      | FormulaSearchSelection,
     key: string,
   ) => write<ResearchTask>("/formulas/preview", body, key),
   run: (

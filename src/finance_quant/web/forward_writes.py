@@ -28,9 +28,6 @@ _FILES = {"market.parquet", "benchmark.parquet", "calendar.parquet"}
 _SOURCE_SCHEMAS = {"market-v1", "market-v2", "market-v3", "market-v4-shared"}
 
 
-FORWARD_MAX_CODES = 50
-
-
 def _registration_request(payload: object) -> tuple[dict, date]:
     if not isinstance(payload, dict) or payload.keys() != _FIELDS:
         raise ValueError("前瞻登记必须提交指定的策略字段与来源数据集标识")
@@ -44,12 +41,8 @@ def _registration_request(payload: object) -> tuple[dict, date]:
     name, pool = payload["name"], payload["pool_codes"]
     if not isinstance(name, str) or not name.strip():
         raise ValueError("登记名称不能为空")
-    if (
-        not isinstance(pool, list)
-        or not 2 <= len(pool) <= FORWARD_MAX_CODES
-        or not all(isinstance(code, str) for code in pool)
-    ):
-        raise ValueError(f"固定股票池必须包含 2 至 {FORWARD_MAX_CODES} 个股票代码")
+    if not isinstance(pool, list) or len(pool) < 2 or not all(isinstance(code, str) for code in pool):
+        raise ValueError("固定股票池必须至少包含 2 个股票代码")
     codes = sorted(code.strip().upper() for code in pool)
     if not all(TS_CODE.fullmatch(code) for code in codes):
         raise ValueError("固定股票池含无效 A 股代码")

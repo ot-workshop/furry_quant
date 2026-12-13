@@ -20,12 +20,7 @@ import {
   TableScroll,
 } from "../components/ui";
 import { TaskControl } from "../components/TaskControl";
-import {
-  trainUrl,
-  candidatesUrl,
-  portfolioUrl,
-  LabNavigation,
-} from "./AlphaLabNavigation";
+import { trainUrl, candidatesUrl, LabNavigation } from "./AlphaLabNavigation";
 
 export function TrainingHome() {
   const models = useApiResource(lab.models, [], { pollMs: 5000 });
@@ -37,11 +32,11 @@ export function TrainingHome() {
     <>
       <PageHeader
         title="因子筛选"
-        subtitle="训练公式策略，验证候选并比较组合在留出期的表现。"
+        subtitle="训练段选优并冻结公式，验证段核对单因子表现。"
         headingRef={focusNavigationHeading}
         extra={
           <Space wrap>
-            <AppLink to="/factor-research/legacy">历史任务与种子研究</AppLink>
+            <AppLink to={paths.formulas()}>公式库</AppLink>
             <AppLink
               to={trainUrl("new")}
               button={{ type: "primary", icon: <PlusOutlined /> }}
@@ -92,7 +87,7 @@ export function TrainingHome() {
         {!models.loading && !published.length && !active?.length ? (
           <EmptyState title="还没有模型" />
         ) : (
-          <TableScroll label="训练与组合任务">
+          <TableScroll label="训练与重选任务">
             <table className="data-table alpha-lab-table">
               <thead>
                 <tr>
@@ -175,8 +170,6 @@ export function TrainingHome() {
                                   "%"}
                             </div>
                           </span>
-                        ) : model.source === "imported" ? (
-                          "已导入"
                         ) : (
                           model.runtime.updates + " 次更新"
                         )}
@@ -192,13 +185,6 @@ export function TrainingHome() {
                               {link.label}
                             </AppLink>
                           ))}
-                          {!paused &&
-                            (model.selected_ids.length >= 2 ||
-                              model.portfolio_years.length > 0) && (
-                              <AppLink to={portfolioUrl(model.id)}>
-                                组合回测
-                              </AppLink>
-                            )}
                         </Space>
                       </td>
                     </tr>

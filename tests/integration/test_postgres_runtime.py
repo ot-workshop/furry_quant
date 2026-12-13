@@ -74,6 +74,34 @@ def test_postgres_task_queue_claims_and_finishes(engine, tmp_path):
     assert saved["progress"] == {"completed": 4, "total": 4}
 
 
+def test_retired_jobs_are_neither_scheduled_nor_listed(engine, tmp_path):
+    queue = PgTaskStore(tmp_path / "runs", engine=engine)
+    for i, mode in enumerate(
+        ["alpha_search", "alpha_model_training", "conditioned_alpha_portfolio", "monthly", "dynamic_weights"]
+    ):
+        queue.create({"name": "retired"}, {"mode": mode}, f"retired-test-{i}")
+    queue.create(
+        {"name": "retired synthetic sample"},
+        {"mode": "formula_search", "budget": {"version": 1}, "sample": {}},
+        "retired-template-search",
+    )
+    with engine.connect() as connection:
+        assert not queue.formula_search_in_flight(connection)
+    # Simulate a row already persisted before the upgrade, without submitting a new legacy plan.
+    previous = queue.create({"name": "three periods"}, {"mode": "snapshot"}, "old-training-retired")
+    with engine.begin() as connection:
+        connection.execute(
+            research_task.update()
+            .where(research_task.c.id == previous["id"])
+            .values(execution={"mode": "conditioned_alpha_training", "plan": {"periods": {"holdout": ["a", "b"]}}})
+        )
+    current = queue.create({"name": "ordinary"}, {"mode": "snapshot"}, "new-ordinary-test")
+    assert queue.list(view="all")["counts"]["all"] == 1
+    assert queue.conditioned_alpha_jobs() == []
+    assert queue.claim() == current["id"]
+    assert queue.claim() is None
+
+
 def test_postgres_research_activity_filters_before_recent_limit(engine, tmp_path):
     store = PgTaskStore(tmp_path / "runs", engine=engine)
     now = datetime.now(timezone.utc)

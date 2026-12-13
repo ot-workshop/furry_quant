@@ -117,24 +117,7 @@ export function ResultLinks({
         ))}
       </>
     );
-  if (
-    "formula_action" in task.request &&
-    task.request.formula_action === "alpha_search"
-  ) {
-    return (
-      <AppLink
-        button={button}
-        className="task-search-result-link"
-        to={paths.alphaRun(task.id)}
-        returnFocusId={`alpha-result-${task.id}`}
-        focusHeading
-      >
-        {task.result?.alpha_search || task.status === "succeeded"
-          ? "查看搜索结果"
-          : "查看筛选任务"}
-      </AppLink>
-    );
-  }
+
   if (
     "formula_action" in task.request &&
     task.request.formula_action === "formula_search"
@@ -237,8 +220,7 @@ function RequestSummary({ task }: { task: ResearchTask }) {
     if (
       req.formula_action === "conditioned_alpha_training" ||
       req.formula_action === "conditioned_alpha_reselect" ||
-      req.formula_action === "conditioned_alpha_validation" ||
-      req.formula_action === "conditioned_alpha_portfolio"
+      req.formula_action === "conditioned_alpha_validation"
     ) {
       const meta = task.training_summary;
       const pairs: [string, string][] = [["任务编号", task.id]];
@@ -248,7 +230,6 @@ function RequestSummary({ task }: { task: ResearchTask }) {
           ["行情快照", meta.snapshot_id],
           ["训练期", meta.train.join(" 至 ")],
           ["验证期", meta.validation.join(" 至 ")],
-          ["留出期", meta.holdout.join(" 至 ")],
           [
             "公式词表",
             meta.vocabulary === "constants-v1" ? "含数值常数" : "原始词表",
@@ -256,20 +237,6 @@ function RequestSummary({ task }: { task: ResearchTask }) {
         );
         if (meta.parent) pairs.push(["父模型", meta.parent]);
       }
-      const portfolio = task.portfolio_summary;
-      if (portfolio)
-        pairs.push(
-          ["回测期", portfolio.dates.join(" 至 ")],
-          [
-            "调权方案",
-            portfolio.variants
-              .map(
-                (v) =>
-                  ({ fixed: "固定", weekly: "按周", monthly: "按月" })[v] ?? v,
-              )
-              .join("、"),
-          ],
-        );
       return (
         <>
           <Descriptions
@@ -305,16 +272,7 @@ function RequestSummary({ task }: { task: ResearchTask }) {
       task.request.formula_action === "formula_search"
     )
       return null;
-    if (
-      task.request.formula_action === "alpha_search" ||
-      task.request.formula_action === "alpha_model_training"
-    ) {
-      return (
-        <Typography.Text>
-          行情快照 {task.request.parameters.snapshot_id}
-        </Typography.Text>
-      );
-    }
+
     const { formula_entry, parameters } = task.request;
     if (parameters.search_task_id) {
       return (
@@ -413,57 +371,7 @@ function RequestSummary({ task }: { task: ResearchTask }) {
       />
     );
   }
-  if (
-    "weight_mode" in task.request &&
-    task.request.weight_mode === "dynamic_weights"
-  ) {
-    const request = task.request;
-    return (
-      <Descriptions
-        size="small"
-        column={{ xs: 1, md: 2 }}
-        items={[
-          { key: "mode", label: "权重模式", children: "动态权重三组对照" },
-          {
-            key: "snapshot",
-            label: "合成快照",
-            children: `${request.data.snapshot_id} · ${request.data.codes.length} 只`,
-          },
-          {
-            key: "dates",
-            label: "回测区间",
-            children: `${request.backtest.start} 至 ${request.backtest.end}`,
-          },
-          {
-            key: "rebalances",
-            label: "持仓调仓",
-            children:
-              REBALANCE_LABELS[request.backtest.rebalance_frequency ?? "daily"],
-          },
-        ]}
-      />
-    );
-  }
-  if ("weight_mode" in task.request) {
-    return (
-      <Descriptions
-        size="small"
-        column={{ xs: 1, md: 2 }}
-        items={[
-          {
-            key: "mode",
-            label: "权重模式",
-            children: "月度动态权重（合成试验）",
-          },
-          {
-            key: "sample",
-            label: "冻结样例",
-            children: task.request.sample_id,
-          },
-        ]}
-      />
-    );
-  }
+
   const request = task.request as ResearchRequest;
   return (
     <Descriptions
@@ -664,19 +572,7 @@ function TaskFacts({ task }: { task: ResearchTask }) {
         `失败 ${failures}`,
       ];
     }
-    if (req.formula_action === "alpha_model_training") {
-      const { device, training } = req.parameters;
-      facts = [device === "cuda" ? "GPU" : "CPU", req.parameters.snapshot_id];
-      if (training)
-        facts.push(
-          `每折 ${training.batch_size} 条 × ${training.updates_per_fold} 批`,
-        );
-    }
-    if (task.portfolio_summary)
-      facts.push(
-        task.portfolio_summary.count + " 条公式",
-        task.portfolio_summary.dates.join(" 至 "),
-      );
+
     if ("model_id" in req && req.model_id)
       facts.push(
         "模型 " +
@@ -797,10 +693,8 @@ export function TaskTable({
               {
                 conditioned_alpha_training: "联合训练",
                 conditioned_alpha_reselect: "归档重选",
-                alpha_model_training: "分折训练",
+
                 conditioned_alpha_validation: "单因子回测",
-                conditioned_alpha_portfolio: "组合回测",
-                alpha_search: "因子搜索",
               } as Record<string, string>
             )[kind];
           const failure = isPaused(task) ? null : describeTaskFailure(task);
@@ -924,9 +818,6 @@ export function TaskTable({
                         {category && !compact && <Tag>{category}</Tag>}
                         {isExperimentTask(task) ? <Tag>方案比较</Tag> : null}
                         {"formula_action" in task.request &&
-                        task.request.formula_action !== "alpha_search" &&
-                        task.request.formula_action !==
-                          "alpha_model_training" &&
                         "parameters" in task.request &&
                         (task.request.formula_action === "formula_search" ||
                           task.request.parameters.search_task_id) ? (
@@ -1037,7 +928,6 @@ export function TaskTable({
                     {task.kind !== "backtest_purge" &&
                     !isExperimentTask(task) &&
                     !isForwardTask(task) &&
-                    !("weight_mode" in task.request) &&
                     !("formula_action" in task.request) ? (
                       <Button
                         type="link"

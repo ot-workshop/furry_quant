@@ -80,7 +80,7 @@ def execute_reselection(context, execution):
         train, validation = (interval(sessions, getattr(plan.periods, key)) for key in ("train", "validation"))
         store = snapshot_result_store(context, frozen, plan)
         financial = fundamentals(plan, binding)
-        with closing(create_archive(archive_path, train_selection=True)) as archive:
+        with closing(create_archive(archive_path)) as archive:
             if archive.execute("SELECT count(*) FROM candidates").fetchone()[0] != original["candidate_count"]:
                 raise ValueError("归档候选数量与原模型记录不一致")
             scorer = build_scorer(plan, frozen, sessions, instruments, financial, config, store, through=train[-1])
@@ -126,7 +126,6 @@ def execute_reselection(context, execution):
             "selection_source": source_id,
             "validation_runs": reports,
             "validation_failures": failures,
-            "portfolio_years": [],
         }
         publish_model(target, result, store, picks)
         return result

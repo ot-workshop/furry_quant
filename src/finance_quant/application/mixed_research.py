@@ -83,8 +83,8 @@ def _submit(connection, service, document, key):
         factors, references = _bind_factors(connection, document["factors"])
 
     data = document.get("data")
-    if not isinstance(data, dict) or data.get("mode") != "snapshot" or "filters" in data:
-        raise ValueError("已保存公式仅支持固定股票池快照，并且不能启用动态筛选")
+    if not isinstance(data, dict) or data.get("mode") != "snapshot":
+        raise ValueError("已保存公式仅支持受管固定股票池快照")
     identifier = data.get("snapshot_id")
     if not isinstance(identifier, str):
         raise ValueError("请选择受管固定股票池快照")
@@ -147,8 +147,8 @@ BOUND_CANDIDATES = "bound_candidates"
 def submit_formula_experiment(service, document, key, prepare):
     """Use the same immutable revisions and replay protocol as single-account research."""
     data = document.get("data")
-    if not isinstance(data, dict) or data.get("mode") != "snapshot" or "filters" in data:
-        raise ValueError("已保存公式仅支持未筛选的固定股票池快照")
+    if not isinstance(data, dict) or data.get("mode") != "snapshot":
+        raise ValueError("已保存公式仅支持受管固定股票池快照")
     store = service.store
     if not isinstance(store, PgTaskStore):
         raise ValueError("公式比较需要可用的 PostgreSQL 公式库")

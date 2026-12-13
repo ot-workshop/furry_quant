@@ -70,24 +70,6 @@ test("single and batch links pin the validation id even with repeated formulas",
     "partial",
   );
 });
-test("portfolio uses the owner before publication and rejects mismatched receipts", () => {
-  const p = {
-    id: "run",
-    status: "running",
-    request: {
-      formula_action: "conditioned_alpha_portfolio",
-      model_id: "owner",
-    },
-  };
-  assert.equal(
-    labActions(p)[0].to,
-    "/factor-research/portfolios/owner?run=run",
-  );
-  assert.deepEqual(
-    labActions({ ...p, result: { alpha_lab_model: "other" } }),
-    [],
-  );
-});
 
 test("archive re-selection never follows another job or offers resume", () => {
   const replay = {

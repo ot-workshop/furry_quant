@@ -62,8 +62,10 @@ def open_from_dashboard(page, origin, mobile):
         page.keyboard.press("Enter")
     expect(page).to_have_url(origin + "/factor-research")
     expect(page.get_by_role("heading", name="因子筛选", exact=True)).to_be_focused()
-    page.get_by_role("button", name="更多").click()
-    page.get_by_role("link", name="历史合成样例").click()
+    main = page.locator("main")
+    main.get_by_role("link", name="公式库", exact=True).click()
+    main.get_by_role("link", name="使用说明", exact=True).click()
+    main.get_by_role("link", name="自动生成候选", exact=True).click()
     expect(page).to_have_url(origin + GENERATE)
     expect(page.get_by_role("heading", name="自动生成候选", exact=True)).to_be_focused()
 
@@ -144,7 +146,7 @@ def test_synthetic_search_and_explicit_save(browser_database, tmp_path_factory, 
         refresh_and_choose_sample(page, data, 320)
         start = button(page, "开始生成候选")
         expect(page.get_by_text("4 只股票 · 40 个交易日", exact=False)).to_be_visible()
-        expect(page.get_by_text("12 个验证名额", exact=False)).to_be_visible()
+        expect(page.get_by_text("12 个训练名额", exact=False)).to_be_visible()
         fit(page)
 
         start_keys = lose_first_post(page, FORMULAS + "/search", 202)
@@ -169,6 +171,8 @@ def test_synthetic_search_and_explicit_save(browser_database, tmp_path_factory, 
         result = client.get(f"{TASKS}/{task_id}").json()["result"]["formula_search"]
         expect(page.get_by_text("已完成 12 / 12", exact=False)).to_be_visible()
         check_status_transition(search_status, search_observation, search_waiting, "候选搜索已完成。")
+        expect(page.get_by_text("验证段结果", exact=True)).to_be_visible()
+        expect(page.get_by_text("留出段结果", exact=True)).to_have_count(0)
         expect(task_center).to_be_focused()
         assert result["outcome"] == "complete"
         assert len(result["candidates"]) == 6
@@ -250,7 +254,8 @@ def test_synthetic_search_and_explicit_save(browser_database, tmp_path_factory, 
                 expect(other.get_by_text("4 只股票 · 40 个交易日", exact=False)).to_be_visible()
                 fit(other)
                 screen(other, f"search-form-{width}")
-                assert other.goto(origin + LEGACY_GENERATE + f"?task={task_id}").status == 200
+                assert other.request.get(origin + LEGACY_GENERATE).status == 404
+                assert other.goto(origin + GENERATE + f"?task={task_id}").status == 200
                 expect(other).to_have_url(origin + GENERATE + f"?task={task_id}")
                 expect(other.get_by_text("已完成 12 / 12", exact=False)).to_be_visible()
                 fit(other)

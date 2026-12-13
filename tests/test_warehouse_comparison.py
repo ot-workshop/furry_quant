@@ -54,7 +54,9 @@ def test_worker_rejection_leaves_queued_payload_and_replays_same_key(tmp_path, m
     assert service.store.claim() == identifier
     task = run_claimed(service, identifier)
     assert task["status"] == "failed" and task["result"] is None
-    assert task["error_details"]["stage"] == "prepare" and "calendar.parquet 已变化" in task["error"]
+    assert task["error_details"]["stage"] == "prepare"
+    expected = "方案比较缺少准备状态，请重新提交" if legacy else "calendar.parquet 已变化"
+    assert expected in task["error"]
     assert service.store.get(identifier, private=True)["execution"] == original
     after = {path.relative_to(tmp_path) for root in (data, runs / "experiments") for path in root.rglob("*")}
     assert after == before

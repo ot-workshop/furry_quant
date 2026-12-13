@@ -102,7 +102,7 @@ def fixture_handler(dist):
         "/research/tasks": {"items": tasks, "total": len(tasks)},
         "/formulas/draft/status": {"available": False},
         "/formulas/search/options": {"available": False, "reason": "请选择已登记样例", "samples": []},
-        "/formulas/alpha-search": EMPTY,
+        "/alpha-lab/models": {"items": [], "tasks": []},
         "/health": {"status": "ok", "read_only": False},
         "/data-status": {"snapshots": [], "historical_indices": [], "market_universes": [], "database": None},
         "/research/data-updates": {"jobs": [], "schedule": None, "market_versions": []},

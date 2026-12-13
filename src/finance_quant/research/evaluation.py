@@ -8,9 +8,9 @@ from operator import itemgetter
 
 import numpy as np
 import pandas as pd
-from qlib.contrib.eva.alpha import calc_ic
 from scipy.stats import rankdata
 
+from finance_quant.integrations.qlib_metrics import calc_ic
 from finance_quant.research.factor_library import FACTOR_LIBRARY
 from finance_quant.research.registry import EvaluationConfig
 

@@ -16,23 +16,49 @@ sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "tests" / "integration")]
 
 from test_forward_registration_browser import serve  # noqa: E402
 
-from finance_quant.alpha_lab.artifacts import create_archive, folder, read, write  # noqa: E402
+from finance_quant.alpha_lab.artifacts import (  # noqa: E402
+    TRAIN_SELECTION,  # noqa: E402
+    create_archive,
+    folder,
+    read,
+    write,
+)
 from finance_quant.alpha_lab.config import Plan  # noqa: E402
 from finance_quant.alpha_lab.data import version_for  # noqa: E402
-from finance_quant.application.monthly_weights_sample import (  # noqa: E402
-    CODES,
-    SAMPLE_END,
-    SAMPLE_START,
-    SNAPSHOT_LEAF,
-)
+from finance_quant.alpha_lab.selection import selection_basis  # noqa: E402
 from finance_quant.application.task_worker import run_task  # noqa: E402
+from finance_quant.checksums import canonical_json_sha256  # noqa: E402
 from finance_quant.data.market import freeze_market_snapshot  # noqa: E402
 from finance_quant.persistence.results import PgResultStore  # noqa: E402
 from finance_quant.persistence.tasks import PgTaskStore  # noqa: E402
-from support.monthly_weights_fixture import create_fixture, published_fixed_pool  # noqa: E402
+from support.monthly_weights_fixture import (  # noqa: E402  # noqa: E402
+    CODES,
+    SNAPSHOT_LEAF,
+    create_fixture,
+    published_fixed_pool,
+)
 
 pytest_plugins = ("test_forward_registration_browser", "test_postgres_runtime")
 pytestmark = pytest.mark.skipif(os.environ.get("FINANCE_QUANT_TEST_POSTGRES") != "1", reason="isolated PostgreSQL")
+
+
+def save_seal(root, model, plan, picks):
+
+    payload = {"picks": picks}
+    model.update(
+        selection_policy=TRAIN_SELECTION,
+        selected_ids=[r["formula_id"] for r in picks],
+        selection_sha256=canonical_json_sha256(payload),
+    )
+    write(
+        root / "selection-freeze.json",
+        {
+            "basis": selection_basis(plan, model["snapshot"], root.name),
+            "selection": payload,
+            "sha256": model["selection_sha256"],
+        },
+    )
+    write(root / "model.json", model)
 
 
 @pytest.fixture
@@ -45,7 +71,6 @@ def navigation_archive(tmp_path):
             "periods": {
                 "train": ["2024-09-03", "2024-11-22"],
                 "validation": ["2024-11-26", "2025-02-04"],
-                "holdout": [SAMPLE_START, SAMPLE_END],
             },
             "backtest": {"topk": 3},
         }
@@ -60,21 +85,24 @@ def navigation_archive(tmp_path):
         {
             "id": model_id,
             "name": "单因子补跑导航样例",
-            "source": "imported",
+            "source": "trained",
             "status": "published",
             "runtime": {"device": "cpu", "updates": 1, "parameters": 512, "training_seconds": 2},
             "plan": plan.model_dump(mode="json"),
             "snapshot": frozen.binding(),
             "candidate_count": 1,
             "selected_ids": [],
-            "portfolio_years": [],
         },
+    )
+    save_seal(
+        root, read(root / "model.json"), plan, [{"formula_id": formula_id, "expression": expression, "goal": "sharpe"}]
     )
     with create_archive(root / "candidates.sqlite3") as archive:
         archive.execute(
-            "INSERT INTO candidates (formula_id,expression,sample_count,validation_net) VALUES (?,?,1,0.01)",
+            "INSERT INTO candidates (formula_id,expression,sample_count,validation_net,selection_net,selected_goal,selection_order) VALUES (?,?,1,0.01,0.02,'sharpe',1)",
             (formula_id, expression),
         )
+
     return data, model_id, formula_id, expression
 
 
@@ -87,7 +115,7 @@ def test_training_navigation_keeps_task_and_workbench_links_distinct(
     detail = f"{home}/training/{model_id}"
     new = f"{home}/training/new"
     candidate = f"{home}/candidates/{model_id}"
-    portfolio = f"{home}/portfolios/{model_id}"
+
     other_model = "z-other-model"
     runs = tmp_path / "runs"
     original = folder(runs, model_id)
@@ -98,7 +126,6 @@ def test_training_navigation_keeps_task_and_workbench_links_distinct(
         (detail, model_id, "page"),
         (f"{new}?parent={model_id}", model_id, "location"),
         (candidate, model_id, None),
-        (f"{portfolio}?configure=1", model_id, None),
         (f"{home}/candidates/{other_model}", other_model, None),
         (f"{home}/training/task-00000000000000000000000000000000", "task-00000000000000000000000000000000", "page"),
     ]
@@ -118,10 +145,7 @@ def test_training_navigation_keeps_task_and_workbench_links_distinct(
             expect(training_link).to_have_attribute("href", expected_detail)
             assert training_link.get_attribute("aria-current") == current
             expect(back).to_have_attribute("href", home)
-            if route == candidate:
-                expect(nav.get_by_role("link", name="组合回测", exact=True)).to_have_attribute("href", portfolio)
-            elif route.startswith(portfolio):
-                expect(nav.get_by_role("link", name="候选公式", exact=True)).to_have_attribute("href", candidate)
+            expect(nav.get_by_text("组合回测", exact=True)).to_have_count(0)
             training_link.click()
             expect(page).to_have_url(origin + expected_detail)
             if route != expected_detail:
@@ -130,16 +154,10 @@ def test_training_navigation_keeps_task_and_workbench_links_distinct(
             back.click()
             expect(page).to_have_url(origin + home)
             expect(page.get_by_role("heading", name="因子筛选", exact=True)).to_be_visible()
-        for route in (new, f"{home}/runs/missing-task", f"{home}/models/missing-model"):
-            page.goto(origin + route)
-            if route == new:
-                expect(nav).to_have_count(0)
-            elif route.startswith(f"{home}/models"):
-                expect(page.get_by_role("link", name="历史模型列表", exact=True)).to_have_attribute(
-                    "href", f"{home}/models"
-                )
-            back.click()
-            expect(page).to_have_url(origin + home)
+        page.goto(origin + new)
+        expect(nav).to_have_count(0)
+        back.click()
+        expect(page).to_have_url(origin + home)
         page.goto(f"{origin}{home}/training")
         expect(training_link).to_have_attribute("href", home)
         assert not errors, errors
@@ -240,7 +258,7 @@ def test_candidate_qlib_backfill_opens_from_dashboard_and_links_back(engine, bro
         assert not errors, errors
 
 
-def test_task_list_paging_backlinks_and_portfolio_owner(engine, tmp_path, browser, navigation_archive):
+def test_task_list_paging_backlinks_and_validation_owner(engine, tmp_path, browser, navigation_archive):
     data, model, formula, _ = navigation_archive
     queue = PgTaskStore(tmp_path / "runs", engine=engine)
     plan = read(folder(tmp_path / "runs", model) / "model.json")["plan"]
@@ -258,16 +276,11 @@ def test_task_list_paging_backlinks_and_portfolio_owner(engine, tmp_path, browse
         else:
             queue.finish(key, "failed", error="测试异常")
         ids.append(key)
-    portfolio = queue.create(
-        {"name": "运行中的组合", "formula_action": "conditioned_alpha_portfolio", "model_id": model},
-        {"mode": "conditioned_alpha_portfolio"},
-        "nav-running-portfolio",
-    )["id"]
-    assert queue.claim(worker_id="test-nav") == portfolio
+
     with serve(engine, tmp_path, data_root=data) as origin, browser.new_context() as context:
         page = context.new_page()
         page.goto(origin + "/tasks")
-        expect(page.get_by_text("全部 105", exact=True)).to_be_visible()
+        expect(page.get_by_text("全部 104", exact=True)).to_be_visible()
         expect(page.get_by_text("已暂停 1", exact=True)).to_be_visible()
         page.get_by_text("失败/中断 103", exact=True).click()
         page.locator('.ant-pagination-item[title="6"]').click()
@@ -287,18 +300,7 @@ def test_task_list_paging_backlinks_and_portfolio_owner(engine, tmp_path, browse
         expect(paused.get_by_text("已暂停", exact=True)).to_be_visible()
         expect(paused.get_by_text("未记录原因")).to_have_count(0)
         expect(paused.get_by_text("查看候选")).to_have_count(0)
-        for start in ("/tasks", "/factor-research"):
-            page.goto(origin + start)
-            page.get_by_role("link", name="查看回测进度", exact=True).click()
-            expect(page).to_have_url(f"{origin}/factor-research/portfolios/{model}?run={portfolio}")
-            expect(page.get_by_role("heading", name="组合回测", exact=True)).to_be_visible()
-            expect(page.get_by_text("保存并暂停")).to_have_count(0)
-        page.goto(origin + f"/factor-research/training/{portfolio}")
-        expect(page.get_by_text(re.compile("链接与训练任务不匹配"))).to_be_visible()
-        expect(page.get_by_text("保存并暂停")).to_have_count(0)
-        page.goto(origin + f"/factor-research/portfolios/other?run={portfolio}")
-        expect(page.get_by_text("该组合任务与所选模型不匹配")).to_be_visible()
-        page.goto(origin + f"/factor-research/candidates/{model}?candidate={formula}&validation={portfolio}")
+        page.goto(origin + f"/factor-research/candidates/{model}?candidate={formula}&validation={ids[1]}")
         expect(page.get_by_text("补跑任务与模型不匹配")).to_be_visible()
 
 
@@ -390,62 +392,77 @@ def test_training_controls_target_one_job_among_identical_names(engine, tmp_path
         assert queue.get(queued)["status"] == "cancelled"
 
 
-def test_portfolio_submits_and_shows_only_effective_weekly_receipts(engine, browser, tmp_path, navigation_archive):
+def test_candidate_seed_and_mutation_preserve_parent(engine, browser, tmp_path, navigation_archive):
+    data, model, formula, expression = navigation_archive
+    with serve(engine, tmp_path, data_root=data) as origin, browser.new_context() as session:
+        page = session.new_page()
+        page.goto(f"{origin}/factor-research/candidates/{model}?candidate={formula}")
+        page.get_by_role("link", name="作为种子新建训练").click()
+        text = page.get_by_placeholder("rolling_mean(roe_ttm, 5)")
+        expect(text).to_have_value(expression)
+        expect(page.get_by_label("训练期开始", exact=True)).to_have_value("2024-09-03")
+        expect(page.get_by_label("验证期开始", exact=True)).to_have_value("2024-11-26")
+        expect(page.get_by_label("留出期开始", exact=True)).to_have_count(0)
+        page.get_by_text("基于种子生成变异公式", exact=True).click()
+        with page.expect_response(lambda r: r.url.endswith("/mutations")) as result:
+            page.get_by_role("button", name="生成变体").click()
+        assert result.value.status == 200, result.value.text()
+        page.locator('input[aria-label="选择变体加入种子"]').click()
+        page.locator(".ant-select-dropdown:visible").get_by_text("rolling_mean(close, 10)", exact=True).click()
+        page.keyboard.press("Escape")
+        page.get_by_role("button", name="加入所选变体").click()
+        expect(text).to_have_value(expression + "\nrolling_mean(close, 10)")
+
+
+def test_transfer_frozen_formula_to_research_and_comparison(engine, browser, tmp_path, navigation_archive):
     data, model, formula, _ = navigation_archive
     runs = tmp_path / "runs"
-    root = folder(runs, model)
-    saved = read(root / "model.json")
-    other = "close / lag(close, 5)"
-    second = version_for(other, saved["plan"]["data"]["fields"]).id
-    with create_archive(root / "candidates.sqlite3") as archive:
-        archive.execute(
-            "INSERT INTO candidates (formula_id,expression,sample_count,validation_net) VALUES (?,?,1,0.02)",
-            (second, other),
-        )
     queue = PgTaskStore(runs, engine=engine)
     store = PgResultStore(runs, engine=engine, storage_root=tmp_path)
-    with serve(engine, tmp_path, data_root=data) as origin, browser.new_context() as browser_context:
-        page = browser_context.new_page()
+    with serve(engine, tmp_path, data_root=data) as origin, browser.new_context() as session:
+        page = session.new_page()
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.goto(f"{origin}/factor-research/portfolios/{model}?configure=1&factor={formula}&factor={second}")
-        expect(page.get_by_text("严格留出", exact=True)).to_be_visible()
-        page.get_by_text("滚动回放", exact=True).click()
-        page.get_by_text("动态权重参数", exact=True).click()
-        page.get_by_role("spinbutton", name="收益标签持有期").fill("3")
-        with page.expect_response(
-            lambda response: response.request.method == "POST" and response.url.endswith("/portfolios")
-        ) as accepted:
-            page.get_by_role("button", name="运行 Qlib 对照").click()
-        assert accepted.value.status == 202, accepted.value.text()
-        task_id = accepted.value.json()["id"]
-        expect(page.get_by_text("等待工作进程接收任务", exact=True)).to_be_visible()
-        assert queue.claim(worker_id="browser-portfolio-test") == task_id
-        queue.stage(task_id, "factors", "历史因子计算 · 已完成 1 / 2", 1)
-        expect(page.get_by_text("历史因子计算 · 已完成 1 / 2", exact=True)).to_be_visible(timeout=10000)
-        expect(page.get_by_text("计算因子历史", exact=True)).to_be_visible()
-        run_task(runs, data, task_id, task_store=queue, result_store_factory=lambda: store, storage_root=tmp_path)
-        result = queue.get(task_id)
-        assert result["status"] == "succeeded", result["error"]
-        recorded = read(folder(runs, task_id) / "portfolio.json")
-        assert recorded["evidence_policy"] == "rolling"
-        assert recorded["holding_sessions"] == 3
-        weekly = recorded["accounts"]["weekly"]
-        receipts = weekly["adjustments"]
-        assert store.get("backtests", weekly["run_id"])["metadata"]["allocation"]["policy"]["holding_sessions"] == 3
-        assert len(weekly["weights"]) == len(receipts) > 1
-        assert receipts[-1]["training_evidence_cutoff_at"][:10] > SAMPLE_START
-        assert sum(r["cost_yuan"] for r in receipts) == pytest.approx(
-            store.get("backtests", weekly["run_id"])["summary"]["metrics"]["total_cost_amount"]
-        )
-        expect(page.get_by_text("滚动回放 · 使用当时已兑现的收益", exact=False)).to_be_visible(timeout=10000)
-        expect(page.get_by_text("组合回测进度", exact=True)).to_have_count(0)
-        page.get_by_text("调权依据与分期表现", exact=True).click()
-        table = page.locator("table").filter(has_text="证据截止")
-        expect(table.locator("tbody tr")).to_have_count(len(receipts))
-        last = table.locator("tbody tr").last
-        expect(last).to_contain_text(receipts[-1]["training_evidence_cutoff_at"][:10])
-        expect(last).to_contain_text(f"{receipts[-1]['cost_yuan']:.2f}")
+        for button, submit, endpoint in (
+            ("加入新建研究", "提交研究", "tasks"),
+            ("加入方案比较", "提交方案比较", "experiments"),
+        ):
+            page.goto(f"{origin}/factor-research/candidates/{model}")
+            with page.expect_response(lambda r: r.url.endswith("/formulas/from-training")) as handoff:
+                page.get_by_role("button", name=re.compile(button)).click()
+            assert handoff.value.status == 200, handoff.value.text()
+            [saved] = handoff.value.json()["items"]
+            assert saved["formula_id"] == formula
+            expect(page.get_by_text(re.compile("探索性(回测|比较)")).first).to_be_visible()
+            submit_button = page.get_by_role("button", name=re.compile(f"{submit}$"))
+            expect(submit_button).to_be_enabled()
+            with page.expect_response(
+                lambda r, endpoint=endpoint: r.request.method == "POST" and r.url.endswith("/research/" + endpoint)
+            ) as posted:
+                submit_button.click()
+            reply = posted.value
+            assert reply.status == 202, reply.text()
+            payload = reply.request.post_data_json
+            assert sorted(payload["data"]["codes"]) == sorted(CODES)
+            assert payload["backtest"]["topk"] == 3
+            factors = payload["plan"]["candidates"][0]["factors"] if "plan" in payload else payload["factors"]
+            assert factors[0]["saved_formula"] == {"id": saved["id"], "revision": 1, "formula_id": formula}
+            task_id = reply.json()["id"]
+            assert queue.claim() == task_id
+            run_task(
+                runs, data, task_id, task_store=queue, result_store_factory=lambda *_: store, storage_root=tmp_path
+            )
+            task = queue.get(task_id)
+            assert task["status"] == "succeeded", task.get("error")
+            result = task["result"]
+            if "plan" in payload:
+                report = store.get("experiments", result["experiment_run_id"])
+                assert [row["period"] for row in report["rows"]] == ["train", "train", "validation"]
+                assert report["rows"][-1]["candidate_id"] == report["selection"]["candidate_id"]
+            else:
+                account = store.get("backtests", result["backtest_run_id"])
+                assert account["trades"] and account["equity"][1]["date"] == "2024-11-26"
+        assert len(session.request.get(origin + "/api/v1/formulas").json()["items"]) == 1
         assert not errors, errors
 
 
@@ -478,7 +495,7 @@ def test_reselect_from_candidates_tracks_new_job_and_preserves_source(engine, br
         page.get_by_role("link", name="查看候选").click()
         expect(page).to_have_url(f"{origin}/factor-research/candidates/{identifier}")
         assert read(folder(runs, identifier) / "model.json")["selected_ids"] == [formula_id]
-        assert read(folder(runs, model_id) / "model.json")["selected_ids"] == []
+        assert read(folder(runs, model_id) / "model.json")["selected_ids"] == [formula_id]
         assert not errors
 
 
@@ -512,7 +529,7 @@ def test_ordinary_allocation_form_submission_receipts_and_reuse(engine, browser,
         step.press("Tab")
         page.locator('[aria-label="统一调权周期"]').get_by_text("每日", exact=True).click()
         page.locator('[aria-label$="调权周期"]').last.get_by_text("每月", exact=True).click()
-        page.get_by_text("估计窗口与留出设置", exact=True).click()
+        page.get_by_text("估计窗口与证据范围", exact=True).click()
         warm = page.get_by_label("调权历史起点", exact=True)
         earliest = warm.get_attribute("min")
         assert earliest and earliest < warm.get_attribute("max")
@@ -557,7 +574,7 @@ def test_ordinary_allocation_form_submission_receipts_and_reuse(engine, browser,
         expect(page.get_by_text("已载入任务", exact=False).first).to_be_visible()
         expect(step).to_have_value("5.00")
         expect(lower).to_have_value("15.00")
-        page.get_by_text("估计窗口与留出设置", exact=True).click()
+        page.get_by_text("估计窗口与证据范围", exact=True).click()
         expect(warm).to_have_value(earliest)
         page.get_by_text("固定权重", exact=True).first.click()
         expect(step).to_have_count(0)
@@ -617,7 +634,7 @@ def test_dynamic_split_submission_pins_formula_and_opens_matching_account(engine
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(f"{origin}/experiments/new")
-        for label, day in (("验证段开始", "2024-11-26"), ("测试段开始", SAMPLE_START)):
+        for label, day in (("验证段开始", "2024-11-26"),):
             picker = page.get_by_label(label, exact=True)
             picker.fill(day)
             picker.press("Enter")
@@ -642,7 +659,7 @@ def test_dynamic_split_submission_pins_formula_and_opens_matching_account(engine
         assert reply.status == 202, reply.text()
         task_id = reply.json()["id"]
         chosen = reply.request.post_data_json["plan"]["candidates"]
-        assert chosen[0]["allocation"]["holdout_start"] == SAMPLE_START
+        assert "holdout_start" not in chosen[0]["allocation"]
         assert chosen[0]["allocation"]["holding_sessions"] == 3
         assert "allocation" not in chosen[1]
         ref = next(item["saved_formula"] for item in chosen[0]["factors"] if "saved_formula" in item)
@@ -653,8 +670,8 @@ def test_dynamic_split_submission_pins_formula_and_opens_matching_account(engine
         assert task["status"] == "succeeded", task.get("error")
         run_id = task["result"]["experiment_run_id"]
         report = store.get("experiments", run_id)
-        assert len(report["rows"]) == 5
-        row = next(r for r in report["rows"] if r["candidate_id"] == chosen[0]["id"] and r["period"] == "validation")
+        assert len(report["rows"]) == 3 and report["rows"][-1]["period"] == "validation"
+        row = next(r for r in report["rows"] if r["candidate_id"] == chosen[0]["id"] and r["period"] == "train")
         ledger = store.get("backtests", row["backtest_run_id"])
         assert ledger["trades"] and ledger["metadata"]["allocation"]["policy"]["holding_sessions"] == 3
         page.goto(f"{origin}/experiments/{run_id}")

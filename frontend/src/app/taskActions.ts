@@ -75,20 +75,6 @@ export function labActions(task: Task): Action[] | null {
         links.push({ label: "复用配置", to: paths.reuseTraining(id) });
       return links;
     }
-    case "conditioned_alpha_portfolio": {
-      const model = request.model_id ?? result?.alpha_lab_model;
-      if (
-        !model ||
-        (result?.alpha_lab_model && model !== result.alpha_lab_model)
-      )
-        return [];
-      return [
-        {
-          label: live ? "查看回测进度" : "查看组合回测",
-          to: paths.alphaPortfolio(model, id),
-        },
-      ];
-    }
     case "conditioned_alpha_validation": {
       const model = request.model_id;
       const ids = request.candidate_ids ?? [];
@@ -107,16 +93,6 @@ export function labActions(task: Task): Action[] | null {
           ),
         },
       ];
-    }
-    case "alpha_model_training": {
-      const links = [{ label: "查看训练", to: paths.alphaModels(id) }];
-      if (
-        result &&
-        "alpha_model" in result &&
-        result.alpha_model?.checkpoint_sha256
-      )
-        links.push({ label: "续训", to: paths.alphaTrain(id) });
-      return links;
     }
     default:
       return null;

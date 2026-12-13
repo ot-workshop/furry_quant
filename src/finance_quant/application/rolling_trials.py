@@ -1,4 +1,4 @@
-"""Immutable validation-slot receipts for the local two-fold rolling experiment."""
+"""Immutable training-slot receipts for the local two-fold rolling experiment."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def trial_budget(available, formula_ids, fold_count, *, enumeration=None):
     if available < len(slots):
         raise TrialBudgetError(len(slots), available, enumeration=enumeration)
     return {
-        "unit": "formula_version_per_validation_fold",
+        "unit": "formula_version_per_training_fold",
         "available": available,
         "required": len(slots),
         "slots": slots,

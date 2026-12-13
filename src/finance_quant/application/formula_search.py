@@ -27,10 +27,15 @@ from finance_quant.persistence.tasks import TASK_ID_PATTERN, lock_submissions
 from finance_quant.research.formula_templates import MAX_CANDIDATES, SEARCH_RULES, TEMPLATES
 from finance_quant.research.manual_formula import ExpressionVersion, read_formula_version
 from finance_quant.storage import ResultStore
-from finance_quant.task_contracts import FORMULA_SEARCH_MODE, FORMULA_SEARCH_SECONDS, TaskConflict
+from finance_quant.task_contracts import (
+    FORMULA_SEARCH_MODE,
+    FORMULA_SEARCH_SECONDS,
+    FORMULA_SEARCH_VERSION,
+    TaskConflict,
+)
 
 BUDGET = {
-    "version": 1,
+    "version": FORMULA_SEARCH_VERSION,
     "rules_version": SEARCH_RULES["catalog_version"],
     "candidate_count": MAX_CANDIDATES,
     "fold_count": 2,
@@ -175,7 +180,7 @@ def _summary(rolling_id, store, sample, budget, *, result=None) -> dict:
     plan = store.read_experiment_record(rolling_id, "plan")
     selection = plan["folds"]
     folds = [
-        {"fold": index, **window, "held_out": result["folds"][index - 1] if result else None}
+        {"fold": index, **window, "validation_result": result["folds"][index - 1] if result else None}
         for index, window in enumerate(selection, 1)
     ]
     rows = trials["candidates"]
@@ -191,7 +196,7 @@ def _summary(rolling_id, store, sample, budget, *, result=None) -> dict:
                 row["formula_id"] == item["formula_id"]
                 and row["status"] in {"selected", "not_selected"}
                 and row["mean_rank_ic"] is not None
-                and folds[row["fold"] - 1]["held_out"]["winner"] is not None
+                and folds[row["fold"] - 1]["validation_result"]["winner"] is not None
                 for row in rows
             ),
         }
@@ -202,7 +207,9 @@ def _summary(rolling_id, store, sample, budget, *, result=None) -> dict:
         "sample": sample,
         "budget": budget,
         "outcome": (
-            "complete" if any(fold["held_out"]["winner"] is not None for fold in folds) else "no_comparable_candidates"
+            "complete"
+            if any(fold["validation_result"]["winner"] is not None for fold in folds)
+            else "no_comparable_candidates"
         )
         if result is not None
         else "incomplete",
@@ -241,12 +248,12 @@ def execute_search(context, execution, started: float) -> dict:
         },
     )["rolling_id"]
     atomic_json(store.root / "search.json", {"rolling_id": rolling_id})
-    context.stage("factors", "按共同有效样本比较两折候选", 1)
+    context.stage("factors", "按训练段共同有效样本比较两折候选", 1)
     result = run_rolling(
         rolling_id,
         store=store,
         data_root=root,
-        on_holdout=lambda: context.stage("backtest", "评估封存的留出段胜出者", 2),
+        on_validation=lambda: context.stage("backtest", "验证各折训练段冻结的公式", 2),
     )
     context.stage("publish", "核对封存账本并发布结果", 3)
     summary = _summary(rolling_id, store, sample, budget, result=result)

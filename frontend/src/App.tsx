@@ -69,7 +69,6 @@ function Page({
       return (
         <ForwardRegistrationsPage id={first} page={route.search.get("page")} />
       );
-    case "formula-generate":
     case "factor-research":
       return <FactorResearchPage route={route} />;
     case "backtests":

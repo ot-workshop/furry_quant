@@ -23,7 +23,7 @@ FRONTEND_ROUTES = {
     "evaluations",
 }
 
-EXACT_FRONTEND_ROUTES = {"compare", "compare/", "factor-build/from-text", "factor-build/generate"}
+EXACT_FRONTEND_ROUTES = {"compare", "compare/", "factor-build/from-text"}
 
 
 def mount_frontend(app: FastAPI, frontend_dist: Path | None) -> None:

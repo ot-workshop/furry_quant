@@ -123,6 +123,7 @@ def run_historical_research(
     references_frozen=False,
     frozen_dataset_id: str | None = None,
     fixed_config=None,
+    bound_factors=None,
     frozen_snapshot=None,
 ):
     # Unfiltered fixed candidates follow the same account and fee rules as their
@@ -146,7 +147,7 @@ def run_historical_research(
         }
     stage = stage or (lambda *args: None)
     runs_root = Path(runs_root)
-    config = FactorConfig(tuple(FactorSpec(**s) for s in request["factors"]))
+    config = bound_factors or FactorConfig(tuple(FactorSpec(**s) for s in request["factors"]))
     backtest = BacktestConfig(**request["backtest"])
     evaluation = EvaluationConfig(**request["evaluation"])
 
@@ -159,7 +160,7 @@ def run_historical_research(
     market_mode = data.get("mode") == "market_warehouse"
     filtered = market_mode or "filters" in data or data.get("mode") == "snapshot"
     market, benchmark, sessions, meta = load_research_input(
-        request, warehouse_root, config, backtest, expected_sha=expected_sha
+        request, warehouse_root, config, backtest, expected_sha=expected_sha, frozen_snapshot=frozen_snapshot
     )
     source = snapshot_source_metadata(meta)
     provenance = {

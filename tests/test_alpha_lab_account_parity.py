@@ -10,13 +10,12 @@ from finance_quant.alpha_lab.config import Plan
 from finance_quant.alpha_lab.data import load_data, version_for
 from finance_quant.alpha_lab.fast_account import ReplayTrace
 from finance_quant.alpha_lab.training import build_scorer, interval
-from finance_quant.application.monthly_weights_sample import CODES, SAMPLE_END, SAMPLE_START, SNAPSHOT_LEAF
 from finance_quant.data.managed import atomic_json
 from finance_quant.data.market import freeze_market_snapshot, write_market_snapshot_files
 from finance_quant.research.market_factors import calculate_factor_values
 from finance_quant.research.rolling_maturity import formula_config
 from finance_quant.storage import ResultStore
-from support.monthly_weights_fixture import create_fixture
+from support.monthly_weights_fixture import CODES, SNAPSHOT_LEAF, create_fixture
 
 
 def test_daily_rewards_follow_standard_signals_and_net_qlib_account(tmp_path):
@@ -26,6 +25,10 @@ def test_daily_rewards_follow_standard_signals_and_net_qlib_account(tmp_path):
     # The fixture deliberately lacks one suspension flag. A known status on every day
     # is necessary to take the fast path rather than silently running Qlib twice.
     market["is_suspended"] = market["is_suspended"].fillna(False)
+    # Avoid a constant cross section in synthetic volume and intraday price features.
+    rng = np.random.default_rng(42)
+    market["volume"] = rng.integers(1_000_000, 5_000_000, len(market))
+    market["high"] = market[["high", "open", "close"]].max(axis=1) * (1 + rng.uniform(0.001, 0.02, len(market)))
     # Exercise the conversion from adjusted account units to reported shares.
     market.loc[market.date >= pd.Timestamp("2024-09-30"), "adj_factor"] *= 1.02137
     manifest["files"] = write_market_snapshot_files(leaf, market, benchmark, calendar)
@@ -34,11 +37,14 @@ def test_daily_rewards_follow_standard_signals_and_net_qlib_account(tmp_path):
     original = freeze_market_snapshot(data, leaf)
     plan = Plan.model_validate(
         {
-            "data": {"snapshot_id": manifest["id"], "codes": CODES, "fields": ["close", "open", "low"]},
+            "data": {
+                "snapshot_id": manifest["id"],
+                "codes": CODES,
+                "fields": ["close", "open", "low", "high", "volume"],
+            },
             "periods": {
                 "train": ["2024-09-03", "2024-11-22"],
                 "validation": ["2024-11-26", "2025-01-27"],
-                "holdout": [SAMPLE_START, SAMPLE_END],
             },
             "backtest": {"topk": 3, "open_cost": 0.002, "close_cost": 0.003},
             "reward": {"risk_free_rate": 0.067},
@@ -62,6 +68,9 @@ def test_daily_rewards_follow_standard_signals_and_net_qlib_account(tmp_path):
     curves = []
     for expression in (
         "rolling_mean(close, 5) + 1",
+        "rolling_mean(rolling_mean(high - low, 3), 5) / (close + 0.001)",
+        "volume / (rolling_mean(volume, 10) + 1) - 1",
+        "(close - lag(open, 2)) * 100 / (lag(close, 1) + 1)",
         "close / lag(close, 3) - 1",
         "rolling_mean(rolling_std(lag(low, 20), 2), 3)",
     ):

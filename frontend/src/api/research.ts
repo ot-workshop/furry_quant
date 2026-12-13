@@ -1,4 +1,3 @@
-import type { AlphaSearchRequest, AlphaSearchResult } from "./alphaSearch";
 import type { SelectionReference } from "./factorSelection";
 import type { FormulaSource } from "./formulas";
 import { request } from "./http";
@@ -241,13 +240,6 @@ export interface ResearchRequest {
   evaluation: ResearchEvaluation;
 }
 
-export interface MonthlyWeightRequest {
-  weight_mode: "monthly";
-  sample_id: string;
-  name: string;
-  backtest?: Partial<Omit<ResearchBacktest, "start" | "end" | "benchmark">>;
-}
-
 export interface DynamicWeightRules {
   window_sessions: number;
   minimum_common_days: number;
@@ -257,18 +249,6 @@ export interface DynamicWeightRules {
   smoothing: number;
   maximum_weight: number | null;
   maximum_change: number;
-}
-
-export interface DynamicWeightRequest {
-  weight_mode: "dynamic_weights";
-  financial_version?: string | null;
-  name: string;
-  data: SnapshotData;
-  backtest: ResearchBacktest;
-  factors: ResearchFactor[];
-  holding_sessions: number;
-  holdout_start?: string;
-  rules: DynamicWeightRules;
 }
 
 export interface ExperimentCandidateInput {
@@ -287,10 +267,7 @@ export interface ExperimentRequest {
   plan:
     | {
         comparison?: undefined;
-        periods: Record<
-          "development" | "validation" | "test",
-          { start: string; end: string }
-        >;
+        periods: Record<"train" | "validation", { start: string; end: string }>;
         candidates: ExperimentCandidateInput[];
       }
     | {
@@ -308,8 +285,7 @@ export interface ExperimentRequest {
 export interface ResearchResult {
   validation_runs?: Record<string, string>;
   validation_failures?: Record<string, string>;
-  alpha_model?: { checkpoint_sha256?: string | null; id: string };
-  alpha_search?: AlphaSearchResult;
+
   alpha_lab_model?: string;
   alpha_lab_portfolio?: string;
   formula_preview?: import("./formulas").FormulaPreview;
@@ -369,7 +345,6 @@ export interface ResearchTask {
     selected_count?: number;
     checkpoint?: boolean;
   };
-  portfolio_summary?: { dates: string[]; count: number; variants: string[] };
   id: string;
   kind?: TaskKind;
   name: string;
@@ -382,19 +357,14 @@ export interface ResearchTask {
   progress: { completed: number; total: number };
   request:
     | ResearchRequest
-    | MonthlyWeightRequest
-    | DynamicWeightRequest
     | ExperimentRequest
     | ForwardTaskRequest
     | FormulaTaskRequest
-    | AlphaSearchTaskRequest
-    | AlphaModelTaskRequest
     | {
         name: string;
         formula_action:
           | "conditioned_alpha_training"
           | "conditioned_alpha_reselect"
-          | "conditioned_alpha_portfolio"
           | "conditioned_alpha_validation";
         model_id?: string;
         candidate_ids?: string[];
@@ -407,24 +377,6 @@ export interface ResearchTask {
   error: string | null;
   error_details?: TaskErrorDetails | null;
 }
-
-export interface AlphaSearchTaskRequest {
-  name: string;
-  formula_action: "alpha_search";
-  parameters: AlphaSearchRequest;
-  selection_task_id?: string;
-}
-
-export interface AlphaModelTaskRequest {
-  name: string;
-  formula_action: "alpha_model_training";
-  parameters: AlphaSearchRequest;
-  parent_id?: string;
-}
-
-export type AlphaSearchResearchTask = ResearchTask & {
-  request: AlphaSearchTaskRequest;
-};
 
 export interface FormulaTaskRequest {
   name: string;
@@ -480,14 +432,14 @@ export interface TaskList {
 
 const id = encodeURIComponent;
 
-function submittedFactors(factors: ResearchFactor[], includeId: boolean) {
+function submittedFactors(factors: ResearchFactor[]) {
   return factors.map(({ saved_formula, ...factor }) =>
     saved_formula
       ? {
           saved_formula: {
             id: saved_formula.id,
             revision: saved_formula.revision,
-            ...(includeId ? { formula_id: saved_formula.formula_id } : {}),
+            formula_id: saved_formula.formula_id,
           },
           weight: factor.weight,
         }
@@ -517,7 +469,7 @@ export const researchApi = {
       method: "POST",
       body: {
         ...body,
-        factors: submittedFactors(body.factors, Boolean(body.allocation)),
+        factors: submittedFactors(body.factors),
       },
       headers: { "Idempotency-Key": key },
     }),
@@ -538,7 +490,7 @@ export const researchApi = {
               ...body.plan,
               candidates: body.plan.candidates.map((candidate) => ({
                 ...candidate,
-                factors: submittedFactors(candidate.factors, true),
+                factors: submittedFactors(candidate.factors),
               })),
             },
           },
@@ -571,13 +523,7 @@ export function comparisonPrefill(
   | { request: ResearchRequest; reason?: never }
   | { request?: never; reason: string } {
   const { kind, request } = task;
-  if ("weight_mode" in request)
-    return {
-      reason:
-        request.weight_mode === "dynamic_weights"
-          ? "动态权重研究包含训练和留出设置，无法回填到收益来源对照。"
-          : "月度权重研究使用固定的样例配置，无法回填到收益来源对照。",
-    };
+
   if (
     (kind && kind !== "research") ||
     isForwardTask(task) ||

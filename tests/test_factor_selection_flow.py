@@ -188,7 +188,7 @@ def test_selection_handoff_runs_post_cutoff_native_comparison_without_modifying_
     result = store.get("experiments", task["result"]["experiment_run_id"])
     assert result["metadata"]["factor_selection"]["evaluation_id"] == evaluation_id
     assert result["metadata"]["factor_selection"]["source_sha256"] == store.digest("evaluations", evaluation_id)
-    assert len(result["rows"]) == 5
+    assert len(result["rows"]) == 3
     assert all(period["start"] > "2024-01-23" for period in result["plan"]["periods"].values())
     assert all(row["factors"][0]["weight"] == 1 for row in result["plan"]["candidates"] if row["id"] == "milp")
     assert all(path.read_bytes() == original for path, original in originals.items())
@@ -220,7 +220,7 @@ def test_handoff_rejects_references_the_request_settles_alone(tmp_path):
     client, service, store, evaluation_id, request, _ = source(tmp_path)
 
     def pre_cutoff_start(changed):
-        changed["plan"]["periods"]["development"]["start"] = "2024-01-23"
+        changed["plan"]["periods"]["train"]["start"] = "2024-01-23"
 
     def malformed_pool(changed):
         changed["data"]["warehouse_id"] = "another-version"
@@ -357,7 +357,7 @@ def test_handoff_defers_edits_that_need_the_calendar_or_the_source(tmp_path):
     def later_start(changed):
         # One trading day after the cutoff and still later than it: only the calendar knows
         # that this single-day development window cannot hold the horizon.
-        changed["plan"]["periods"]["development"]["start"] = "2024-01-25"
+        changed["plan"]["periods"]["train"]["start"] = changed["plan"]["periods"]["train"]["end"]
 
     def wider_window(changed):
         changed["plan"]["candidates"][0]["factors"][0]["window"] = 3
@@ -490,7 +490,7 @@ def test_fixed_pool_selection_keeps_original_subset_and_windows(tmp_path, monkey
     task = run_claimed(service, response.json()["id"])
     assert task["status"] == "succeeded", task
     result = ResultStore(runs).get("experiments", task["result"]["experiment_run_id"])
-    assert len(result["rows"]) == 5 and result["shared_parameters"]["codes"] == sorted(codes[:3])
+    assert len(result["rows"]) == 3 and result["shared_parameters"]["codes"] == sorted(codes[:3])
 
 
 def test_source_context_uses_saved_financial_and_industry_versions_after_current_changes(tmp_path):

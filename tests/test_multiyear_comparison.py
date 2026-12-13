@@ -32,14 +32,11 @@ def test_three_year_warehouse_comparisons_use_synthetic_financials(tmp_path):
     _, split = execute(client, service, json.loads((root / "split.json").read_bytes()), "multiyear-split")
     assert split["metadata"]["is_synthetic"]
     assert split["metadata"]["validation_kind"] == "retrospective_split"
-    assert sorted(row["period"] for row in split["rows"]) == [
-        "development",
-        "development",
-        "test",
-        "validation",
-        "validation",
-    ]
-    test_row = next(row for row in split["rows"] if row["period"] == "test")
-    assert test_row["candidate_id"] == split["metadata"]["selected_candidate"]
-    assert test_row["trading_days"] == 261
-    assert store.get("backtests", test_row["backtest_run_id"])["trades"]
+    train = [row for row in split["rows"] if row["period"] == "train"]
+    assert {row["candidate_id"] for row in train} == {"momentum", "fundamentals"}
+    assert all(row["trading_days"] == 522 for row in train)
+    assert len(split["rows"]) == 3
+    (tested,) = [row for row in split["rows"] if row["period"] == "validation"]
+    assert tested["candidate_id"] == split["metadata"]["selected_candidate"] == split["selection"]["candidate_id"]
+    assert tested["trading_days"] == 261
+    assert store.get("backtests", tested["backtest_run_id"])["trades"]

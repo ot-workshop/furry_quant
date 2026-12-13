@@ -6,7 +6,6 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from finance_quant.alpha_lab.artifacts import TRAIN_SELECTION
 from finance_quant.application.formula_drafts import DraftError, FormulaDraftInference
 from finance_quant.research.factor_expression import expression_syntax
 
@@ -56,7 +55,7 @@ def analysis_evidence(model, candidate, version, feasibility_report):
         "train_dates": plan["periods"]["train"],
         "validation_dates": plan["periods"]["validation"],
         "train_rank_ic": candidate["training_rank_ic"],
-        "selection_stage": "training" if model.get("selection_policy") == TRAIN_SELECTION else "validation",
+        "selection_stage": "training",
         "validation": {
             "source": "单因子 Qlib 补跑" if candidate.get("validation_task_id") else "已保存的候选验证摘要",
             "run_id": candidate.get("validation_run_id"),

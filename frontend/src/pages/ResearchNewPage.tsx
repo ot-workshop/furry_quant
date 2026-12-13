@@ -7,6 +7,11 @@ import {
   UndoOutlined,
 } from "@ant-design/icons";
 import { ApiError, describeError, newIdempotencyKey } from "../api/http";
+import {
+  useTrainingDraft,
+  exploratoryNotice,
+  type TrainingDraft,
+} from "../research/trainingDraft";
 import { formulaApi } from "../api/formulas";
 import {
   researchApi,
@@ -63,6 +68,13 @@ export default function ResearchNewPage({
   dynamicSnapshot?: string | null;
 }) {
   const options = useApiResource((signal) => researchApi.options(signal), []);
+  const training = useTrainingDraft(options.data);
+  if (training.enabled && options.data && !training.data)
+    return training.error ? (
+      <ErrorState message={training.error} onRetry={training.reload} />
+    ) : (
+      <Loading rows={8} />
+    );
   if (options.data === null)
     return options.error ? (
       <ErrorState message={options.error} onRetry={options.reload} />
@@ -71,9 +83,14 @@ export default function ResearchNewPage({
     );
   return (
     <ResearchForm
-      key={fromTask ?? marketVersion ?? dynamicSnapshot ?? "draft"}
+      key={
+        training.enabled
+          ? training.query
+          : (fromTask ?? marketVersion ?? dynamicSnapshot ?? "draft")
+      }
+      training={training.data}
       options={options.data}
-      fromTask={fromTask}
+      fromTask={training.enabled ? null : fromTask}
       marketVersion={marketVersion}
       dynamicSnapshot={dynamicSnapshot}
     />
@@ -82,11 +99,13 @@ export default function ResearchNewPage({
 
 function ResearchForm({
   options: initialOptions,
+  training,
   fromTask,
   marketVersion,
   dynamicSnapshot,
 }: {
   options: ResearchOptions;
+  training: TrainingDraft | null;
   fromTask: string | null;
   marketVersion: string | null;
   dynamicSnapshot: string | null;
@@ -95,6 +114,7 @@ function ResearchForm({
   const [options, setOptions] = useState(initialOptions);
   const formulaCatalog = useApiResource(formulaApi.list, []);
   const [form, setForm] = useState<FormState>(() => {
+    if (training) return training.form;
     const draft = fromTask || marketVersion ? null : readDraft();
     let initial = draft
       ? mergeDraft(defaultForm(options), draft, options)
@@ -166,10 +186,7 @@ function ResearchForm({
           "formula_action" in task.request
         )
           return;
-        if ("weight_mode" in task.request) {
-          setNotice(["旧版调权任务仅支持查看，未载入旧配置。"]);
-          return;
-        }
+
         const restored = formFromRequest(
           task.request as ResearchRequest,
           initialOptions,
@@ -306,6 +323,7 @@ function ResearchForm({
           </>
         }
       />
+      {training && <Alert type="info" showIcon title={exploratoryNotice} />}
       {notice.map((text) => (
         <Alert key={text} type="info" showIcon closable title={text} />
       ))}

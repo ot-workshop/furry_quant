@@ -125,6 +125,16 @@ def test_source_options_project_only_ready_managed_metadata(engine, setup_regist
     assert _rows(engine, forward_registration) == _rows(engine, forward_attempt) == _rows(engine, research_task) == []
 
 
+def test_registration_keeps_the_entire_large_pool(engine, setup_registration):
+    client, document, *_ = setup_registration
+    codes = [f"{600000 + i}.SH" for i in range(100)]
+    response = client.post(URL, json={**document, "pool_codes": codes}, headers=KEY)
+    assert response.status_code == 200, response.text
+    (saved,) = _rows(engine, forward_registration)
+    assert registration_row_confirmed(saved)
+    assert saved["pool_size"] == len(codes) and saved["pool_codes"] == codes
+
+
 def test_post_freezes_managed_dates_and_replays_when_source_is_gone(engine, setup_registration, monkeypatch):
     client, document, _, sessions, _, _, leaf = setup_registration
 

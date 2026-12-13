@@ -1,17 +1,10 @@
 """Small task-center projections. Never expose the worker snapshot or private execution document."""
 
 from finance_quant.alpha_lab.artifacts import folder, read
-from finance_quant.alpha_lab.config import PORTFOLIO, TRAIN
+from finance_quant.alpha_lab.config import TRAIN
 
 
 def add_plan_summary(item, execution):
-    if execution.get("mode") == PORTFOLIO and execution.get("portfolio"):
-        plan = execution["portfolio"]
-        item["portfolio_summary"] = {
-            "dates": plan["dates"],
-            "count": len(plan["candidate_ids"]),
-            "variants": plan.get("variants", []),
-        }
     if execution.get("mode") != TRAIN or not execution.get("plan"):
         return
     plan = execution["plan"]
@@ -22,7 +15,7 @@ def add_plan_summary(item, execution):
         "parent": plan.get("parent"),
         "vocabulary": training.get("vocabulary", "legacy"),
         **{key: training[key] for key in ("device", "batch_size", "updates")},
-        **{key: plan["periods"][key] for key in ("train", "validation", "holdout")},
+        **{key: plan["periods"][key] for key in ("train", "validation")},
     }
 
 

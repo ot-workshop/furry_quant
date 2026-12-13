@@ -22,6 +22,7 @@ import { formulaApi } from "../api/formulas";
 import { describeError, newIdempotencyKey } from "../api/http";
 import {
   focusNavigationHeading,
+  navigate,
   paths,
   setSearch as setRouteSearch,
 } from "../app/routes";
@@ -40,11 +41,7 @@ import AlphaLabFactorAnalysis from "./AlphaLabFactorAnalysis";
 import { CandidateReport } from "./AlphaLabValidation";
 import { ReselectArchive } from "./AlphaLabReview";
 import { goals } from "./AlphaLabSettings";
-import {
-  backToFactorResearch,
-  LabNavigation,
-  portfolioUrl,
-} from "./AlphaLabNavigation";
+import { backToFactorResearch, LabNavigation } from "./AlphaLabNavigation";
 
 import { pct, score } from "../utils/alphaLabFormat";
 
@@ -152,17 +149,41 @@ export default function AlphaLabCandidates({
       reloadRows();
     }
   }, [finishedJobs, reloadModel, reloadRows]);
-  const next =
-    portfolioUrl(id) +
-    "?" +
-    new URLSearchParams([
-      ["configure", "1"],
-      ...(chosen ?? []).map((item) => ["factor", item]),
-    ]).toString();
   const ready = model.data;
-  const trainSelection = ready?.selection_policy === "train-only-v1";
-  const detailCanValidate = !trainSelection || Boolean(detail?.selected_goal);
-  const showTrainingMetrics = trainSelection && view !== "selected";
+  const detailCanValidate = Boolean(detail?.selected_goal);
+  const showTrainingMetrics = view !== "selected";
+  const [transferError, setTransferError] = useState("");
+  async function transfer(
+    target: "research" | "comparison" | "library",
+    ids = selectedWinners,
+  ) {
+    if (!ready || busy || !ids.length) return;
+    setBusy(true);
+    setTransferError("");
+    try {
+      const { items } = await formulaApi.fromTraining(
+        id,
+        ids,
+        newIdempotencyKey("training"),
+      );
+      if (target === "library") {
+        navigate(paths.formulas(items[0].id));
+        return;
+      }
+      const query = new URLSearchParams({ training: id });
+      for (const item of items)
+        query.append("revision", item.id + "." + item.revision);
+      navigate(
+        (target === "research" ? paths.newResearch() : paths.newExperiment()) +
+          "?" +
+          query,
+      );
+    } catch (reason) {
+      setTransferError(describeError(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function startValidation(formulaIds: string[]) {
     if (submittingValidation || validationActive || !formulaIds.length) return;
@@ -268,19 +289,35 @@ export default function AlphaLabCandidates({
               ready.candidate_count > 0 && (
                 <ReselectArchive model={ready} key={id} />
               )}
-            {selected.length >= 2 && (
-              <AppLink
-                to={next}
-                button={{ type: "primary", icon: <ArrowRightOutlined /> }}
-                focusHeading
-              >
-                建立组合 · {selected.length} 条
-              </AppLink>
+            {selectedWinners.length > 0 && (
+              <>
+                <Button
+                  disabled={busy}
+                  onClick={() => void transfer("library")}
+                >
+                  保存至因子库
+                </Button>
+                <Button
+                  disabled={busy}
+                  onClick={() => void transfer("comparison")}
+                >
+                  加入方案比较
+                </Button>
+                <Button
+                  type="primary"
+                  loading={busy}
+                  icon={<ArrowRightOutlined />}
+                  onClick={() => void transfer("research")}
+                >
+                  加入新建研究 · {selectedWinners.length} 条
+                </Button>
+              </>
             )}
           </Space>
         }
       />
       <LabNavigation current="candidates" taskId={id} model={id} />
+      {transferError && <Alert type="error" title={transferError} />}
       {model.error && (
         <ErrorState message={model.error} onRetry={model.reload} />
       )}
@@ -291,7 +328,7 @@ export default function AlphaLabCandidates({
             <strong>{ready.candidate_count.toLocaleString()}</strong>
           </div>
           <div>
-            <span>{trainSelection ? "训练段冻结" : "验证期入选"}</span>
+            <span>训练段冻结</span>
             <strong>{ready.selected_ids.length}</strong>
           </div>
           <div>
@@ -301,12 +338,8 @@ export default function AlphaLabCandidates({
         </div>
       )}
       <Section
-        title={trainSelection ? "训练段选优与验证结果" : "验证期公式榜单"}
-        description={
-          trainSelection
-            ? "名单在训练段确定。验证段只测试冻结名单，验证失败的公式保留原位。"
-            : "按指定风险指标排序。Rank IC 单列显示，选池规则使用验证期数据。"
-        }
+        title="训练段选优与验证结果"
+        description="验证只测试冻结名单，失败不补位。带入研究或比较时自动保存到因子库，已有相同公式将直接复用。"
       >
         <div className="alpha-lab-toolbar">
           <Segmented
@@ -394,7 +427,7 @@ export default function AlphaLabCandidates({
                         <Checkbox
                           aria-label={`选择公式 ${(page - 1) * PAGE + index + 1}`}
                           checked={selected.includes(item.formula_id)}
-                          disabled={trainSelection && !item.selected_goal}
+                          disabled={!item.selected_goal}
                           onChange={(event) =>
                             setChosen(
                               event.target.checked
@@ -475,11 +508,6 @@ export default function AlphaLabCandidates({
               />
             </div>
           </>
-        )}
-        {ready?.source === "imported" && (
-          <p className="alpha-lab-note">
-            历史排序结果来自已保存的验证归档。— 表示该指标尚无可用记录。
-          </p>
         )}
       </Section>
       <Drawer
@@ -624,19 +652,27 @@ export default function AlphaLabCandidates({
               <Button loading={busy} onClick={() => void save(detail)}>
                 保存到公式库
               </Button>
+              {detail.selected_goal && (
+                <Button
+                  disabled={busy}
+                  onClick={() => void transfer("research", [detail.formula_id])}
+                >
+                  带入新建研究
+                </Button>
+              )}
               <AppLink
                 to={
-                  "/factor-research/new?" +
-                  new URLSearchParams({
-                    mode: "mutation",
-                    formula: detail.expression,
-                    snapshot: ready?.plan.data.snapshot_id ?? "",
-                  }).toString()
+                  paths.alphaLabTraining("new") +
+                  "?seedModel=" +
+                  encodeURIComponent(id) +
+                  "&seed=" +
+                  encodeURIComponent(detail.formula_id)
                 }
               >
-                带入因子研究
+                作为种子新建训练
               </AppLink>
             </Space>
+            {transferError && <Alert type="error" title={transferError} />}
             {message && (
               <Alert
                 showIcon

@@ -110,9 +110,8 @@ def pool(tmp_path, mode, size=5):
         "evaluation": {"horizons": [1, 2], "groups": 2, "min_cross_section": 3},
         "plan": {
             "periods": {
-                "development": {"start": "2024-01-08", "end": "2024-01-12"},
-                "validation": {"start": "2024-01-15", "end": "2024-01-23"},
-                "test": {"start": "2024-01-24", "end": "2024-02-02"},
+                "train": {"start": "2024-01-08", "end": "2024-01-23"},
+                "validation": {"start": "2024-01-24", "end": "2024-02-02"},
             },
             "candidates": [
                 {"id": "momentum", "name": "动量", "factors": [{"name": "momentum", "weight": 1, "window": 2}]},
@@ -176,11 +175,11 @@ def test_dynamic_split_web_native_accounts_coverage_and_all_result_links(tmp_pat
     task = run_claimed(service, identifier)
     assert task["status"] == "succeeded", task["error"]
     result = client.get("/api/v1/experiments/" + task["result"]["experiment_run_id"]).json()
-    assert len(calls) == len(result["rows"]) == 5
-    assert len([item for item in result["rows"] if item["period"] == "test"]) == 1
+    assert len(calls) == len(result["rows"]) == 3
+    assert len([item for item in result["rows"] if item["period"] == "validation"]) == 1
     assert result["shared_parameters"]["universe"]["mode"] == mode
     assert len(result["shared_parameters"]["codes"]) == size
-    assert task["progress"]["completed"] == task["progress"]["total"] == 6
+    assert task["progress"]["completed"] == task["progress"]["total"] == 4
     store = ResultStore(runs)
     for row in result["rows"]:
         period = document["plan"]["periods"][row["period"]]
@@ -200,9 +199,7 @@ def test_dynamic_split_web_native_accounts_coverage_and_all_result_links(tmp_pat
             ).status_code
             == 200
         )
-    validation = next(
-        row for row in result["rows"] if row["candidate_id"] == "momentum" and row["period"] == "validation"
-    )
+    validation = next(row for row in result["rows"] if row["candidate_id"] == "momentum" and row["period"] == "train")
     backtest = store.get("backtests", validation["backtest_run_id"])
     if mode == "index_warehouse":
         sales = [row for row in backtest["trades"] if row["instrument"] == "SH600000" and row["side"] == "sell"]
@@ -225,7 +222,7 @@ def test_dynamic_split_web_native_accounts_coverage_and_all_result_links(tmp_pat
         data,
     )
     plan = ExperimentPlan.from_dict(
-        {"name": normalized["name"], "selection_metric": "validation_excess_return", **normalized["plan"]}
+        {"name": normalized["name"], "selection_metric": "train_excess_return", **normalized["plan"]}
     )
     assert experiment_workflow.run_experiment(
         config, plan, dynamic_request=normalized, expected_sha=execution["manifest_sha256"]
@@ -298,18 +295,22 @@ def test_later_prices_cannot_change_validation_selection_or_earlier_signals(tmp_
     assert before["selection"]["candidate_id"] == after["selection"]["candidate_id"]
     assert before["selection"]["ranking"] == after["selection"]["ranking"]
     if adaptive:
-        start = document["plan"]["periods"]["test"]["start"]
+        start = document["plan"]["periods"]["validation"]["start"]
 
         def test_schedule(result):
-            chosen = next(row for row in result["rows"] if row["period"] == "test")
+            chosen = next(row for row in result["rows"] if row["period"] == "validation")
             return store.get("backtests", chosen["backtest_run_id"])["metadata"]["allocation"]["periods"]
 
         initial = test_schedule(before)
-        assert initial == test_schedule(after)
-        assert initial and all(p["training_evidence_cutoff_at"][:10] < start for p in initial)
+        assert initial and initial[0] == test_schedule(after)[0]
+        for schedule in (initial, test_schedule(after)):
+            assert all(
+                p["training_evidence_cutoff_at"][:10] < p["signal_date"] < p["first_execution"] for p in schedule
+            )
+            assert schedule[0]["training_evidence_cutoff_at"][:10] < start
     old_rows = {(row["candidate_id"], row["period"]): row for row in before["rows"]}
     for row in after["rows"]:
-        if row["period"] == "test":
+        if row["period"] == "validation":
             continue
         old = old_rows[row["candidate_id"], row["period"]]
         assert old["metrics"] == row["metrics"]

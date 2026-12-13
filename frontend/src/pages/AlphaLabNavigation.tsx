@@ -3,7 +3,6 @@ import { AppLink } from "../components/ui";
 
 export const trainUrl = paths.alphaLabTraining;
 export const candidatesUrl = paths.alphaCandidates;
-export const portfolioUrl = paths.alphaPortfolio;
 export const backToFactorResearch = {
   to: paths.alphaWorkspace(),
   label: "返回因子筛选",
@@ -14,11 +13,11 @@ export function LabNavigation({
   taskId,
   model,
 }: {
-  current: "training" | "continuation" | "candidates" | "portfolio";
+  current: "training" | "continuation" | "candidates";
   taskId?: string;
   model?: string;
 }) {
-  const target = (view: "candidates" | "portfolios", fallback: string) => {
+  const target = (view: "candidates", fallback: string) => {
     if (typeof window === "undefined") return fallback;
     const page = window.location.pathname + window.location.search;
     if (
@@ -54,16 +53,6 @@ export function LabNavigation({
         </AppLink>
       ) : (
         <span>候选公式</span>
-      )}
-      {model ? (
-        <AppLink
-          to={target("portfolios", portfolioUrl(model))}
-          aria-current={current === "portfolio" ? "page" : undefined}
-        >
-          组合回测
-        </AppLink>
-      ) : (
-        <span>组合回测</span>
       )}
     </nav>
   );

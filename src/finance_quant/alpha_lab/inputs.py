@@ -7,17 +7,26 @@ from finance_quant.alpha_lab.selection import selection_basis
 from finance_quant.checksums import canonical_json_sha256, file_sha256
 
 
+def current_model(model):
+    return model.get("selection_policy") == TRAIN_SELECTION and set(model.get("plan", {}).get("periods", {})) == {
+        "train",
+        "validation",
+    }
+
+
 def load_model(runs_root, identifier):
     path = folder(runs_root, identifier)
     model = read(path / "model.json")
     if model.get("id", identifier) != identifier:
         raise ValueError("模型标识与归档目录不一致")
+    if not current_model(model):
+        raise ValueError("需要两段式训练模型")
     return path, model
 
 
 def model_binding(path, model):
     # Exclude mutable backfill reports and progress. A subsequent successful
-    # validation must not invalidate a queued portfolio or continued training.
+    # validation must not invalidate a queued validation or continued training.
     return canonical_json_sha256(
         {
             "id": path.name,
@@ -58,8 +67,6 @@ def _verified_picks(path, model):
     payload = seal["selection"]
     plan = Plan.model_validate(model["plan"])
     expected = selection_basis(plan, model["snapshot"], model.get("selection_source") or path.name)
-    if "scoring_version" not in model:
-        expected.pop("scoring_version")  # Original train-only-v1 seals predate this field.
     if (
         seal["basis"] != expected
         or seal["sha256"] != model.get("selection_sha256")
@@ -71,26 +78,19 @@ def _verified_picks(path, model):
 
 
 def bound_candidates(path, model, identifiers):
-    train_only = model.get("selection_policy") == TRAIN_SELECTION
-    picks = _verified_picks(path, model) if train_only else None
-    if picks is not None and not set(identifiers) <= picks.keys():
+    if model.get("selection_policy") != TRAIN_SELECTION:
+        raise ValueError("需要训练段冻结的模型")
+    picks = _verified_picks(path, model)
+    if not set(identifiers) <= picks.keys():
         raise ValueError("只接受训练段冻结名单内的公式")
-    rows = candidate_rows(path, identifiers, train_selection=train_only)
+    rows = candidate_rows(path, identifiers)
     pairs = []
     for row in rows:
         version = version_for(row["expression"], model["plan"]["data"]["fields"])
         if version.id != row["formula_id"]:
             raise ValueError("候选公式与归档标识不一致")
-        if picks is not None:
-            pick = picks[version.id]
-            if pick["expression"] != row["expression"] or pick["goal"] != row["selected_goal"]:
-                raise ValueError("候选档案与冻结名单不一致")
+        pick = picks[version.id]
+        if pick["expression"] != row["expression"] or pick["goal"] != row["selected_goal"]:
+            raise ValueError("候选档案与冻结名单不一致")
         pairs.append((row, version))
     return pairs
-
-
-def validate_portfolio(path, model, requested):
-    first, last = Plan.model_validate(model["plan"]).periods.holdout
-    if requested.dates[0] < first or requested.dates[1] > last:
-        raise ValueError(f"组合回测须位于模型留出期内（{first} 至 {last}）")
-    return bound_candidates(path, model, requested.candidate_ids)

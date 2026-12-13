@@ -21,12 +21,11 @@ from finance_quant.application.mixed_research import (
     submit_formula_experiment,
     submit_mixed_research,
 )
-from finance_quant.application.monthly_weight_tasks import LABEL as MONTHLY_LABEL
 from finance_quant.application.research_requests import lookup_snapshot_meta, validate_request
 from finance_quant.configuration import _normalize_codes
 from finance_quant.data.execution_universe import validate_snapshot_pool
-from finance_quant.task_contracts import DYNAMIC_WEIGHT_MODE, MONTHLY_WEIGHT_MODE, TaskStore
 from finance_quant.task_contracts import TaskConflict as TaskConflict
+from finance_quant.task_contracts import TaskStore
 
 
 class TaskService:
@@ -41,13 +40,7 @@ class TaskService:
         """The API owns no worker resources."""
 
     def submit(self, document: dict, key: str) -> dict[str, Any]:
-        if isinstance(document, dict) and document.get("weight_mode") in (MONTHLY_WEIGHT_MODE, DYNAMIC_WEIGHT_MODE):
-            if document["weight_mode"] == MONTHLY_WEIGHT_MODE:
-                document = {"name": MONTHLY_LABEL, **document}
-            replay = self.store.find_research_replay(document, key)
-            if replay is not None:
-                return replay
-            raise ValueError("旧版调权任务仅支持查看，请在新建研究中选择动态权重")
+
         if has_saved_formulas(document):
             return submit_mixed_research(self, document, key)
         request, execution = validate_request(document, self.data_root, self.runs_root, defer_scoring=True)

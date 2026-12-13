@@ -31,8 +31,6 @@ interface Reference {
 
 function referenceTarget(item: Reference) {
   if (!item.model_id) return paths.experiment(item.id);
-  if (item.validation_kind === "portfolio")
-    return paths.alphaPortfolio(item.model_id, item.owner);
   return paths.alphaCandidates(
     item.model_id,
     item.formula_id,

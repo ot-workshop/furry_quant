@@ -280,7 +280,7 @@ export function AllocationSection({
               title="混合周期仅在至少两个因子同时到期时才能相互调配。"
             />
           )}
-          <Disclosure label="估计窗口与留出设置">
+          <Disclosure label="估计窗口与证据范围">
             <div className="grid-3">
               {number("window_sessions", "训练窗口", 2, 504, "交易日")}
               {number("minimum_common_days", "最少有效天数", 2, 504, "交易日")}
@@ -313,10 +313,10 @@ export function AllocationSection({
                 </Form.Item>
               )}
               {!split && (
-                <Form.Item label="留出起点（可选）">
+                <Form.Item label="证据截止日（不含）（可选）">
                   <Input
                     type="date"
-                    aria-label="留出起点"
+                    aria-label="证据截止日（不含）"
                     min={fixedPool ? dates[1] : form.start}
                     max={form.end}
                     autoComplete="off"
@@ -330,8 +330,8 @@ export function AllocationSection({
             </div>
             <Typography.Text type="secondary">
               {split
-                ? "测试段自动冻结调权证据，只采用测试开始前已兑现的收益。"
-                : "默认只使用已兑现的收益。设置留出起点后，调权证据截止在留出期之前。"}
+                ? "训练段冻结方案及调权规则。验证段只用各决策时点已经兑现的收益滚动调权。"
+                : "默认只使用已兑现的收益。可设置证据截止日，排除该日及以后的收益。"}
               共同样本不足或没有正 ICIR
               时，目标回到初始权重，仍受平滑、变动幅度和上下限约束。
             </Typography.Text>

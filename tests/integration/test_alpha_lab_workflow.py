@@ -6,19 +6,18 @@ import sqlite3
 from contextlib import closing
 
 import pytest
-from test_monthly_weight_postgres import research as research
 from test_postgres_runtime import engine as engine
 
 from finance_quant.alpha_lab.artifacts import folder, read, write
-from finance_quant.application.monthly_weights_sample import SAMPLE_END, SAMPLE_START, SNAPSHOT_LEAF
 from finance_quant.checksums import file_sha256
-from support.monthly_weights_fixture import create_fixture
+from support.monthly_weights_fixture import SAMPLE_END, SAMPLE_START, SNAPSHOT_LEAF, create_fixture
+from support.research_postgres import research as research
 
 pytestmark = pytest.mark.skipif(os.environ.get("FINANCE_QUANT_TEST_POSTGRES") != "1", reason="isolated PostgreSQL only")
 LAB = "/api/v1/alpha-lab"
 
 
-def test_train_freeze_validate_and_run_a_portfolio_on_the_same_model(tmp_path, research):
+def test_train_freeze_validate_reselect_and_resume(tmp_path, research):
     client, data, execute = research
     sample, _ = create_fixture(tmp_path / "sample")
     shutil.copytree(sample / SNAPSHOT_LEAF, data / SNAPSHOT_LEAF)
@@ -28,7 +27,6 @@ def test_train_freeze_validate_and_run_a_portfolio_on_the_same_model(tmp_path, r
         "periods": {
             "train": ["2024-09-03", "2024-11-22"],
             "validation": ["2024-11-26", "2025-01-27"],
-            "holdout": [SAMPLE_START, SAMPLE_END],
         },
         "training": {
             "device": "cpu",
@@ -78,7 +76,11 @@ def test_train_freeze_validate_and_run_a_portfolio_on_the_same_model(tmp_path, r
     rejected("/train", impossible, "impossible-window", 422)
     changed = {**plan, "training": {**plan["training"], "updates": 400}}
     rejected("/train", changed, "reuse-train")
-    rejected("/portfolios", {}, "reuse-train")
+    rejected("/portfolios", {}, "removed-portfolio", 405)
+    assert set(measured["periods"]) == {"train", "validation"}
+    rejected(
+        "/train", {**plan, "periods": {**plan["periods"], "holdout": [SAMPLE_START, SAMPLE_END]}}, "third-period", 422
+    )
     options = client.get(f"{LAB}/options").json()
     available = next(x["fields"] for x in options["snapshots"] if x["id"] == snapshot["id"])
     assert "close" in available and "total_mv" not in available
@@ -135,25 +137,22 @@ def test_train_freeze_validate_and_run_a_portfolio_on_the_same_model(tmp_path, r
         assert report["metrics"]["total_return"] == pytest.approx(row["validation_net"])
         assert report["metrics"]["avg_turnover"] == pytest.approx(row["turnover"])
 
-    settings = {
-        "model_id": task,
-        "candidate_ids": ids,
-        "dates": plan["periods"]["holdout"],
-        "backtest": plan["backtest"],
-        "variants": ["fixed"],
-    }
-    portfolio = submit("/portfolios", settings, "reuse-portfolio")
-    assert submit("/portfolios", settings, "reuse-portfolio") == portfolio
-    rejected("/portfolios", {**settings, "backtest": {"topk": 5}}, "reuse-portfolio")
-    rejected("/portfolios", {**settings, "dates": [SAMPLE_START, "2025-04-03"]}, "after-holdout", 422)
-    completed = execute(portfolio)
-    assert completed["status"] == "succeeded", completed
-    result = client.get(f"{LAB}/portfolios/{portfolio}").json()
-    assert (result["model_id"], result["candidate_ids"], result["dates"]) == (task, ids, plan["periods"]["holdout"])
-    assert result["evidence_policy"] == "pre_holdout" and result["dataset_id"] == dataset_id
-    fixed = result["accounts"]["fixed"]
-    assert fixed["trade_count"] > 0 and fixed["run_id"] not in model["validation_runs"].values()
-    assert account(fixed["run_id"])["metrics"]["total_return"] == pytest.approx(fixed["equity"][-1]["equity"] - 1)
+    transfer = "/api/v1/formulas/from-training"
+    payload = {"model_id": task, "candidate_ids": ids}
+
+    def import_formulas(data, key):
+        return client.post(transfer, json=data, headers={"Idempotency-Key": key})
+
+    assert import_formulas({**payload, "candidate_ids": [ids[0], "invalid"]}, "reject-invalid").status_code == 422
+    assert not client.get("/api/v1/formulas").json()["items"]
+    handoff = import_formulas(payload, "save-selected")
+    assert handoff.status_code == 200, handoff.text
+    saved = handoff.json()["items"]
+    assert [row["formula_id"] for row in saved] == ids
+    assert import_formulas(payload, "again").json()["items"] == saved
+    assert len(client.get("/api/v1/formulas").json()["items"]) == len(ids)
+    settings = {"candidate_ids": ids}
+    validate_path = f"/models/{task}/validation-tasks"
 
     def protected_account(run_id, kind):
         response = client.post(f"/api/v1/backtests/{run_id}/hide", json={"run_id": run_id, "version": 0})
@@ -165,8 +164,6 @@ def test_train_freeze_validate_and_run_a_portfolio_on_the_same_model(tmp_path, r
 
     protected_account(picks[0]["training_run_id"], "model")
     protected_account(model["validation_runs"][ids[0]], "model")
-    protected_account(fixed["run_id"], "portfolio")
-    assert "equity" not in read(folder(tmp_path / "runs", portfolio) / "portfolio.json")["accounts"]["fixed"]
     assert all(model["runtime"][key] > 0 for key in ("model_seconds", "selection_seconds", "validation_seconds"))
 
     reselect = f"/models/{task}/reselect"
@@ -197,16 +194,16 @@ def test_train_freeze_validate_and_run_a_portfolio_on_the_same_model(tmp_path, r
 
     # Tampering between enqueue and execution cannot publish a report. Retries
     # still refer to the exact request, even with the archive temporarily broken.
-    bad = submit("/portfolios", settings, "tampered-candidate")
+    bad = submit(validate_path, settings, "tampered-candidate")
     with closing(sqlite3.connect(root / "candidates.sqlite3")) as archive:
         archive.execute("UPDATE candidates SET expression='open + 42' WHERE formula_id=?", (ids[0],))
         archive.commit()
         assert execute(drift_replay)["status"] == "failed"
-        assert submit("/portfolios", settings, "tampered-candidate") == bad
-        rejected("/portfolios", settings, "invalid-candidate", 422)
+        assert submit(validate_path, settings, "tampered-candidate") == bad
+        rejected(validate_path, settings, "invalid-candidate", 422)
         failed = execute(bad)
         assert failed["status"] == "failed" and "标识" in failed["error"]
-        assert not (folder(tmp_path / "runs", bad) / "portfolio.json").exists()
+        assert not (failed.get("result") or {}).get("validation_runs")
         assert client.get(f"/api/v1/backtests/alpha-lab-{bad}-fixed").status_code == 404
         archive.execute("UPDATE candidates SET expression=? WHERE formula_id=?", (picks[0]["expression"], ids[0]))
         archive.commit()
@@ -215,9 +212,9 @@ def test_train_freeze_validate_and_run_a_portfolio_on_the_same_model(tmp_path, r
     edited = read(seal_path)
     edited["selection"]["picks"][0]["goal"] = "drawdown"
     write(seal_path, edited)
-    rejected("/portfolios", settings, "tampered-freeze", 422)
+    rejected(validate_path, settings, "tampered-freeze", 422)
     write(seal_path, original)
-    drift = submit("/portfolios", settings, "tampered-plan")
+    drift = submit(validate_path, settings, "tampered-plan")
     changed_model = read(root / "model.json")
     changed_model["plan"]["backtest"]["open_cost"] = 0.009
     write(root / "model.json", changed_model)
@@ -269,12 +266,7 @@ def test_train_freeze_validate_and_run_a_portfolio_on_the_same_model(tmp_path, r
     assert restored["original_validation_runs"] == model["validation_runs"]
     assert restored["selected_ids"] == ids and restored["selection_sha256"] == model["selection_sha256"]
 
-    # Continued training must migrate a copy of the old candidate schema,
-    # leaving the source archive, seal and checkpoint unchanged.
-    with closing(sqlite3.connect(root / "candidates.sqlite3")) as archive:
-        for column in ("training_rank_ic_days", "training_rank_ic_observations"):
-            archive.execute(f"ALTER TABLE candidates DROP COLUMN {column}")
-        archive.commit()
+    # Continuation must leave the parent archive, seal and checkpoint unchanged.
     protected = [root / name for name in ("candidates.sqlite3", "checkpoint.pt", "selection-freeze.json")]
     before = [file_sha256(item) for item in protected]
     child = submit("/train", {**model["plan"], "parent": task}, "reuse-continue")

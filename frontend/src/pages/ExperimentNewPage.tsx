@@ -1,3 +1,7 @@
+import {
+  useTrainingDraft,
+  type TrainingDraft,
+} from "../research/trainingDraft";
 import { formulaApi } from "../api/formulas";
 import type { SavedResearchFormula } from "../api/research";
 import { CandidateEditor } from "../components/CandidateEditor";
@@ -119,6 +123,7 @@ export default function ExperimentNewPage({
     },
     [selection],
   );
+  const training = useTrainingDraft(resource.data?.options ?? null, true);
   const catalog = useApiResource(
     resource.data?.options.allocation && !selection ? formulaApi.list : null,
     [Boolean(resource.data?.options.allocation), selection],
@@ -135,6 +140,12 @@ export default function ExperimentNewPage({
         ? "暂时无法读取原任务配置。"
         : null);
 
+  if (training.enabled && resource.data && !training.data)
+    return training.error ? (
+      <ErrorState message={training.error} onRetry={training.reload} />
+    ) : (
+      <Loading rows={8} />
+    );
   if (fromTask && prefillIssue)
     return (
       <>
@@ -224,7 +235,8 @@ export default function ExperimentNewPage({
   };
   const splitForm = (
     <ExperimentForm
-      key={selection ?? "manual"}
+      key={selection ?? training.query}
+      training={training.data}
       options={options.data}
       formulas={catalog.data?.items}
       seed={resource.data?.seed ?? null}
@@ -232,7 +244,7 @@ export default function ExperimentNewPage({
       sourceRefresh={sourceRefresh}
     />
   );
-  if (selection) return splitForm;
+  if (selection || training.enabled) return splitForm;
   return (
     <>
       {catalog.error && (
@@ -269,6 +281,7 @@ export default function ExperimentNewPage({
 }
 
 function ExperimentForm({
+  training,
   formulas,
   options,
   seed,
@@ -278,48 +291,77 @@ function ExperimentForm({
   formulas?: SavedResearchFormula[];
   options: ResearchOptions;
   seed: SelectionDraft | null;
+  training: TrainingDraft | null;
   active: boolean;
   sourceRefresh: Pick<ApiState<unknown>, "reload" | "refreshing" | "error">;
 }) {
   const { message } = App.useApp();
   const definitions = options.factor_definitions;
   const [form, setForm] = useState<FormState>(() =>
-    seed
-      ? formFromRequest(seed.research, options).form
-      : {
-          ...defaultForm(options),
-          name: "方案比较",
-        },
+    training
+      ? training.form
+      : seed
+        ? formFromRequest(seed.research, options).form
+        : {
+            ...defaultForm(options),
+            name: "方案比较",
+          },
   );
   const coverage = financialCoverage(form, options);
   const hasFinancialVersion = Boolean(options.financial_data?.version);
   const [candidates, setCandidates] = useState<Candidate[]>(() =>
-    seed
-      ? seed.candidates.map((item) => ({
-          ...item,
-          factors: factorRows(item.factors, definitions),
-        }))
-      : [
-          candidate(
-            0,
-            ["momentum"],
-            definitions,
-            coverage,
-            hasFinancialVersion,
-          ),
-          candidate(
-            1,
-            ["value", "volatility"],
-            definitions,
-            coverage,
-            hasFinancialVersion,
-          ),
-        ],
+    training
+      ? [
+          {
+            id: "selected",
+            name: "训练公式 · 固定权重",
+            factors: training.form.factors,
+          },
+          ...(training.form.factors.filter((f) => f.enabled).length > 1 &&
+          options.allocation
+            ? [
+                {
+                  id: "adaptive",
+                  name: "训练公式 · 动态权重",
+                  factors: training.form.factors,
+                  allocation: options.allocation,
+                },
+              ]
+            : [
+                candidate(
+                  1,
+                  ["momentum"],
+                  definitions,
+                  coverage,
+                  hasFinancialVersion,
+                ),
+              ]),
+        ]
+      : seed
+        ? seed.candidates.map((item) => ({
+            ...item,
+            factors: factorRows(item.factors, definitions),
+          }))
+        : [
+            candidate(
+              0,
+              ["momentum"],
+              definitions,
+              coverage,
+              hasFinancialVersion,
+            ),
+            candidate(
+              1,
+              ["value", "volatility"],
+              definitions,
+              coverage,
+              hasFinancialVersion,
+            ),
+          ],
   );
   const serial = useRef(candidates.length);
-  const [splits, setSplits] = useState<{ validation: string; test: string }>({
-    validation: seed?.periods.validation.start ?? "",
-    test: seed?.periods.test.start ?? "",
+  const [splits, setSplits] = useState<{ validation: string }>({
+    validation: training?.validation ?? seed?.periods.validation.start ?? "",
   });
   const submission = useExperimentSubmission(
     "experiment",
@@ -360,6 +402,14 @@ function ExperimentForm({
       />
       <div className="with-aside">
         <ExperimentParameters waiting={waiting}>
+          {training && (
+            <Alert
+              type="info"
+              showIcon
+              title="探索性比较 · 按训练段选优，验证段只测试入选方案"
+              description="比较的训练段截至验证开始前一交易日，包含原计划两段之间的空档。请核对日期和调权规则。"
+            />
+          )}
           {seed ? (
             <Alert
               type="info"

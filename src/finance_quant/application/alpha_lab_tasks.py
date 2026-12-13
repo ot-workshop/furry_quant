@@ -2,20 +2,18 @@
 
 from finance_quant.alpha_lab.config import (
     DEFAULT_TURNOVER_PENALTY,
-    PORTFOLIO,
     RESELECT,
     TRAIN,
     VALIDATION,
     CandidateValidation,
     Plan,
-    Portfolio,
 )
 from finance_quant.alpha_lab.data import pin, version_for
-from finance_quant.alpha_lab.inputs import load_model, model_binding, parent_binding, validate_portfolio
+from finance_quant.alpha_lab.inputs import load_model, model_binding, parent_binding
 from finance_quant.alpha_lab.preflight import inspect_training
 from finance_quant.alpha_lab.reselection import prepare_reselection
+from finance_quant.alpha_lab.runtime import _model_python
 from finance_quant.alpha_lab.validation import validation_candidates
-from finance_quant.application.alpha_search_model import _model_python
 from finance_quant.persistence.maintenance import MaintenanceBusy, write_gate
 from finance_quant.task_contracts import TaskConflict
 
@@ -73,15 +71,6 @@ def _prepare(service, mode, document, model_id):
     if mode == RESELECT and model_id:
         resolved = prepare_reselection(service.runs_root, model_id, document)
         return {"name": resolved["name"], "formula_action": mode, "model_id": model_id}, {"mode": mode, **resolved}
-    if mode == PORTFOLIO:
-        portfolio = Portfolio.model_validate(document)
-        path, model = load_model(service.runs_root, portfolio.model_id)
-        validate_portfolio(path, model, portfolio)
-        return {"name": f"{model['name']} · 组合回测", "formula_action": mode, "model_id": portfolio.model_id}, {
-            "mode": mode,
-            "model_binding": model_binding(path, model),
-            "portfolio": portfolio.model_dump(mode="json"),
-        }
     if mode != VALIDATION or not model_id:
         raise ValueError("无效的工作台任务")
     request = CandidateValidation.model_validate(document)

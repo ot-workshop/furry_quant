@@ -399,9 +399,10 @@ export function ForwardRegistrationDetail({ id }: { id: string }) {
     canRefresh.current = Boolean(detail);
   }, [detail]);
 
+  const { reload } = state;
   const refreshAfterAction = useCallback(() => {
-    if (canRefresh.current) state.reload();
-  }, [state.reload]);
+    if (canRefresh.current) reload();
+  }, [reload]);
   const score = useForwardActionSubmission(id, "score", refreshAfterAction);
   const verify = useForwardActionSubmission(id, "verify", refreshAfterAction);
 

@@ -1,10 +1,9 @@
 """One train-bounded scorer for policy sampling, selection and Qlib validation."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -15,16 +14,16 @@ from finance_quant.alpha_lab.data import (
 from finance_quant.alpha_lab.evidence import account_performance
 from finance_quant.alpha_lab.fast_account import MarketTape
 from finance_quant.application.benchmark_workflow import publish_benchmark_view
-from finance_quant.application.monthly_weights import execute_weight_variants
+from finance_quant.application.real_workflow import run_signal_account
 from finance_quant.application.rolling_validation import formula_period_backtest
 from finance_quant.checksums import canonical_json_sha256
 from finance_quant.research.alpha_batch_rewards import BatchRewards
 from finance_quant.research.dynamic_weights import market_evidence, score_history
 from finance_quant.research.evaluation import forward_open_labels, rank_ic_summary
 from finance_quant.research.fundamentals import fundamentals_for
-from finance_quant.research.monthly_weights import weighted_rows
 from finance_quant.research.performance import RISK_FREE_RATE, apply_reporting_rate, daily_nav
 from finance_quant.research.rolling_maturity import formula_config
+from finance_quant.research.weight_evidence import weighted_rows
 
 
 def interval(sessions, dates):
@@ -69,7 +68,6 @@ def native_validation_account(plan, frozen, sessions, config, store, version, le
         return store.get("backtests", run_id), run_id
     market = execution_market(market, manifest)
     dates = sessions.strftime("%Y-%m-%d").tolist()
-    schedule = [{"signal_date": dates[left], "first_execution": dates[left + 1], "last_execution": dates[right]}]
     settings = replace(config.backtest, start=dates[left + 1], end=dates[right], benchmark=None)
     identifier = (
         "alpha-validation-"
@@ -110,20 +108,28 @@ def native_validation_account(plan, frozen, sessions, config, store, version, le
             if len(rows) < settings.topk:
                 return None, None
             signals.extend(weighted_rows(rows, factors.weights, dates[i + 1]))
-        variants = {"static": signals}
-        sealed = {"signal_sha256": {"static": canonical_json_sha256(signals)}, "months": schedule}
-        inputs = market, benchmark, sessions, (), schedule, None, None
+        quotes = market.copy()
+        unknown = quotes["is_suspended"].isna()
+        quotes.loc[unknown, "is_suspended"] = True
+        quotes.loc[unknown, "volume"] = 0.0
+        options = asdict(settings)
+        del options["benchmark"]
         with TemporaryDirectory(dir=config.runs_dir, ignore_cleanup_errors=True) as scratch:
-            _, _, _, _, account, _ = next(
-                execute_weight_variants(
-                    identifier,
-                    sealed,
-                    SimpleNamespace(backtest=settings, data=config.data),
-                    inputs,
-                    variants,
-                    Path(scratch),
-                    fixed={"static": factors.weights},
-                )
+            account = run_signal_account(
+                quotes,
+                benchmark,
+                {
+                    "history": signals,
+                    "metadata": {
+                        "id": "validation-signal-" + canonical_json_sha256(signals),
+                        "signal_uses_close": True,
+                    },
+                },
+                Path(scratch),
+                sessions,
+                dates[left],
+                config.data.benchmark,
+                **options,
             )
         account = apply_reporting_rate(account, plan.reward.risk_free_rate)
         account["summary"].update(id=identifier, is_synthetic=bool(manifest.get("is_synthetic")))

@@ -12,11 +12,9 @@ from time import monotonic
 
 from filelock import FileLock
 
-from finance_quant.alpha_lab.config import PORTFOLIO as ALPHA_LAB_PORTFOLIO
 from finance_quant.alpha_lab.config import RESELECT as ALPHA_LAB_RESELECT
 from finance_quant.alpha_lab.config import TRAIN as ALPHA_LAB_TRAIN
 from finance_quant.alpha_lab.config import VALIDATION as ALPHA_LAB_VALIDATION
-from finance_quant.alpha_lab.portfolio import execute_portfolio
 from finance_quant.alpha_lab.reselection import execute_reselection
 from finance_quant.alpha_lab.training import execute_training
 from finance_quant.alpha_lab.validation import execute_candidate_validation
@@ -27,9 +25,7 @@ from finance_quant.application import (
     industry_download,
     market_download,
 )
-from finance_quant.application.alpha_search_queue import execute_alpha_search, execute_alpha_training
 from finance_quant.application.backup_jobs import execute
-from finance_quant.application.dynamic_weight_tasks import run_dynamic_weight_task
 from finance_quant.application.evaluation_workflow import evaluate_configured
 from finance_quant.application.experiment_inputs import FixedPoolMissingScores
 from finance_quant.application.experiment_tasks import run_experiment_task
@@ -39,7 +35,6 @@ from finance_quant.application.formula_search import execute_search, search_fail
 from finance_quant.application.forward_score import run_forward_score
 from finance_quant.application.forward_verification import run_forward_verification
 from finance_quant.application.mixed_research import BOUND_FACTORS, read_bound_factors
-from finance_quant.application.monthly_weight_tasks import run_monthly_weight_task
 from finance_quant.application.real_workflow import run_configured
 from finance_quant.application.research_requests import request_config, validate_research_data
 from finance_quant.application.task_context import (
@@ -62,15 +57,11 @@ from finance_quant.persistence.purge_files import PurgeRejected
 from finance_quant.persistence.results import PgResultStore
 from finance_quant.persistence.tasks import PgTaskStore
 from finance_quant.task_contracts import (
-    ALPHA_MODEL_TRAINING,
-    ALPHA_SEARCH_MODE,
     BACKTEST_PURGE_KIND,
-    DYNAMIC_WEIGHT_MODE,
     FORMULA_SEARCH_MODE,
     FORMULA_SEARCH_SECONDS,
     FORWARD_SCORE_MODE,
     FORWARD_VERIFY_MODE,
-    MONTHLY_WEIGHT_MODE,
     TASK_EXECUTION_LOCK,
     TaskConflict,
 )
@@ -206,8 +197,6 @@ def run_task(
             elif task["execution"].get("mode") == ALPHA_LAB_RESELECT:
                 model = execute_reselection(context, task["execution"])
                 result = {"alpha_lab_model": context.identifier, "dataset_id": model.get("dataset_id")}
-            elif task["execution"].get("mode") == ALPHA_LAB_PORTFOLIO:
-                result = execute_portfolio(context, task["execution"])
             elif task["execution"].get("mode") == ALPHA_LAB_VALIDATION:
                 result = execute_candidate_validation(context, task["execution"])
                 failures = result["validation_failures"]
@@ -220,31 +209,17 @@ def run_task(
                         result=result,
                         error=f"{len(failures)} 条公式补跑失败，已保留各公式的结果和失败原因。",
                     )
-            elif task["execution"].get("mode") == ALPHA_MODEL_TRAINING:
-                result = execute_alpha_training(context, task["execution"])
-                skipped = result["alpha_model"]["skipped"]
-                training_error = "部分训练区间未完成，已保存可用模型或可调整区间后重跑" if skipped else None
-                return _finish_or_log(
-                    store, identifier, "interrupted" if skipped else "succeeded", result=result, error=training_error
-                )
-            elif task["execution"].get("mode") == ALPHA_SEARCH_MODE:
-                result = execute_alpha_search(
-                    context, task["execution"], cancelled=lambda: store.alpha_search_stop_requested(identifier)
-                )
-                status = "cancelled" if result["alpha_search"]["holdout_state"] == "cancelled" else "succeeded"
-                return _finish_or_log(store, identifier, status, result=result)
+
             elif kind == "experiment":
                 result = run_experiment_task(context, task["request"], task["execution"])
-            elif task["execution"]["mode"] == MONTHLY_WEIGHT_MODE:
-                result = run_monthly_weight_task(context, task["request"], task["execution"])
-            elif task["execution"]["mode"] == DYNAMIC_WEIGHT_MODE:
-                result = run_dynamic_weight_task(context, task["request"], task["execution"])
             elif task["execution"]["mode"] in FORMULA_MODES:
                 result = execute_formula_task(context, task["execution"])
             elif task["execution"]["mode"] in {"index_warehouse", "market_warehouse"}:
                 result = _run_historical(context, task["request"], task["execution"])
-            else:
+            elif task["execution"]["mode"] == "snapshot":
                 result = _run_snapshot(context, task["request"], task["execution"])
+            else:
+                raise ValueError("无法执行此任务类型，请从当前研究入口新建任务")
             _finish_or_log(store, identifier, "succeeded", result=result)
         except Exception as error:
             details = runtime_failure_details(error, store.get(identifier)["stage"], identifier)
@@ -291,6 +266,9 @@ def _run_snapshot(context: TaskContext, request: dict, execution: dict) -> dict:
             request,
             data.root,
             context.runs_root,
+            bound_factors=bound_factors,
+            frozen_snapshot=frozen,
+            references_frozen=frozen is not None,
             stage=context.stage,
             result_store=result_store,
             financials=financial_binding(execution, context.data_root),

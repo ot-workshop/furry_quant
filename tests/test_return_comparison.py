@@ -231,7 +231,7 @@ def test_pending_comparison_reuses_prepared_sample_and_identifies_projected_pool
             assert series["metadata"]["provenance"]["data_version"] == child["id"]
 
 
-def test_legacy_comparison_retains_execution_time_preparation(tmp_path, workspace, monkeypatch):
+def test_retired_comparison_cannot_bypass_preparation(tmp_path, workspace, monkeypatch):
     data, runs, document = setup_comparison(tmp_path, workspace, "snapshot", monkeypatch)
     normalized, execution = validate_experiment_request(document, data, runs)
     service = make_service(runs, data)
@@ -252,8 +252,8 @@ def test_legacy_comparison_retains_execution_time_preparation(tmp_path, workspac
     monkeypatch.setattr(service.store, "save_prepared", no_pending)
     monkeypatch.setattr(comparison_workflow, "prepare_comparison", observe)
     completed = run_claimed(service, identifier)
-    assert completed["status"] == "succeeded", completed["error_details"]
-    assert calls == ["experiment"]
+    assert completed["status"] == "failed" and "缺少准备状态" in completed["error"]
+    assert calls == []
     assert service.store.get(identifier, private=True)["execution"] == execution
 
 

@@ -117,7 +117,7 @@ export function buildExperiment(
   form: FormState,
   options: ResearchOptions,
   candidates: ExperimentCandidateDraft[],
-  splits: { validation: string; test: string },
+  splits: { validation: string },
   selection?: SelectionReference,
   formulas?: SavedResearchFormula[],
 ) {
@@ -128,14 +128,13 @@ export function buildExperiment(
   const previous = (day: string) =>
     dates.filter((value) => value < day).at(-1) ?? "";
   const periods =
-    form.start && form.end && splits.validation && splits.test
+    form.start && form.end && splits.validation
       ? {
-          development: { start: form.start, end: previous(splits.validation) },
-          validation: { start: splits.validation, end: previous(splits.test) },
-          test: { start: splits.test, end: form.end },
+          train: { start: form.start, end: previous(splits.validation) },
+          validation: { start: splits.validation, end: form.end },
         }
       : null;
-  if (!periods) periodIssues.push("请设置总区间以及验证段、测试段的开始日期。");
+  if (!periods) periodIssues.push("请设置总区间以及验证段的开始日期。");
   if (candidates.length < 2 || candidates.length > 8)
     errors.push("候选方案需为 2–8 个。");
   const built = candidates.map((candidate) => {
@@ -168,9 +167,8 @@ export function buildExperiment(
       .at(-1) ?? null;
   const segments = periods
     ? [
-        { name: "开发", ...periods.development },
+        { name: "训练", ...periods.train },
         { name: "验证", ...periods.validation },
-        { name: "测试", ...periods.test },
       ].map((period) => ({
         ...period,
         count: dates.filter((day) => day >= period.start && day <= period.end)
@@ -222,10 +220,7 @@ export function buildExperiment(
               factors: built[index]!.factors,
               ...(built[index]!.allocation
                 ? {
-                    allocation: {
-                      ...built[index]!.allocation!,
-                      holdout_start: splits.test,
-                    },
+                    allocation: built[index]!.allocation,
                   }
                 : {}),
             })),

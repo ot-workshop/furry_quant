@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from pathlib import Path
 
 import pandas as pd
@@ -31,17 +31,6 @@ from finance_quant.research.industry_exposure import attach_industry_exposure
 from finance_quant.research.performance import RISK_FREE_RATE, apply_reporting_rate
 from finance_quant.research.registry import FactorConfig
 from finance_quant.storage import ResultStore
-
-
-@dataclass(frozen=True)
-class PortfolioSource:
-    """Attach the originating model and task without changing account execution."""
-
-    task_id: str
-    model_id: str
-    name: str
-    variant: str
-    evidence_policy: str
 
 
 def financial_limitation(factor_metadata: dict) -> str:
@@ -73,6 +62,22 @@ def adjusted_quotes(market: pd.DataFrame, benchmark: pd.DataFrame) -> pd.DataFra
     return pd.concat([frame, index], ignore_index=True)
 
 
+def run_signal_account(market, benchmark, factors, directory, sessions, initial_date, benchmark_code, **options):
+    """Execute fixed-pool signals using a single stock, calendar and fee contract."""
+    return run_qlib(
+        adjusted_quotes(market, benchmark),
+        factors,
+        directory,
+        calendar=sessions,
+        initial_date=initial_date,
+        names=market.drop_duplicates("instrument").set_index("instrument")["name"].to_dict(),
+        limit_expressions=("$open >= $up_limit - 0.0001", "$open <= $down_limit + 0.0001"),
+        require_availability=True,
+        benchmark=to_qlib(benchmark_code),
+        **options,
+    )
+
+
 def _run_real_execution(
     snapshot_dir: Path,
     runs_dir: Path,
@@ -100,7 +105,6 @@ def _run_real_execution(
     financials=None,
     frozen_snapshot: FrozenMarketSnapshot | None = None,
     formula_source: dict | None = None,
-    portfolio_source: PortfolioSource | None = None,
     coverage_for=None,
     on_progress=None,
     scoring_universe=None,
@@ -165,14 +169,12 @@ def _run_real_execution(
         provenance["factors"] = factors["metadata"]["factor_config"]
     if formula_source is not None:
         provenance["formula_source"] = formula_source
-    if portfolio_source:
-        provenance["portfolio_source"] = asdict(portfolio_source)
+
     if risk_free_rate != RISK_FREE_RATE:
         provenance["annual_risk_free_rate"] = risk_free_rate
     fingerprint = sha256_text(json.dumps(provenance, sort_keys=True))[:12]
     run_id, factor_id = f"real-qlib-{fingerprint}", factors["metadata"]["id"]
-    if portfolio_source:
-        run_id = f"alpha-lab-{portfolio_source.task_id}-{portfolio_source.variant}"
+
     store = result_store or ResultStore(runs_dir)
     if store.exists("backtests", run_id) and store.exists("factors", factor_id):
         existing = store.get("backtests", run_id)
@@ -183,26 +185,20 @@ def _run_real_execution(
                 "factor_run_id": factor_id,
                 "metrics": existing["summary"]["metrics"],
             }
-        if portfolio_source:
-            raise ValueError("组合账户已存在，来源或配置不一致，拒绝覆盖")
+
     if on_progress:
         on_progress("execution", 0, 1)
-    quotes = adjusted_quotes(market, benchmark)
-    names = market.drop_duplicates("instrument").set_index("instrument")["name"].to_dict()
-    qlib_dir = runs_dir / ".qlib" / fingerprint
-    result = run_qlib(
-        quotes,
+    result = run_signal_account(
+        market,
+        benchmark,
         factors,
-        qlib_dir,
-        calendar=sessions,
+        runs_dir / ".qlib" / fingerprint,
+        sessions,
+        initial_date,
+        benchmark_code,
         start=start,
         end=end,
-        initial_date=initial_date,
-        names=names,
         topk=topk,
-        limit_expressions=("$open >= $up_limit - 0.0001", "$open <= $down_limit + 0.0001"),
-        require_availability=True,
-        benchmark=to_qlib(benchmark_code),
         initial_cash=initial_cash,
         n_drop=n_drop,
         risk_degree=risk_degree,
@@ -214,7 +210,9 @@ def _run_real_execution(
     result = apply_reporting_rate(result, risk_free_rate)
     is_synthetic = is_synthetic_snapshot(manifest)
     data_label = "合成行情" if is_synthetic else "真实行情"
-    result["summary"].update(id=run_id, name=f"{data_label}：{len(names)}股多因子轮换", is_synthetic=is_synthetic)
+    result["summary"].update(
+        id=run_id, name=f"{data_label}：{market.instrument.nunique()}股多因子轮换", is_synthetic=is_synthetic
+    )
     result["metadata"].update(
         data_version=manifest["id"],
         provenance=provenance,
@@ -236,13 +234,7 @@ def _run_real_execution(
             financial_limitation(factors["metadata"]),
         ],
     )
-    if portfolio_source:
-        result["summary"]["name"] = f"{portfolio_source.name} · {portfolio_source.variant}"
-        result["metadata"].update(
-            alpha_lab_task=portfolio_source.task_id,
-            alpha_lab_model=portfolio_source.model_id,
-            evidence_policy=portfolio_source.evidence_policy,
-        )
+
     if allocation:
         result["metadata"]["allocation"] = account_allocation(factors["metadata"]["allocation"], start)
     if formula_source is not None:
@@ -321,7 +313,6 @@ def run_configured(
     result_store=None,
     frozen_snapshot: FrozenMarketSnapshot | None = None,
     formula_source: dict | None = None,
-    portfolio_source: PortfolioSource | None = None,
     on_progress=None,
     scoring_universe=None,
     risk_free_rate: float = RISK_FREE_RATE,
@@ -340,8 +331,7 @@ def run_configured(
         financials=config.financials,
         frozen_snapshot=frozen_snapshot,
         formula_source=formula_source,
-        portfolio_source=portfolio_source,
-        coverage_for=config.backtest if portfolio_source or config.allocation else None,
+        coverage_for=config.backtest if config.allocation else None,
         on_progress=on_progress,
         scoring_universe=scoring_universe,
         risk_free_rate=risk_free_rate,

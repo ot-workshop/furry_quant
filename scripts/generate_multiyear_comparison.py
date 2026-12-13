@@ -16,7 +16,7 @@ from finance_quant.data.symbols import to_qlib
 
 SEED = 20261206
 CODES = tuple(f"{600800 + i}.SH" for i in range(20))
-YEARS = (2023, 2024, 2025)
+VALIDATION_START = "2025-01-01"
 START = "2023-01-02"
 END = "2025-12-31"
 DATA_START = "2022-09-01"
@@ -122,10 +122,12 @@ def comparison_requests(warehouse_id, sessions):
         "evaluation": {"horizons": [1, 5], "groups": 4, "min_cross_section": 5},
         "neutralization": {"mode": "off"},
     }
-    periods = {}
-    for label, year in zip(("development", "validation", "test"), YEARS, strict=True):
-        selected = sessions[sessions.year == year]
-        periods[label] = {"start": selected[0].strftime("%Y-%m-%d"), "end": selected[-1].strftime("%Y-%m-%d")}
+    train = sessions[(sessions >= START) & (sessions < VALIDATION_START)]
+    validation = sessions[(sessions >= VALIDATION_START) & (sessions <= END)]
+    periods = {
+        key: {"start": days[0].strftime("%Y-%m-%d"), "end": days[-1].strftime("%Y-%m-%d")}
+        for key, days in (("train", train), ("validation", validation))
+    }
     return {
         "split": dict(shared, name="合成A股三年度分段比较", plan={"periods": periods, "candidates": candidates}),
         "return-comparison": dict(

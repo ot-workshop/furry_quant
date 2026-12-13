@@ -50,15 +50,16 @@ def period_decisions(config, plan, calendar):
             raise ValueError("实验区间起止日期须为实际交易日")
         left, right = sessions.get_loc(start), sessions.get_loc(end)
         if left == 0:
-            raise ValueError("开发区间开始前至少需要一个交易日用于生成首个信号")
+            raise ValueError("训练区间开始前至少需要一个交易日用于生成首个信号")
         if previous_index is not None and left != previous_index + 1:
-            raise ValueError("开发、验证、测试区间须首尾相接，中间不能留出交易日")
+            raise ValueError("训练、验证区间须首尾相接，中间不能留出交易日")
         previous_index = right
         days = list(sessions[left - 1 : right].strftime("%Y-%m-%d"))
         if len(days) <= max(config.evaluation.horizons):
             raise ValueError("每个区间的交易日数须超过最长评估持有期")
         decisions[period.name] = days
-    return decisions
+    # Check both calendars, but defer validation coverage until a winner is frozen.
+    return {"train": decisions["train"]} if "train" in decisions else decisions
 
 
 def _missing_stocks(missing, factors):
@@ -101,6 +102,8 @@ def _coverage(eligible, declared):
 def preflight(config, plan: ExperimentPlan, market, calendar):
     decisions = period_decisions(config, plan, calendar)
     counts = {period: len(days) for period, days in decisions.items()}
+    if "train" in decisions:
+        market = market.loc[market.date <= pd.Timestamp(plan.periods[0].end)]
     all_decisions = {day for days in decisions.values() for day in days}
     # Use the declared universe even when a symbol has disappeared from the input.
     universe = {to_qlib(code) for code in config.data.codes}
@@ -159,6 +162,9 @@ def dynamic_preflight(config, plan, request, *, expected_sha=None, frozen_snapsh
         calendar = pd.DataFrame({"date": sessions, "is_open": True})
         decisions = period_decisions(config, plan, calendar)
         counts = {period: len(days) for period, days in decisions.items()}
+        if "train" in decisions:
+            sessions = sessions[sessions <= pd.Timestamp(plan.periods[0].end)]
+            market = market.loc[market.date <= sessions[-1]]
         factors = market_factors(
             market,
             meta["id"],
@@ -175,7 +181,7 @@ def dynamic_preflight(config, plan, request, *, expected_sha=None, frozen_snapsh
             eligible = [available.get(day, {}).get("eligible", 0) for day in signals]
             declared = [meta["declared_universe"].get(day, 0) for day in signals]
             if not any(value >= 2 for value in eligible):
-                label = {"development": "开发", "validation": "验证", "test": "测试"}[period]
+                label = {"train": "训练", "validation": "验证"}[period]
                 raise ValueError(f"候选方案 {candidate.id} 在{label}区间没有可用评分，请检查筛选条件与预热")
             coverage[candidate.id][period] = _coverage(eligible, declared)
         metadata = meta

@@ -17,7 +17,7 @@ export function FormulaSearchSource({
       <p className="formula-muted">
         <Tag>合成样例</Tag>
         {source.sample.data_version} · 预算版本 {source.budget.version} ·{" "}
-        {source.budget.trial_limit} 个验证名额
+        {source.budget.trial_limit} 个训练名额
       </p>
       <AppLink to={paths.formulaGenerate(source.search_task_id, previewId)}>
         查看原始候选任务

@@ -34,7 +34,7 @@ export type LabPlan = {
     codes: string[];
     fields: string[];
   };
-  periods: { train: LabDates; validation: LabDates; holdout: LabDates };
+  periods: { train: LabDates; validation: LabDates };
   architecture: { width: number; outputs: number; layers: LabLayer[] };
   training: {
     vocabulary?: "legacy" | "constants-v1";
@@ -75,7 +75,7 @@ export type LabPlan = {
 };
 export type LabPreflight = {
   periods: Record<
-    "train" | "validation" | "holdout",
+    "train" | "validation",
     { first: string; last: string; days: number }
   >;
   notices: string[];
@@ -104,7 +104,7 @@ export type LabModel = {
   preflight?: LabPreflight;
   id: string;
   name: string;
-  source: "imported" | "trained" | "reselected";
+  source: "trained" | "reselected";
   status: string;
   profile: string;
   upstream: string;
@@ -125,14 +125,12 @@ export type LabModel = {
   selection_policy?: "train-only-v1";
   selection_sha256?: string | null;
   selection_source?: string;
-  portfolio_years: string[];
   weight_start?: string;
 };
 export type LabTask = {
   started_at?: string | null;
   created_at?: string;
   stage?: string;
-  portfolio_summary?: import("./research").ResearchTask["portfolio_summary"];
   training_summary?: import("./research").ResearchTask["training_summary"];
   expressions?: Record<string, string>;
   id: string;
@@ -147,7 +145,6 @@ export type LabTask = {
   };
   result?: {
     alpha_lab_model?: string;
-    alpha_lab_portfolio?: string;
     validation_runs?: Record<string, string>;
     validation_failures?: Record<string, string>;
   };
@@ -184,6 +181,7 @@ export type LabOptions = {
   snapshots: {
     id: string;
     fields?: string[];
+    periods?: LabPlan["periods"] | null;
     codes: string[];
     start: string;
     end: string;
@@ -209,67 +207,6 @@ export type LabProgress = {
     unique_token_rows?: number;
   }[];
 };
-type EvidencePolicy = "pre_holdout" | "rolling";
-export type LabAccount = {
-  adjustments?: {
-    first_execution: string;
-    last_execution: string;
-    training_evidence_cutoff_at: string;
-    valid_days: number;
-    fallback_reason: string | null;
-    average_daily_turnover: number;
-    cost_yuan: number;
-    net_return: number;
-  }[];
-  metrics: Record<string, number | null>;
-  equity: {
-    date: string;
-    equity: number;
-    benchmark: number;
-    drawdown: number;
-    turnover?: number;
-  }[];
-  weights: {
-    first_execution: string;
-    last_execution: string;
-    weights: Record<string, number>;
-  }[];
-  trade_count: number;
-  trades: {
-    date?: string;
-    instrument?: string;
-    side?: string;
-    cost?: number;
-    value?: number;
-  }[];
-  run_id?: string;
-};
-export type LabPortfolio = {
-  holding_sessions?: number;
-  evidence_policy?: EvidencePolicy;
-  id: string;
-  source: "imported" | "qlib";
-  dates: LabDates;
-  year?: string;
-  backtest: LabBacktest;
-  rules: Record<string, number>;
-  candidate_ids: string[];
-  accounts: Partial<Record<Frequency, LabAccount>>;
-};
-export type PortfolioRequest = {
-  holding_sessions: number;
-  evidence_policy: EvidencePolicy;
-  model_id: string;
-  candidate_ids: string[];
-  backtest: LabBacktest;
-  dates: LabDates;
-  weight_start?: string;
-  variants: Frequency[];
-  limits?: Record<string, import("./research").FactorLimit>;
-  rules: Record<string, number>;
-  weights: Record<string, number>;
-};
-
 export type FactorAnalysis = {
   model: string;
   explanation: string;
@@ -368,15 +305,6 @@ export const lab = {
       `${modelBase(id)}/candidates/${encodeURIComponent(formulaId)}${query({ run_id: runId })}`,
       { signal },
     ),
-  archive: (id: string, year: string, signal?: AbortSignal) =>
-    request<LabPortfolio>(
-      `${modelBase(id)}/portfolios/${encodeURIComponent(year)}`,
-      { signal },
-    ),
-  portfolio: (id: string, signal?: AbortSignal) =>
-    request<LabPortfolio>(`${base}/portfolios/${encodeURIComponent(id)}`, {
-      signal,
-    }),
   task: (id: string, signal?: AbortSignal) =>
     request<LabTask>(`${base}/tasks/${encodeURIComponent(id)}`, { signal }),
   plan: (id: string, signal?: AbortSignal) =>
@@ -400,6 +328,4 @@ export const lab = {
     post<LabTask>(`${base}/train`, plan, key),
   pause: (id: string) =>
     post<LabTask>(`${base}/tasks/${encodeURIComponent(id)}/pause`, {}),
-  run: (plan: PortfolioRequest, key: string) =>
-    post<LabTask>(`${base}/portfolios`, plan, key),
 };

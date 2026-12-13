@@ -14,9 +14,9 @@ from finance_quant.research.evaluation import forward_open_labels
 from finance_quant.research.execution_policy import rebalance_dates, validate_frequency
 from finance_quant.research.factor_sections import rank_section, section_eligibility
 from finance_quant.research.market_factors import calculate_factor_values
-from finance_quant.research.monthly_weights import MIN_IC_STD, clock, label_receipt
 from finance_quant.research.registry import FACTOR_DIRECTIONS
 from finance_quant.research.rolling_maturity import PRICE_ONLY, aware
+from finance_quant.research.weight_evidence import MIN_IC_STD, clock, label_receipt
 
 RULE_VERSION = "monthly-weights-v2"
 AVAILABILITY_POLICY = "synthetic-session-clock-v1"

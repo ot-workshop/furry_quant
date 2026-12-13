@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Alert, Descriptions, Progress, Space, Tag } from "antd";
+import { Alert, Descriptions, Progress, Space } from "antd";
 import { TrainingReview } from "./AlphaLabReview";
 import { lab, type LabModel } from "../api/alphaLab";
 import { query } from "../api/http";
@@ -53,11 +53,6 @@ function ModelFacts({ model }: { model: LabModel }) {
           label: "验证期",
           children: dateRange(plan.periods.validation),
         },
-        {
-          key: "test",
-          label: "留出期",
-          children: dateRange(plan.periods.holdout),
-        },
       ]}
     />
   );
@@ -71,7 +66,7 @@ export function TrainingDetail({ id }: { id: string }) {
     pollMs: model.data || terminal ? null : 3000,
   });
   const task = useApiResource(
-    model.data?.source === "imported" || model.data?.source === "reselected"
+    model.data?.source === "reselected"
       ? null
       : (signal) => lab.task(id, signal),
     [id, model.data?.source],
@@ -191,13 +186,7 @@ export function TrainingDetail({ id }: { id: string }) {
         title={
           reselected ? "归档重选结果" : replayJob ? "重选进度" : "训练进度"
         }
-        extra={
-          current?.source === "imported" ? (
-            <Tag color="blue">已导入实测</Tag>
-          ) : (
-            task.data && <StatusTag status={displayStatus(task.data)} />
-          )
-        }
+        extra={task.data && <StatusTag status={displayStatus(task.data)} />}
       >
         {replayJob && !current ? (
           <p role="status">{task.data?.message || "等待重选"}</p>

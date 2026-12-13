@@ -6,7 +6,6 @@ export type Section =
   | "formulas"
   | "formula-help"
   | "formula-from-text"
-  | "formula-generate"
   | "factor-research"
   | "forward-registrations"
   | "tasks"
@@ -40,7 +39,6 @@ const SECTIONS: Record<string, Section> = {
 };
 const FACTOR_PATHS: Partial<Record<string, Section>> = {
   "/factor-build/from-text": "formula-from-text",
-  "/factor-build/generate": "formula-generate",
 };
 
 const EVENT = "quant-route";
@@ -129,12 +127,10 @@ export function navigate(
     destination.section === "factor-research" &&
     owner === destination.params[1] &&
     [source.params[0], destination.params[0]].every((key) =>
-      ["training", "candidates", "portfolios"].includes(key),
+      ["training", "candidates"].includes(key),
     );
   const tabs = sameModel ? { ...origin?.labTabs } : undefined;
   if (tabs && source.params[0] !== destination.params[0]) {
-    if (source.params[0] === "portfolios" && source.search.has("run"))
-      tabs.portfolios = snapshot();
     if (
       source.params[0] === "candidates" &&
       (source.search.has("validation") || source.search.has("run"))
@@ -222,12 +218,9 @@ export const paths = {
     if (source && "run" in source) query.set("run", source.run);
     return `/factor-research/candidates/${encode(modelId)}${query.size ? "?" + query : ""}`;
   },
-  alphaPortfolio: (model: string, run?: string) =>
-    `/factor-research/portfolios/${encode(model)}${run ? "?run=" + encode(run) : ""}`,
   reuseTraining: (id: string) =>
     `/factor-research/training/new?from=${encode(id)}`,
-  alphaSession: (id?: string) =>
-    `/factor-research/sessions${id ? "/" + encode(id) : ""}`,
+
   formulaFromText: () => "/factor-build/from-text",
   formulaGenerate: (task?: string, preview?: string) => {
     const query = new URLSearchParams();
@@ -235,20 +228,7 @@ export const paths = {
     if (preview) query.set("preview", preview);
     return `/factor-research/samples${query.size ? `?${query}` : ""}`;
   },
-  alphaSearch: (
-    mode: "template" | "mutation" | "transformer",
-    task?: string,
-    model?: string,
-    seeds?: readonly string[],
-  ) => {
-    return task ? alphaRun(task) : alphaNew({ mode, model, seeds });
-  },
-  alphaRun,
-  alphaNew,
-  alphaModels: (task?: string) =>
-    `/factor-research/models${task ? "/" + encode(task) : ""}`,
-  alphaTrain: (parent?: string) =>
-    `/factor-research/models/new${parent ? "?parent=" + encode(parent) : ""}`,
+
   forwardRegistrations: () => "/forward-registrations",
   newForwardRegistration: () => "/forward-registrations/new",
   forwardRegistration: (id: string) => `/forward-registrations/${encode(id)}`,
@@ -283,26 +263,3 @@ export const paths = {
   compare: () => "/compare",
   data: (tab?: string) => `/data${tab ? `?tab=${encode(tab)}` : ""}`,
 };
-
-function alphaRun(task: string) {
-  return "/factor-research/runs/" + encode(task);
-}
-
-function alphaNew({
-  mode,
-  model,
-  seeds,
-  from,
-}: {
-  mode?: "template" | "mutation" | "transformer";
-  model?: string;
-  seeds?: readonly string[];
-  from?: string;
-} = {}) {
-  const query = new URLSearchParams();
-  if (mode && mode !== "mutation") query.set("mode", mode);
-  if (model) query.set("model", model);
-  seeds?.forEach((seed) => query.append("seed", seed));
-  if (from) query.set("from", from);
-  return "/factor-research/new" + (query.size ? "?" + query : "");
-}

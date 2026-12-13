@@ -60,9 +60,10 @@ export function FactorSection({
     [options.factor_definitions],
   );
   const coverage = financialCoverage(form, options);
+  const { factor_definitions: factorDefinitions } = options;
   const groups = useMemo(() => {
-    const byFamily = new Map<string, typeof options.factor_definitions>();
-    for (const definition of options.factor_definitions) {
+    const byFamily = new Map<string, typeof factorDefinitions>();
+    for (const definition of factorDefinitions) {
       const family = definition.family ?? "value";
       byFamily.set(family, [...(byFamily.get(family) ?? []), definition]);
     }
@@ -76,7 +77,7 @@ export function FactorSection({
       label: items[0]?.family_label ?? family,
       names: new Set(items.map((item) => item.name)),
     }));
-  }, [options.factor_definitions]);
+  }, [factorDefinitions]);
   const setRow = (key: string, patch: Partial<FormState["factors"][number]>) =>
     update({
       factors: form.factors.map((row) =>

@@ -179,11 +179,11 @@ def test_mixed_rejects_change_to_parent_after_queueing(mixed):
     assert "排队期间" in str(task["error"])
 
 
-@pytest.mark.parametrize("case", ("filters", "warehouse", "field", "warmup", "duplicate", "weight", "inline"))
+@pytest.mark.parametrize("case", ("invalid_filters", "warehouse", "field", "warmup", "duplicate", "weight", "inline"))
 def test_mixed_public_request_rejects_unsupported_or_invalid_inputs(mixed, case):
     client, queue, _, _, _, source, request = mixed
-    if case == "filters":
-        request["data"]["filters"] = {}
+    if case == "invalid_filters":
+        request["data"]["filters"] = {"boards": []}
     elif case == "warehouse":
         request["data"]["mode"] = "market_warehouse"
     elif case == "field":
@@ -205,6 +205,29 @@ def test_mixed_public_request_rejects_unsupported_or_invalid_inputs(mixed, case)
     if case == "field":
         assert "amount" in reply.json()["detail"]
     assert queue.list()["total"] == 0
+
+
+def test_saved_formula_with_daily_board_filter(mixed, tmp_path):
+    client, _, store, execute, _, source, request = mixed
+    codes = [*CODES, "688001.SH"]
+    publish_four_stocks(tmp_path / "data", codes=codes, identifier="mixed-board")
+    request["data"].update(
+        snapshot_id="mixed-board", codes=codes, filters={"boards": ["main"], "exclude_st": False, "min_listing_days": 0}
+    )
+    unsupported = submit(client, request, "unsupported-board")
+    assert unsupported.status_code == 422 and "688001.SH" in unsupported.text
+    codes = [*CODES, "300001.SZ"]
+    publish_four_stocks(tmp_path / "data", codes=codes, identifier="mixed-chinext")
+    request["data"].update(snapshot_id="mixed-chinext", codes=codes)
+    task = ready(submit(client, request), 202)
+    finished = execute(task["id"])
+    assert finished["status"] == "succeeded", finished
+    key = "saved_formula_" + source["id"].removeprefix("saved-formula-")
+    factors = store.get("factors", finished["result"]["factor_run_id"])
+    assert factors["metadata"]["factor_definitions"][key]["saved_formula"]["expression"] == FORMULA["expression"]
+    assert {r["instrument"] for r in factors["history"]} == {to_qlib(code) for code in CODES}
+    account = store.get("backtests", finished["result"]["backtest_run_id"])
+    assert account["trades"] and all(t["instrument"] != "SZ300001" for t in account["trades"])
 
 
 def test_dynamic_saved_formula_pins_limits_and_one_native_account(mixed, factor_computations):
@@ -254,12 +277,15 @@ def test_published_snapshot_bounds_the_single_account_pool(mixed, tmp_path):
     assert {r["instrument"] for r in history if r["date"] == SIGNAL} == {to_qlib(c) for c in codes}
 
 
+@pytest.mark.parametrize("filtered", [False, True])
 @pytest.mark.parametrize("paired", [False, True])
-def test_frozen_formula_and_dynamic_comparison_use_separate_native_accounts(mixed, tmp_path, paired):
+def test_frozen_formula_and_dynamic_comparison_use_separate_native_accounts(mixed, tmp_path, paired, filtered):
     client, _, store, execute, _, source, request = mixed
     codes = [f"{600000 + i}.SH" for i in range(100)]
     publish_four_stocks(tmp_path / "data", codes=codes, identifier="comparison-100")
     request["data"].update(snapshot_id="comparison-100", codes=codes)
+    if filtered:
+        request["data"]["filters"] = {"exclude_st": False, "min_listing_days": 0, "boards": ["main"]}
     factors = request.pop("factors")
     request["backtest"] = {"topk": 2, "n_drop": 1, "initial_cash": 100000}
     formula_key = "saved_formula_" + source["id"].removeprefix("saved-formula-")
@@ -275,9 +301,8 @@ def test_frozen_formula_and_dynamic_comparison_use_separate_native_accounts(mixe
     request["plan"] = {
         "candidates": candidates,
         "periods": {
-            "development": {"start": ENTRY, "end": "2025-03-12"},
-            "validation": {"start": "2025-03-13", "end": "2025-03-17"},
-            "test": {"start": "2025-03-18", "end": "2025-03-21"},
+            "train": {"start": ENTRY, "end": "2025-03-17"},
+            "validation": {"start": "2025-03-18", "end": "2025-03-21"},
         },
     }
     if paired:
@@ -306,9 +331,9 @@ def test_frozen_formula_and_dynamic_comparison_use_separate_native_accounts(mixe
     assert task["status"] == "succeeded", (task.get("error"), task.get("failure"))
     result = store.get("experiments", task["result"]["experiment_run_id"])
     assert len(result["shared_parameters"]["codes"]) == 100
-    assert len(result["rows"]) == (4 if paired else 5)
+    assert len(result["rows"]) == (4 if paired else 3)
     if not paired:
-        tests = [row for row in result["rows"] if row["period"] == "test"]
+        tests = [row for row in result["rows"] if row["period"] == "validation"]
         assert len(tests) == 1 and tests[0]["candidate_id"] == result["selection"]["candidate_id"]
     first_runs = {}
     for row in result["rows"]:
@@ -318,7 +343,7 @@ def test_frozen_formula_and_dynamic_comparison_use_separate_native_accounts(mixe
         assert row["metrics"]["total_return"] == pytest.approx(account["equity"][-1]["equity"] - 1)
         meta = store.get("factors", row["factor_run_id"], hydrate=False)["metadata"]
         assert meta["factor_definitions"][formula_key]["saved_formula"]["expression"] == FORMULA["expression"]
-        if row["period"] in ("development", "analysis") and row.get("sample", "independent") == "independent":
+        if row["period"] in ("train", "analysis") and row.get("sample", "independent") == "independent":
             first_runs[row["candidate_id"]] = row["backtest_run_id"]
         if row["candidate_id"] == "static":
             assert "allocation" not in account["metadata"]
@@ -326,8 +351,10 @@ def test_frozen_formula_and_dynamic_comparison_use_separate_native_accounts(mixe
         schedule = account["metadata"]["allocation"]["periods"]
         assert len(schedule) == row["trading_days"]
         assert all(0.30 <= d["weights"][formula_key] <= 0.65 for d in schedule)
-        if row["period"] == "test":
-            assert all(d["training_evidence_cutoff_at"][:10] < "2025-03-18" for d in schedule)
+        if row["period"] == "validation":
+            assert all(
+                d["training_evidence_cutoff_at"][:10] < d["signal_date"] < d["first_execution"] for d in schedule
+            )
         if paired and row["sample"] == "common":
             assert any(d["valid_signal_days"] >= 2 for d in schedule)
     assert len(set(first_runs.values())) == 2

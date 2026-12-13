@@ -210,7 +210,7 @@ export default function AlphaLabFactorAnalysis({
               ))}
             </ul>
             <Typography.Text type="secondary">
-              模型解读基于当前归档。留出期表现以 Qlib 的独立验证结果为准。
+              模型解读基于当前归档。验证期表现以单因子 Qlib 回测为准。
             </Typography.Text>
           </div>
         )}

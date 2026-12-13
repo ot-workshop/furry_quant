@@ -190,7 +190,7 @@ jobs:
         run: |
           uv sync --directory scripts/transformer_cpu --python 3.12.11 --frozen --no-dev
           scripts/transformer_cpu/.venv/bin/python -c "import torch; assert torch.__version__ == '2.7.1+cpu'"
-          uv run python -c "from finance_quant.application.alpha_search_model import transformer_binding; assert transformer_binding('cpu')"
+          uv run python scripts/check_conditioned_runtime.py
 
       - name: Check Python style, types and module boundaries
         run: |

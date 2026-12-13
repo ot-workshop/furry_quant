@@ -32,7 +32,7 @@ export const DRAFT_KEY = "finance-quant.research-draft.v2";
 export const INDUSTRY_LEVELS: IndustryLevel[] = ["L1", "L2", "L3"];
 const SUPPORTED_CODE = /^(60\d{4}\.SH|(00|30)\d{4}\.SZ)$/;
 export const SAVED_FORMULA_SCOPE =
-  "已保存公式可用于受管固定股票池快照。请关闭动态筛选后使用。";
+  "已保存公式可用于受管固定股票池快照，支持逐日筛选。";
 
 export interface FactorRow {
   /** Instance key: the factor name, or ``name_N`` for an additional window. */
@@ -290,7 +290,6 @@ export function canMixSavedFormulas(
 ): boolean {
   return (
     form.sourceMode === "snapshot" &&
-    !form.filtersEnabled &&
     Boolean(snapshotOf(options, form.snapshotId)) &&
     snapshotOf(options, form.snapshotId)?.fixed_pool !== false
   );

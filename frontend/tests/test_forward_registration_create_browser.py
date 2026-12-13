@@ -360,7 +360,7 @@ def test_create_form_local_validation(engine, tmp_path, browser, setup_registrat
         expect(page.get_by_text("1 只有效股票，1 项格式无效")).to_be_visible()
         page.get_by_label("固定股票池", exact=True).fill(" ".join(f"{code:06d}.SH" for code in range(51)))
         expect(page.get_by_text("51 只有效股票")).to_be_visible()
-        expect(page.get_by_label("固定股票池", exact=True)).to_have_attribute("aria-invalid", "true")
+        expect(page.get_by_label("固定股票池", exact=True)).to_have_attribute("aria-invalid", "false")
         assert_fits(page)
         assert seen == []
 

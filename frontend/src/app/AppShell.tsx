@@ -43,15 +43,7 @@ const NARROW_QUERY = "(max-width: 479px)";
 
 function menuItems(section: Section): MenuProps["items"] {
   const factorLink = (key: Section, label: string) => (
-    <a
-      href={TARGETS[key]}
-      aria-current={
-        section === key ||
-        (key === "factor-research" && section === "formula-generate")
-          ? "page"
-          : undefined
-      }
-    >
+    <a href={TARGETS[key]} aria-current={section === key ? "page" : undefined}>
       {label}
     </a>
   );
@@ -121,7 +113,6 @@ const TARGETS: Record<Section, string> = {
   formulas: paths.formulas(),
   "formula-help": paths.formulaHelp(),
   "formula-from-text": paths.formulaFromText(),
-  "formula-generate": paths.formulaGenerate(),
   "factor-research": paths.alphaWorkspace(),
   "forward-registrations": paths.forwardRegistrations(),
   tasks: paths.tasks(),

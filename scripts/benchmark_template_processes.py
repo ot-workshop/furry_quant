@@ -115,14 +115,14 @@ def _job(kind, fold_no, key, output, fault=None, *, inline_profile=None):
             stage.install(stack)
         stack.callback(setattr, stage, "scope", scope)
         if kind == "candidate":
-            pretest = market.loc[market.date.lt(fold["test"]["days"][0])]
+            train_market = market.loc[market.date.le(fold["train"]["days"][-1])]
             value = rolling._candidate_scores(
-                pretest,
+                train_market,
                 sessions,
                 instruments,
-                fold["validation"]["days"][-1],
+                fold["train"]["days"][-1],
                 versions[key],
-                set(fold["train"]["days"] + fold["validation"]["days"]),
+                set(fold["train"]["days"]),
             )
         else:
             value = RUN_FOLD(
@@ -233,7 +233,7 @@ class Benchmark:
         self.phases["selection_ns"] = perf_counter_ns() - start
         return result
 
-    def holdout(
+    def validation(
         self, identifier, index, plan, fold, winner, config, frozen, sessions, instruments, version, evidence, store
     ):
         if not self.winners:
@@ -248,12 +248,12 @@ class Benchmark:
             for number, chosen in enumerate(selected["folds"], 1):
                 if key := chosen["choice"]["winner"]:
                     part = self.workspace / "parts" / str(number)
-                    pending[number] = (self.pool.submit(_job, "holdout", number, key, part), ResultStore(part))
+                    pending[number] = (self.pool.submit(_job, "validation", number, key, part), ResultStore(part))
             for number, (future, result_store) in pending.items():
-                result, self.jobs[f"holdout-{number}"] = future.result()
+                result, self.jobs[f"validation-{number}"] = future.result()
                 publish_winner(store, result_store, result)
                 self.winners[number] = result
-            self.phases["holdout_batch_ns"] = perf_counter_ns() - start
+            self.phases["validation_batch_ns"] = perf_counter_ns() - start
         return self.winners[index]
 
 
@@ -287,7 +287,7 @@ def _once(data, workspace, workers, fault=None):
         run_start = perf_counter_ns()
         bench.pool = bench.executor(stack, identifier, store, stage)
         stack.enter_context(patch.object(rolling, "_select", bench.select))
-        stack.enter_context(patch.object(rolling, "_test_fold", bench.holdout))
+        stack.enter_context(patch.object(rolling, "_test_fold", bench.validation))
         result = rolling.run_rolling(identifier, store=store, data_root=data)
         bench.phases["rolling_run_ns"] = perf_counter_ns() - run_start
     elapsed = perf_counter_ns() - start

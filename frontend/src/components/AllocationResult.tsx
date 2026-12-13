@@ -16,7 +16,7 @@ export function AllocationResult({ data }: { data: AllocationResultData }) {
       extra={
         <Tag color="blue">
           {clock}调权 · {periods.length} 期 ·{" "}
-          {policy.holdout_start ? "严格留出" : "滚动回放"}
+          {policy.holdout_start ? "限定证据日期" : "滚动回放"}
         </Tag>
       }
     >
@@ -26,7 +26,7 @@ export function AllocationResult({ data }: { data: AllocationResultData }) {
           {policy.holdout_start
             ? "仅使用 " +
               policy.holdout_start +
-              " 之前已兑现的收益，留出期内按既定目标逐步调权。"
+              " 之前已兑现的收益，后续按既定规则调权。"
             : "仅使用调权时已兑现的收益。"}
           单次最多变动 {+(policy.rules.maximum_change * 100).toFixed(2)}{" "}
           个百分点。

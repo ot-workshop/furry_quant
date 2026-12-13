@@ -99,16 +99,6 @@ const portfolioFields: NumberSpec[] = [
   ["transfer_fee_rate", "过户费率", 0.00001],
   ["impact_cost", "冲击成本率", 0.0001],
 ];
-export const weightFields: NumberSpec[] = [
-  ["window_sessions", "回看交易日"],
-  ["minimum_common_days", "最少有效日期"],
-  ["minimum_common_stocks", "最少共同股票"],
-  ["half_life", "衰减半衰期"],
-  ["static_share", "静态先验占比", 0.05],
-  ["smoothing", "沿用上期权重比例", 0.05],
-  ["maximum_weight", "单因子权重上限", 0.05],
-  ["maximum_change", "单次调权上限", 0.05],
-];
 
 export function NumericFields({
   path,
@@ -306,7 +296,7 @@ export function TrainingFields({
     <>
       <Section
         title="数据与研究区间"
-        description="训练段更新权重并冻结公式，验证段测试冻结名单，留出期评估组合。"
+        description="更换快照后按可用交易日预填约 8∶2 的训练与验证区间，可手动调整。只验证冻结名单，失败不补位。"
       >
         <Form.Item name="name" label="模型名称" rules={[{ required: true }]}>
           <Input autoComplete="off" />
@@ -325,6 +315,11 @@ export function TrainingFields({
                 (item) => item.id === value,
               );
               form.setFieldValue(["data", "codes"], []);
+              form.setFieldValue(["data", "financial_version"], null);
+              form.setFieldValue(
+                "periods",
+                snapshot?.periods ?? { train: ["", ""], validation: ["", ""] },
+              );
               if (snapshot?.fields) {
                 const current: string[] =
                   form.getFieldValue(["data", "fields"]) ?? [];
@@ -395,11 +390,11 @@ export function TrainingFields({
             }))}
           />
         </Form.Item>
-        {(["train", "validation", "holdout"] as const).map((key, index) => (
+        {(["train", "validation"] as const).map((key, index) => (
           <DatePair
             key={key}
             path={["periods", key]}
-            name={["训练期", "验证期", "留出期"][index]}
+            name={["训练期", "验证期"][index]}
             disabled={locked}
           />
         ))}
@@ -569,7 +564,14 @@ export function TrainingFields({
                   apply={(items) =>
                     form.setFieldValue(
                       "seed_formulas",
-                      items.map(seedLine).join("\n"),
+                      [
+                        ...seedsFromText(
+                          form.getFieldValue("seed_formulas") ?? "",
+                        ),
+                        ...items,
+                      ]
+                        .map(seedLine)
+                        .join("\n"),
                     )
                   }
                 />

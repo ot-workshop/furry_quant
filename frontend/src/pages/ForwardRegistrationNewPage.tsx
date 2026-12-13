@@ -21,7 +21,7 @@ import { useForwardRegistrationSubmission } from "../hooks/useForwardRegistratio
 import "./forwardRegistration.css";
 import "./forwardRegistrationCreate.css";
 
-const STOCK_LIMIT = 50;
+const PREVIEW_SIZE = 50;
 const STOCK_CODE = /^[0-9]{6}\.(?:SH|SZ|BJ)$/;
 
 type FieldName =
@@ -163,13 +163,8 @@ export default function ForwardRegistrationNewPage() {
   ) {
     issues.signal = "请输入有效的信号日。";
   }
-  if (
-    duplicateCount ||
-    invalidCount ||
-    unique.length < 2 ||
-    unique.length > STOCK_LIMIT
-  ) {
-    issues.pool = "请输入 2–50 只有效且不重复的 A 股代码。";
+  if (duplicateCount || invalidCount || unique.length < 2) {
+    issues.pool = "请输入至少 2 只有效且不重复的 A 股代码。";
   }
   if (
     !/^\d+$/.test(topK) ||
@@ -477,7 +472,7 @@ export default function ForwardRegistrationNewPage() {
                 field="pool"
                 label="固定股票池"
                 problem={problem("pool")}
-                hint="粘贴 2–50 只 A 股代码，例如 600000.SH、000001.SZ。空格、逗号和换行均可分隔。"
+                hint="粘贴 至少 2 只 A 股代码，例如 600000.SH、000001.SZ。空格、逗号和换行均可分隔。"
               >
                 {(props) => (
                   <Input.TextArea
@@ -496,7 +491,7 @@ export default function ForwardRegistrationNewPage() {
               </p>
               {entries.length > 0 && (
                 <ul className="forward-stock-list" aria-label="已输入股票代码">
-                  {entries.slice(0, STOCK_LIMIT + 1).map((code, index) => (
+                  {entries.slice(0, PREVIEW_SIZE + 1).map((code, index) => (
                     <li key={index}>
                       <button
                         type="button"
@@ -509,7 +504,7 @@ export default function ForwardRegistrationNewPage() {
                   ))}
                 </ul>
               )}
-              {entries.length > STOCK_LIMIT + 1 && (
+              {entries.length > PREVIEW_SIZE + 1 && (
                 <p>其余代码可在输入框内编辑。</p>
               )}
             </div>

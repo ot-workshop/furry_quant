@@ -8,7 +8,7 @@ import type {
 } from "./research";
 import { API_BASE, request } from "./http";
 
-export type ExperimentPeriodName = "development" | "validation" | "test";
+export type ExperimentPeriodName = "train" | "validation";
 
 export interface ExperimentMetadata {
   factor_selection?: FactorSelection;

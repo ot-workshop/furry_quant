@@ -64,10 +64,7 @@ export interface FactorSelection {
 export interface SelectionDraft {
   research: ResearchRequest;
   candidates: ExperimentCandidateInput[];
-  periods: Record<
-    "development" | "validation" | "test",
-    { start: string; end: string }
-  >;
+  periods: Record<"train" | "validation", { start: string; end: string }>;
   reference: SelectionReference;
   selection: FactorSelection;
   warnings: string[];

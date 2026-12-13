@@ -6,12 +6,10 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from finance_quant.configuration import BacktestConfig
-from finance_quant.research.allocation import allocation_config
 from finance_quant.research.performance import RISK_FREE_RATE
 
 RESELECT = "conditioned_alpha_reselect"
 TRAIN = "conditioned_alpha_training"
-PORTFOLIO = "conditioned_alpha_portfolio"
 VALIDATION = "conditioned_alpha_validation"
 UPSTREAM = "imbue-bit/AlphaGPT@d851f2221dcaf4d53a707344f68ae6801e3e5af5"
 PROFILE = "imbue-daily-financial-v1"
@@ -107,13 +105,12 @@ class Selection(Settings):
 class Periods(Settings):
     train: tuple[date, date]
     validation: tuple[date, date]
-    holdout: tuple[date, date]
 
     @model_validator(mode="after")
     def ordered(self):
-        flattened = (*self.train, *self.validation, *self.holdout)
+        flattened = (*self.train, *self.validation)
         if any(a >= b for a, b in zip(flattened, flattened[1:], strict=False)):
-            raise ValueError("训练、验证、留出期须依次排列且互不重叠")
+            raise ValueError("训练期和验证期须依次排列且互不重叠")
         return self
 
 
@@ -151,10 +148,9 @@ class Backtest(Settings):
         return BacktestConfig(start=str(start), end=str(end), **self.model_dump())
 
 
-class Plan(Settings):
+class PlanDefaults(Settings):
     name: str = Field("日线＋基本面 · 三目标联合", min_length=1, max_length=100)
     data: Data
-    periods: Periods
     architecture: Architecture = Field(default_factory=Architecture)
     training: Training = Field(default_factory=Training)
     reward: Reward = Field(default_factory=Reward)
@@ -163,59 +159,13 @@ class Plan(Settings):
     parent: str | None = None
     seeds: list[str] = Field(default_factory=list)
 
+
+class Plan(PlanDefaults):
+    periods: Periods
+
     @model_validator(mode="after")
     def accounting(self):
         self.backtest.configured(*self.periods.train)
-        return self
-
-
-class Portfolio(Settings):
-    model_id: str
-    candidate_ids: list[str] = Field(min_length=2)
-    backtest: Backtest
-    dates: tuple[date, date]
-    weight_start: date | None = None
-    holding_sessions: int = Field(default=1, ge=1, le=252, strict=True)
-    evidence_policy: Literal["pre_holdout", "rolling"] = "pre_holdout"
-    variants: list[Literal["fixed", "daily", "monthly", "weekly"]] = Field(
-        default_factory=lambda: ["fixed", "monthly", "weekly"], min_length=1
-    )
-    limits: dict[str, dict] = Field(default_factory=dict)
-    rules: dict[str, float | int] = Field(default_factory=dict)
-    weights: dict[str, float] = Field(default_factory=dict)
-
-    def allocation_policy(self, static):
-        # Preserve the legacy AlphaLab default cap for existing requests.
-        return allocation_config(
-            {
-                "rules": {"maximum_weight": None, **self.rules},
-                "limits": self.limits,
-                "holding_sessions": self.holding_sessions,
-            },
-            static,
-            self.dates[0].isoformat(),
-            self.dates[1].isoformat(),
-        )
-
-    @model_validator(mode="after")
-    def valid(self):
-        if self.dates[0] >= self.dates[1] or len(set(self.candidate_ids)) != len(self.candidate_ids):
-            raise ValueError("组合日期或候选列表无效")
-        if self.weight_start is not None and self.weight_start > self.dates[0]:
-            raise ValueError("调权历史起点须早于或等于回测开始")
-        if len(set(self.variants)) != len(self.variants):
-            raise ValueError("调权方式须去重")
-        if self.weights and (
-            set(self.weights) != set(self.candidate_ids)
-            or any(v < 0 for v in self.weights.values())
-            or abs(sum(self.weights.values()) - 1) > 1e-8
-        ):
-            raise ValueError("初始权重须覆盖所有因子，合计为 100%")
-        static = self.weights or dict.fromkeys(self.candidate_ids, 1 / len(self.candidate_ids))
-        self.allocation_policy(static)
-        if any("frequency" in entry for entry in self.limits.values()) and len(set(self.variants) - {"fixed"}) != 1:
-            raise ValueError("逐因子周期只适用于一个动态方案，可同时勾选固定权重")
-        self.backtest.configured(*self.dates)
         return self
 
 

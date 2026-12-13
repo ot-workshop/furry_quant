@@ -18,7 +18,7 @@ REPORT = {
     "explanation": "按过去五日均价给股票打分，高分偏向价格水平较高的股票。",
     "feasibility": "已有收盘价可计算，需要四个交易日预热。验证期样本仍需独立检验。",
     "risks": ["价格水平筛选可能把股票名义价格当作趋势。"],
-    "checks": ["比较价格水平中性化前后的留出期 Rank IC。"],
+    "checks": ["比较价格水平中性化前后的验证期 Rank IC。"],
 }
 
 
@@ -30,18 +30,25 @@ def fixture_client(tmp_path, inference=None):
             "periods": {
                 "train": ["2020-01-03", "2024-12-31"],
                 "validation": ["2025-01-07", "2026-01-05"],
-                "holdout": ["2026-01-09", "2026-10-30"],
             },
         }
     )
     path = folder(service.runs_root, "joint-model")
     expression = "rolling_mean(close, 5)"
     identifier = version_for(expression, plan.data.fields).id
-    write(path / "model.json", {"plan": plan.model_dump(mode="json"), "credential_fixture": "not-evidence"})
+    write(
+        path / "model.json",
+        {
+            "plan": plan.model_dump(mode="json"),
+            "selection_policy": "train-only-v1",
+            "selected_ids": [identifier],
+            "credential_fixture": "not-evidence",
+        },
+    )
     with create_archive(path / "candidates.sqlite3") as db:
         db.execute(
             "INSERT INTO candidates (formula_id, expression, sample_count, training_rank_ic, validation_rank_ic, "
-            "validation_net, selected_goal) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "validation_net, selected_goal, selection_net) VALUES (?, ?, ?, ?, ?, ?, ?,0.11)",
             (identifier, expression, 2, 0.02, 0.03, 0.123, "sharpe"),
         )
     app = make_app(service.runs_root, service=service, formula_inference=inference)
