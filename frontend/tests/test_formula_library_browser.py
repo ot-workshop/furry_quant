@@ -36,6 +36,20 @@ def button(page, name):
     return page.get_by_role("button", name=name, exact=True)
 
 
+def first_revision_option(page, mobile):
+    version = page.get_by_role("combobox", name="保存版本")
+    if mobile:
+        activate(page, page.locator(".formula-select").filter(has=version), mobile)
+    else:
+        version.click()
+    expect(version).to_have_attribute("aria-expanded", "true")
+    old = page.get_by_role("option", name="第 1 版", exact=True)
+    expect(old).to_be_visible()
+    expect(old).to_have_attribute("aria-selected", "false")
+    # Resolve the touch target at tap time, after the popup has settled.
+    return old
+
+
 def fit(page):
     geometry = page.evaluate("""() => {
         const {clientWidth, scrollWidth} = document.documentElement;
@@ -241,15 +255,9 @@ def test_formula_library_primary_paths(engine, library, tmp_path, browser, width
         versions = client.get(f"{URL}/{entry}").json()["versions"]
         assert [version["revision"] for version in versions] == [2, 1]
         assert versions[0]["formula_id"] != versions[1]["formula_id"]
-        version = page.get_by_role("combobox", name="保存版本")
-        version.click()
-        old_version = page.get_by_role("option", name="第 1 版", exact=True)
+        old_version = first_revision_option(page, mobile)
         if mobile:
-            old_version.scroll_into_view_if_needed()
-            bounds = old_version.bounding_box()
-            assert bounds
-            # Selection can synchronously replace the editor and detach this option.
-            page.touchscreen.tap(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2)
+            old_version.tap()
         else:
             old_version.click()
         expect(page).to_have_url(saved_url + "?revision=1")
@@ -311,13 +319,20 @@ def test_formula_library_primary_paths(engine, library, tmp_path, browser, width
         assert errors == []
 
 
-def test_formula_switch_while_edited_history_is_pending(engine, library, tmp_path, browser):
+@pytest.mark.parametrize("width", (1440, 390))
+def test_formula_switch_while_edited_history_is_pending(engine, library, tmp_path, browser, width):
+    mobile = width == 390
     client, *_ = library
     original = ready(post(client, "", ORIGINAL, "before-delayed-history"), 201)
     identifier = original["id"]
     with (
         serve(engine, tmp_path, data_root=tmp_path / "data") as origin,
-        browser.new_context(viewport={"width": 1440, "height": 900}, reduced_motion="reduce") as context,
+        browser.new_context(
+            viewport={"width": width, "height": 800 if mobile else 900},
+            is_mobile=mobile,
+            has_touch=mobile,
+            reduced_motion="reduce",
+        ) as context,
     ):
         page = context.new_page()
         page.set_default_timeout(8000)
@@ -331,19 +346,20 @@ def test_formula_switch_while_edited_history_is_pending(engine, library, tmp_pat
         page.route(history_url, lambda route: pending.append(route), times=1)
         expression.fill("rolling_mean(close, 2)")
         with page.expect_request(history_url):
-            button(page, "保存修改").click()
+            activate(page, button(page, "保存修改"), mobile)
         expect(page.locator(".formula-list").get_by_text("第 2 版", exact=True)).to_be_visible()
         expect(page.locator(".formula-version-row").get_by_text("第 2 版", exact=True)).to_be_visible()
         expect(button(page, "保存修改")).to_be_disabled()
-        page.get_by_role("combobox", name="保存版本").click()
-        old = page.get_by_role("option", name="第 1 版", exact=True)
-        expect(old).to_have_attribute("aria-selected", "false")
+        old = first_revision_option(page, mobile)
         with page.expect_response(history_url) as history:
             pending.pop().continue_()
         versions = history.value.json()["versions"]
         assert [row["revision"] for row in versions] == [2, 1]
         assert versions[0]["formula_id"] != original["formula_id"]
-        old.click()
+        if mobile:
+            old.tap()
+        else:
+            old.click()
         expect(page).to_have_url(saved_url + "?revision=1")
         expect(expression).to_have_value(ORIGINAL["expression"])
         expect(button(page, "保存修改")).to_have_count(0)
