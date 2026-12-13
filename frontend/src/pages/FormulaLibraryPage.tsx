@@ -17,6 +17,7 @@ import {
 } from "antd";
 import {
   expressionText,
+  formulaOrigin,
   formulaApi,
   type FormulaOrigin,
   type SavedFormula,
@@ -439,13 +440,46 @@ function FormulaEditor({
                   label: `第 ${version.revision} 版${version.removed ? "（已删除）" : ""}`,
                 }))}
               />
-              <span className="formula-muted">
-                {entry.template_source
-                  ? "自动生成候选"
-                  : entry.source === "model"
-                    ? "模型草稿"
-                    : "手写"}
-              </span>
+              <span className="formula-muted">{formulaOrigin(entry)}</span>
+            </div>
+          ) : null}
+          {entry && (entry.training_source || entry.discoveries?.length) ? (
+            <div className="formula-muted">
+              <strong>发现来源</strong>
+              {[entry, ...(entry.discoveries ?? [])].map((discovery, index) => {
+                const origin = discovery.training_source;
+                return (
+                  <div key={index}>
+                    {origin ? (
+                      <AppLink
+                        to={paths.alphaCandidates(
+                          origin.model_id,
+                          entry.formula_id,
+                        )}
+                      >
+                        {origin.selected_goal ? "训练入选" : "探索候选"} ·{" "}
+                        {origin.model_id}
+                      </AppLink>
+                    ) : discovery.source === "model" ? (
+                      "大模型草稿"
+                    ) : discovery.source === "template" ? (
+                      "模板候选"
+                    ) : (
+                      "手写公式"
+                    )}
+                    {origin &&
+                      origin.training_model_id &&
+                      origin.training_model_id !== origin.model_id && (
+                        <AppLink
+                          to={paths.alphaLabTraining(origin.training_model_id)}
+                        >
+                          {" "}
+                          · 来源模型 {origin.training_model_id}
+                        </AppLink>
+                      )}
+                  </div>
+                );
+              })}
             </div>
           ) : null}
           {entry?.template_source ? (

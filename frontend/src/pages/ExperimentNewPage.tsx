@@ -327,15 +327,7 @@ function ExperimentForm({
                   allocation: options.allocation,
                 },
               ]
-            : [
-                candidate(
-                  1,
-                  ["momentum"],
-                  definitions,
-                  coverage,
-                  hasFinancialVersion,
-                ),
-              ]),
+            : []),
         ]
       : seed
         ? seed.candidates.map((item) => ({
@@ -360,7 +352,11 @@ function ExperimentForm({
           ],
   );
   const serial = useRef(candidates.length);
-  const [splits, setSplits] = useState<{ validation: string }>({
+  const [splits, setSplits] = useState<{
+    validation: string;
+    trainEnd?: string;
+  }>({
+    trainEnd: training?.trainEnd ?? seed?.periods.train.end,
     validation: training?.validation ?? seed?.periods.validation.start ?? "",
   });
   const submission = useExperimentSubmission(
@@ -407,7 +403,7 @@ function ExperimentForm({
               type="info"
               showIcon
               title="探索性比较 · 按训练段选优，验证段只测试入选方案"
-              description="比较的训练段截至验证开始前一交易日，包含原计划两段之间的空档。请核对日期和调权规则。"
+              description="沿用模型的训练与验证区间、交易费用和无风险利率，区间间隔不计入选优。初始等权，按 1 日收益评估，分组与最小截面沿用研究默认值。"
             />
           )}
           {seed ? (
@@ -455,7 +451,7 @@ function ExperimentForm({
                     ...current,
                     candidate(
                       index,
-                      ["momentum"],
+                      training ? [] : ["momentum"],
                       definitions,
                       coverage,
                       hasFinancialVersion,
@@ -468,6 +464,32 @@ function ExperimentForm({
             }
           >
             <Flex vertical gap={16}>
+              {training && candidates.length === 1 && (
+                <Alert
+                  type="info"
+                  showIcon
+                  title="请自行添加第二个方案，或复制已有方案后修改因子和权重。"
+                  action={
+                    <Button
+                      onClick={() => {
+                        const index = serial.current++;
+                        setCandidates((current) => [
+                          ...current,
+                          candidate(
+                            index,
+                            ["momentum"],
+                            definitions,
+                            coverage,
+                            hasFinancialVersion,
+                          ),
+                        ]);
+                      }}
+                    >
+                      添加动量对照
+                    </Button>
+                  }
+                />
+              )}
               {candidates.map((item, index) => (
                 <ConfigProvider
                   key={item.id}

@@ -25,6 +25,20 @@ export function EvaluationSection({
             <Form layout="vertical">
               <div className="grid-3">
                 <Form.Item
+                  label="年化无风险利率"
+                  tooltip="用于夏普比率计算，不改变账户净值。"
+                >
+                  <InputNumber
+                    aria-label="年化无风险利率"
+                    min={0}
+                    max={99.9999}
+                    step={0.1}
+                    suffix="%"
+                    value={form.riskFreeRate}
+                    onChange={(v) => update({ riskFreeRate: v ?? 0 })}
+                  />
+                </Form.Item>
+                <Form.Item
                   label="评估持有期（交易日）"
                   tooltip="只用于计算 IC 与分组收益，不影响回测"
                 >

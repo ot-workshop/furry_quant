@@ -1,3 +1,4 @@
+import type { ResearchBacktest } from "./research";
 import { newIdempotencyKey, query, request } from "./http";
 
 export type LabGoal = "sharpe" | "volatility" | "drawdown";
@@ -9,23 +10,10 @@ export type LabLayer = {
   dropout: number;
 };
 export type LabDates = [string, string];
-export type LabBacktest = {
-  initial_cash: number;
-  topk: number;
-  n_drop: number;
-  risk_degree: number;
-  open_cost: number;
-  close_cost: number;
-  min_cost: number;
-  rebalance_frequency: "daily" | "weekly" | "monthly";
-  cost_mode: "legacy" | "itemized";
-  commission_rate: number;
-  tax_mode: "historical" | "fixed";
-  stamp_tax_rate: number;
-  transfer_fee_rate: number;
-  impact_cost: number;
-  benchmark?: string | null;
-};
+export type LabBacktest = Required<
+  Omit<ResearchBacktest, "start" | "end" | "risk_free_rate" | "benchmark">
+> &
+  Pick<ResearchBacktest, "benchmark">;
 export type LabPlan = {
   name: string;
   data: {

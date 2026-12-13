@@ -31,7 +31,7 @@ from finance_quant.task_contracts import (
 from .backtest_lifecycle import require_active_backtests
 from .backtest_purge import record_purge_failure
 from .database import check_schema, make_engine
-from .schema import forward_attempt
+from .schema import forward_attempt, research_run
 from .schema import research_task as task
 
 WORKER_LOCK = 663420119
@@ -151,6 +151,29 @@ class PgTaskStore:
                     else None
                 )
         return items
+
+    def account_origins(self, run_id: str):
+        """Return only completed tasks with a proven direct or experiment-row link to this account."""
+        columns = (task.c.id, task.c.request, task.c.execution)
+        done = (_current_workflows(), task.c.status == "succeeded")
+        single = select(*columns).where(
+            *done, task.c.kind == "research", task.c.result["backtest_run_id"].astext == run_id
+        )
+        runs = research_run.c
+        paired = (
+            select(*columns, runs.payload["rows"].label("accounts"))
+            .select_from(task.join(research_run, task.c.result["experiment_run_id"].astext == runs.id))
+            .where(
+                *done,
+                task.c.kind == "experiment",
+                runs.category == "experiments",
+                runs.payload["rows"].contains([{"backtest_run_id": run_id}]),
+            )
+        )
+        with self.engine.connect() as connection:
+            direct = list(connection.execute(single.order_by(task.c.id)).mappings())
+            comparisons = list(connection.execute(paired.order_by(task.c.id)).mappings())
+        return direct, comparisons
 
     def get(self, identifier, *, private=False, connection=None):
         if not isinstance(identifier, str) or not TASK_ID_PATTERN.fullmatch(identifier):

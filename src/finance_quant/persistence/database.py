@@ -8,7 +8,7 @@ from functools import lru_cache
 from sqlalchemy import URL, create_engine, text
 from sqlalchemy.engine import Engine
 
-SCHEMA_REVISION = "0006_alpha_sessions"
+SCHEMA_REVISION = "0007_formula_discovery"
 
 
 def database_url(environment=None):

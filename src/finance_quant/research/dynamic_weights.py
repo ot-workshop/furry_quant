@@ -18,6 +18,7 @@ from finance_quant.research.registry import FACTOR_DIRECTIONS
 from finance_quant.research.rolling_maturity import PRICE_ONLY, aware
 from finance_quant.research.weight_evidence import MIN_IC_STD, clock, label_receipt
 
+MIN_DYNAMIC_FACTORS = 2
 RULE_VERSION = "monthly-weights-v2"
 AVAILABILITY_POLICY = "synthetic-session-clock-v1"
 
@@ -63,7 +64,7 @@ class WeightRules:
         if not isinstance(value, dict) or value.keys() - {field.name for field in fields(cls)}:
             raise ValueError("动态权重规则包含未知参数")
         count = len(static)
-        if count < 2:
+        if count < MIN_DYNAMIC_FACTORS:
             raise ValueError("动态权重至少选择两个因子")
         supplied = value.get("maximum_weight")
         maximum = (0.7 if count == 2 else 0.35) if supplied is None else supplied

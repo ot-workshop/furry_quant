@@ -198,6 +198,12 @@ def test_real_search_preview_save_and_restore(empty_databases, workdir, monkeypa
     assert ready(post(client, "", save, "save"), 201) == saved
     assert post(client, "", {**save, "name": "new intent"}, "save").status_code == 409
 
+    duplicate = {"name": "rediscovered", "expression": "(close)", "source": "model"}
+    assert ready(post(client, "", duplicate, "rediscovery"), 201) == edited
+    versions_before = ready(client.get(FORMULAS + path))["versions"]
+    assert versions_before[0]["discoveries"][0]["source"] == "model"
+    assert versions_before[1:] == [renamed, saved]
+
     backup_dir = tmp_path / "b"
     archived = backup.create(backup_dir, root=root, engine=engine)
     assert "data/formula-search/" + SAMPLE_ID + "/availability.json" in archived["files"]
@@ -208,7 +214,8 @@ def test_real_search_preview_save_and_restore(empty_databases, workdir, monkeypa
     restored_client, restored_runs, restored_data = service(monkeypatch, restored, restore_engine)
     assert task_detail(restored_client, search) == completed
     assert task_detail(restored_client, preview) == preview_done
-    assert ready(restored_client.get(FORMULAS + path))["versions"] == [edited, renamed, saved]
+    assert ready(restored_client.get(FORMULAS + path))["versions"] == versions_before
+    assert ready(post(restored_client, "", duplicate, "rediscovery"), 201) == edited
     again = ready(post(restored_client, "/preview", source_ref, "after-restore"), 202)
     drain(restore_engine, restored, restored_runs, restored_data)
     assert task_detail(restored_client, again)["result"] == preview_done["result"]

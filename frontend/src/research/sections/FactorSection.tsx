@@ -15,7 +15,11 @@ import {
   Typography,
 } from "antd";
 import { CopyOutlined, DeleteOutlined } from "@ant-design/icons";
-import { expressionText, type SavedFormula } from "../../api/formulas";
+import {
+  expressionText,
+  formulaOrigin,
+  type SavedFormula,
+} from "../../api/formulas";
 import type { ResearchOptions } from "../../api/research";
 import { FactorDataHint } from "../../components/FactorDataHint";
 import { FactorMissingPolicy } from "../../components/FactorMissingPolicy";
@@ -31,7 +35,7 @@ import {
   removeFactorInstance,
   requiresFinancialVersion,
   savedFormulaRow,
-  SAVED_FORMULA_SCOPE,
+  poolCapabilities,
   weightTotal,
   type FormState,
 } from "../form";
@@ -376,7 +380,7 @@ export function FactorSection({
               </Typography.Text>
               {!canUseSaved ? (
                 <Typography.Text type="secondary">
-                  {SAVED_FORMULA_SCOPE}
+                  {poolCapabilities(form, options).saved_formulas}
                 </Typography.Text>
               ) : formulaCatalog.error ? (
                 <Alert
@@ -412,8 +416,10 @@ export function FactorSection({
               const entry = row.savedFormula!;
               const label = `${entry.name} · 第 ${entry.revision} 版`;
               const active = currentFormulas.some(
-                ({ id, revision }) =>
-                  id === entry.id && revision === entry.revision,
+                ({ id, revision, formula_id }) =>
+                  id === entry.id &&
+                  revision === entry.revision &&
+                  formula_id === entry.formula_id,
               );
               return (
                 <div className="factor-row" key={row.key}>
@@ -422,11 +428,7 @@ export function FactorSection({
                       <Typography.Text strong>{label}</Typography.Text>
                       <div>
                         <Typography.Text type="secondary">
-                          {entry.source === "model"
-                            ? "模型草稿"
-                            : entry.source === "template"
-                              ? "自动生成候选"
-                              : "手写"}
+                          {formulaOrigin(entry)}
                           {" · "}预热 {entry.lookback} 个交易日
                         </Typography.Text>
                       </div>

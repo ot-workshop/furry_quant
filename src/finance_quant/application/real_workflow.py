@@ -315,15 +315,18 @@ def run_configured(
     formula_source: dict | None = None,
     on_progress=None,
     scoring_universe=None,
-    risk_free_rate: float = RISK_FREE_RATE,
+    risk_free_rate: float | None = None,
 ) -> dict:
     """A config must match the frozen data selection, including the scoring universe."""
 
     load_configured_snapshot(config, frozen_snapshot=frozen_snapshot)
+    settings = asdict(config.backtest)
+    if risk_free_rate is not None:
+        settings["risk_free_rate"] = risk_free_rate
     return run_real(
         config.data.root,
         config.runs_dir,
-        **asdict(config.backtest),
+        **settings,
         factor_config=config.factors,
         allocation=allocation_binding(config),
         neutralization=config.neutralization,
@@ -334,5 +337,4 @@ def run_configured(
         coverage_for=config.backtest if config.allocation else None,
         on_progress=on_progress,
         scoring_universe=scoring_universe,
-        risk_free_rate=risk_free_rate,
     )

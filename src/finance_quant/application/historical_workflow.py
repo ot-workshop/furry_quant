@@ -30,6 +30,7 @@ from finance_quant.research.fundamentals import financial_provenance, fundamenta
 from finance_quant.research.industry_exposure import attach_industry_exposure
 from finance_quant.research.market_factors import market_factors
 from finance_quant.research.neutralization import industry_context, parse_neutralization
+from finance_quant.research.performance import apply_reporting_rate
 from finance_quant.research.registry import EvaluationConfig, FactorConfig, FactorSpec
 from finance_quant.research.report import evaluation_markdown
 from finance_quant.research.universe import UniverseFilters, parse_filters
@@ -253,6 +254,7 @@ def run_historical_research(
             benchmark=to_qlib(meta.get("benchmark", "000300.SH")),
             **{key: getattr(backtest, key) for key in EXECUTION_FIELDS},
         )
+        result = apply_reporting_rate(result, backtest.risk_free_rate)
         if allocation:
             result["metadata"]["allocation"] = account_allocation(factors["metadata"]["allocation"], backtest.start)
         result["summary"].update(id=run_id, name="沪深300历史成分股动态回测", is_synthetic=source["is_synthetic"])

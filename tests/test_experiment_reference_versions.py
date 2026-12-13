@@ -100,6 +100,18 @@ def test_reference_versions_survive_a_newer_publish(workspace_ref, industry_pres
             assert provenance.get("financial_version") == financial
 
 
+def test_explicit_financial_version_must_match_before_experiment_admission(workspace_ref):
+    service, client, document = workspace_ref
+    financial, _ = publish_a(service)
+    document["financial_version"] = financial
+    first = submit(client, document)
+    assert first.status_code == 202, first.text
+    publish_b(service)
+    assert submit(client, document).json()["id"] == first.json()["id"]
+    rejected = submit(client, document, "stale-displayed-financials")
+    assert rejected.status_code == 409 and rejected.json()["code"] == "financial_version_changed"
+
+
 def test_missing_financial_version_is_not_filled_by_later_publish(workspace_ref):
     service, client, document = workspace_ref
     document["plan"]["candidates"][0]["factors"][0]["missing_policy"] = "exclude"

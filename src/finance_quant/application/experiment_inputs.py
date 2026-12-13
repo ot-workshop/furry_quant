@@ -51,8 +51,8 @@ def period_decisions(config, plan, calendar):
         left, right = sessions.get_loc(start), sessions.get_loc(end)
         if left == 0:
             raise ValueError("训练区间开始前至少需要一个交易日用于生成首个信号")
-        if previous_index is not None and left != previous_index + 1:
-            raise ValueError("训练、验证区间须首尾相接，中间不能留出交易日")
+        if previous_index is not None and left <= previous_index:
+            raise ValueError("训练和验证区间不得重叠")
         previous_index = right
         days = list(sessions[left - 1 : right].strftime("%Y-%m-%d"))
         if len(days) <= max(config.evaluation.horizons):

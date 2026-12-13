@@ -274,6 +274,42 @@ def pointwise(operator, left, right=None):
     raise ValueError(f"Unsupported daily operator: {operator}")
 
 
+def require_variable_expression(expression: Expression) -> None:
+    """Reject provably constant signals; cross-sectional validity still needs actual observations."""
+
+    def fixed(node):
+        op, args = node.operator, node.args
+        if op == "field":
+            return None
+        if op == "number":
+            return float(node.value)
+        values = [fixed(arg) for arg in args]
+        if op == "div" and values[1] == 0:
+            raise ValueError("公式分母恒为零")
+        if op == "add" and any(
+            arg.operator == "neg" and arg.args[0] == args[1 - index] for index, arg in enumerate(args)
+        ):
+            return 0.0
+        if op in ("sub", "div") and args[0] == args[1]:
+            return 0.0 if op == "sub" else 1.0
+        if (op in ("mul", "div") and values[0] == 0) or (op == "mul" and values[1] == 0):
+            return 0.0
+        if None in values:
+            return None
+        if op in WINDOW_MINIMUM:
+            if op == "rolling_std":
+                return 0.0
+            return values[0] * node.value if op == "rolling_sum" else values[0]
+        with np.errstate(all="ignore"):
+            value = float(pointwise(op, *values))
+        if not math.isfinite(value):
+            raise ValueError("公式包含无效常数运算")
+        return value
+
+    if fixed(expression) is not None:
+        raise ValueError("常数公式无法对股票排序，请使用会变化的字段或表达式")
+
+
 def evaluate_expression(frame: pd.DataFrame, expression: Expression) -> tuple[pd.Series, pd.Series]:
     """Evaluate ordered, contiguous stock sessions and retain one reason per missing result."""
     instrument = frame["instrument"]

@@ -21,6 +21,8 @@ from finance_quant.application.research_requests import (
     pin_financials_for,
     request_config,
     snapshot_registry,
+    validate_allocation_scope,
+    validate_expression_fields,
     validate_request,
 )
 from finance_quant.application.selection_experiments import (
@@ -100,20 +102,17 @@ def validate_experiment_document(document: dict, *, bound_factors=None):
     _fields(
         document,
         ("name", "data", "backtest", "plan", "evaluation"),
-        ("neutralization", "financial_policy", "factor_selection"),
+        ("neutralization", "financial_policy", "factor_selection", "financial_version"),
         label="实验",
     )
     _fields(document["backtest"], (), SHARED_BACKTEST_FIELDS, label="共用回测参数")
     plan = _plan(document, bound_factors=bound_factors)
     data = document.get("data")
     if isinstance(data, dict):
-        fixed = data.get("mode") == "snapshot" and "filters" not in data
         for candidate in plan.candidates:
             policy = candidate.allocation or {}
-            if not fixed and (
-                "weight_start" in policy or policy.get("holdout_start", plan.periods[0].start) < plan.periods[0].start
-            ):
-                raise ValueError("提前调权或提前冻结证据需要未筛选的固定股票池")
+            if data.get("mode"):
+                validate_allocation_scope(data, policy, plan.periods[0].start)
             if document.get("factor_selection") and candidate.id == "milp" and policy:
                 raise ValueError("来源筛选的 MILP 推荐方案须保持原等权配置")
     if plan.comparison and document.get("factor_selection"):
@@ -221,6 +220,8 @@ def validate_experiment_inputs(
     """Validate the experiment without publishing any research artefacts."""
 
     plan = validate_experiment_document(document, bound_factors=bound_factors)
+    if bound_factors and frozen_snapshot:
+        validate_expression_fields(bound_factors.values(), frozen_snapshot.inputs[0].columns)
     data = document["data"]
     mode = data.get("mode") if isinstance(data, dict) else None
     if warehouse_source is None and isinstance(mode, str) and mode in WAREHOUSE_SCHEMAS:

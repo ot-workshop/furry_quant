@@ -84,6 +84,7 @@ export interface FormState {
   start: string;
   end: string;
   initialCash: number;
+  riskFreeRate: number;
   topk: number;
   nDrop: number;
   /** Percent, 0–100. */
@@ -280,19 +281,40 @@ export function savedFormulaRow(
       formula_id,
       lookback,
       ...(template_source ? { template_source } : {}),
+      ...(formula.training_source
+        ? { training_source: formula.training_source }
+        : {}),
     },
   };
+}
+
+export function poolCapabilities(form: FormState, options: ResearchOptions) {
+  const snapshot =
+    form.sourceMode === "snapshot"
+      ? snapshotOf(options, form.snapshotId)
+      : undefined;
+  const fixed = Boolean(snapshot && snapshot.fixed_pool !== false);
+  const kind = !fixed
+    ? "warehouse"
+    : form.filtersEnabled
+      ? "filtered"
+      : "snapshot";
+  return (
+    options.capabilities?.[kind] ?? {
+      saved_formulas: fixed ? null : SAVED_FORMULA_SCOPE,
+      early_allocation:
+        kind === "snapshot"
+          ? null
+          : "提前调权或提前冻结证据需要未筛选的固定股票池",
+    }
+  );
 }
 
 export function canMixSavedFormulas(
   form: FormState,
   options: ResearchOptions,
 ): boolean {
-  return (
-    form.sourceMode === "snapshot" &&
-    Boolean(snapshotOf(options, form.snapshotId)) &&
-    snapshotOf(options, form.snapshotId)?.fixed_pool !== false
-  );
+  return !poolCapabilities(form, options).saved_formulas;
 }
 
 /** Whether the selected dataset holds financial statements for at least two stocks. */
@@ -383,6 +405,7 @@ export function pruneFactors(
 function backtestFields(backtest: Partial<ResearchBacktest>) {
   return {
     initialCash: backtest.initial_cash ?? 100000,
+    riskFreeRate: pct(backtest.risk_free_rate, 0.03),
     topk: backtest.topk ?? 3,
     nDrop: backtest.n_drop ?? 1,
     riskDegree: pct(backtest.risk_degree, 0.9),
@@ -466,6 +489,26 @@ export function formFromRequest(
   const warnings: string[] = [];
   if (
     request.factors.some(
+      (f) =>
+        !f.saved_formula &&
+        !options.factor_definitions.some((def) => def.name === f.name),
+    )
+  )
+    warnings.push("原研究存在当前无法使用的因子，请核对因子和权重。");
+  const originalFinancial =
+    request.financials?.version ?? request.financial_version;
+  if (
+    originalFinancial &&
+    originalFinancial !== options.financial_data?.version
+  )
+    warnings.push("原财务版本与当前版本不一致，请核对财务数据后再提交。");
+  if (
+    request.neutralization?.industry_version &&
+    request.neutralization.industry_version !== options.industry_data?.id
+  )
+    warnings.push("原行业版本与当前版本不一致，请重新核对行业设置。");
+  if (
+    request.factors.some(
       (factor) =>
         factor.name === "value" && factor.missing_policy === undefined,
     )
@@ -513,7 +556,10 @@ export function formFromRequest(
       universeFilters: { ...defaultUniverseFilters(), ...request.data.filters },
     };
   } else if (request.data.mode === "index_warehouse") {
-    const option = historicalOption(options, request.data.warehouse_id);
+    const warehouseId = request.data.warehouse_id;
+    const option = options.historical_indices?.find(
+      (item) => item.id === warehouseId,
+    );
     if (!option) warnings.push("原历史成分仓库已不可用，请重新选择数据集。");
     form = {
       ...form,
@@ -525,7 +571,8 @@ export function formFromRequest(
       ? snapshotOf(options, request.data.snapshot_id)
       : undefined;
     if (!snapshot) {
-      warnings.push("原数据快照已不可用，已切换到默认数据集。");
+      warnings.push("原数据快照已不可用，请重新选择数据集。");
+      form = { ...form, sourceMode: "snapshot", snapshotId: "", codes: [] };
     } else {
       const available = new Set(snapshot.codes.map((item) => item.code));
       const codes = request.data.codes.filter((code) => available.has(code));
@@ -793,6 +840,9 @@ export function buildBacktest(
   const fixedTax = form.costMode === "itemized" && form.taxMode === "fixed";
   return {
     initial_cash: form.initialCash,
+    ...(form.riskFreeRate != null && form.riskFreeRate !== 3
+      ? { risk_free_rate: rate(form.riskFreeRate, "年化无风险利率", true) }
+      : {}),
     topk: form.topk,
     n_drop: form.nDrop,
     risk_degree: round(form.riskDegree / 100),
@@ -981,19 +1031,50 @@ export function buildRequest(
   const saved = factors.flatMap((factor) =>
     factor.saved_formula ? [factor.saved_formula] : [],
   );
+  const capabilities = poolCapabilities(form, options);
   if (saved.length) {
-    if (!canMixSavedFormulas(form, options)) errors.push(SAVED_FORMULA_SCOPE);
+    if (capabilities.saved_formulas) errors.push(capabilities.saved_formulas);
     else if (!currentFormulas) errors.push("请先加载已保存公式列表。");
     else if (
       saved.some(
         (entry) =>
           !currentFormulas.some(
-            ({ id, revision }) =>
-              id === entry.id && revision === entry.revision,
+            ({ id, revision, formula_id }) =>
+              id === entry.id &&
+              revision === entry.revision &&
+              formula_id === entry.formula_id,
           ),
       )
     )
       errors.push("请选择当前有效的已保存公式版本后再提交。");
+    if (new Set(saved.map((item) => item.formula_id)).size !== saved.length)
+      errors.push("同一表达式不能重复加入同一方案。");
+    const snapshot = snapshotOf(options, form.snapshotId);
+    for (const item of saved) {
+      const current = currentFormulas?.find(
+        (f) => f.id === item.id && f.revision === item.revision,
+      );
+      if (!current || !snapshot) continue;
+      if (
+        current.financial_fields?.length &&
+        (!options.financial_data?.version ||
+          (financialCoverage(form, options)?.covered ?? 0) < 2)
+      )
+        errors.push(
+          item.name +
+            " · " +
+            (options.capabilities?.financial_fields ??
+              "财务数据须覆盖至少两只所选股票"),
+        );
+      const missing = current.fields?.filter(
+        (name) =>
+          !current.financial_fields?.includes(name) &&
+          snapshot.market_fields &&
+          !snapshot.market_fields.includes(name),
+      );
+      if (missing?.length)
+        errors.push(item.name + " 缺少行情字段 " + missing.join("、"));
+    }
   }
   const coverage = financialCoverage(form, options);
   const hasFinancialVersion = Boolean(options.financial_data?.version);
@@ -1029,6 +1110,21 @@ export function buildRequest(
         : `${names}暂不能使用。${FINANCIAL_VERSION_REQUIRED}`,
     );
   }
+  const rules = options.capabilities;
+  if (rules && !rules.cost_modes.includes(form.costMode))
+    errors.push("当前行情不支持所选费用模式。");
+  if (
+    rules &&
+    form.costMode === "itemized" &&
+    form.taxMode === "historical" &&
+    form.start &&
+    form.start < rules.historical_tax_start
+  )
+    errors.push(
+      "历史税费仅支持 " +
+        rules.historical_tax_start +
+        " 起的区间，请使用自定义税费。",
+    );
   const backtest = buildBacktest(form, errors);
   const evaluation = buildEvaluation(form, errors);
   checkDates(
@@ -1039,8 +1135,13 @@ export function buildRequest(
     errors,
     Math.max(0, ...evaluation.horizons),
   );
-  if (form.neutralization === "industry" && !options.industry_data)
-    errors.push("历史行业数据尚未准备，暂不能开启行业中性化。");
+  if (
+    form.neutralization === "industry" &&
+    (!options.industry_data || rules?.industry)
+  )
+    errors.push(
+      rules?.industry ?? "历史行业数据尚未准备，暂不能开启行业中性化。",
+    );
   if (form.neutralization === "industry") {
     const levels = options.industry_data?.levels;
     const label =
@@ -1059,7 +1160,11 @@ export function buildRequest(
     else {
       const { rules, holding_sessions, holdout_start } = config;
       const dates = tradingDates(form, options);
-      const fixedPool = canMixSavedFormulas(form, options);
+      const fixedPool = !capabilities.early_allocation;
+      if (options.capabilities?.allocation)
+        errors.push(options.capabilities.allocation);
+      if (capabilities.early_allocation && config.weight_start)
+        errors.push(capabilities.early_allocation);
       const weight_start = fixedPool ? config.weight_start : undefined;
       if (
         weight_start &&
@@ -1068,7 +1173,8 @@ export function buildRequest(
         errors.push(
           "调权历史起点须为不晚于回测开始且有两个前置交易日的交易日。",
         );
-      if (factors.length < 2) errors.push("动态权重至少需要两个因子。");
+      if (factors.length < (options.capabilities?.minimum_dynamic_factors ?? 2))
+        errors.push("动态权重至少需要两个因子。");
       if (
         rules.minimum_common_days + holding_sessions + 1 >
         rules.window_sessions
@@ -1115,11 +1221,19 @@ export function buildRequest(
   if (errors.length || !data) return { request: null, errors };
   return {
     request: {
-      ...(allocation
-        ? {
-            allocation,
-            financial_version: options.financial_data?.version ?? null,
-          }
+      ...(allocation ? { allocation } : {}),
+      ...(allocation ||
+      saved.some((item) =>
+        currentFormulas?.some(
+          (entry) => entry.id === item.id && entry.financial_fields?.length,
+        ),
+      ) ||
+      factors.some((f) =>
+        options.factor_definitions.some(
+          (d) => d.name === f.name && requiresFinancialVersion(d),
+        ),
+      )
+        ? { financial_version: options.financial_data?.version ?? null }
         : {}),
       name,
       data,

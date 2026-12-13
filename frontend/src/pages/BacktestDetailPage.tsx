@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FocusEvent } from "react";
 import {
+  Alert,
   Button,
   Card,
   Descriptions,
@@ -16,6 +17,8 @@ import {
   type BacktestLifecycleReceipt,
 } from "../api/backtestLifecycle";
 import { api } from "../api/client";
+import { trainingDestination } from "../research/trainingDraft";
+import { describeError } from "../api/http";
 import { expressionText } from "../api/formulas";
 import { navigate, paths } from "../app/routes";
 import { TemporalAuditPanel } from "../components/audit";
@@ -74,6 +77,19 @@ export default function BacktestDetailPage({
   id: string;
   tab: string;
 }) {
+  const [transferring, setTransferring] = useState(false);
+  const [transferError, setTransferError] = useState("");
+  async function reuseCandidate(modelId: string, formulaId: string) {
+    setTransferring(true);
+    setTransferError("");
+    try {
+      navigate(await trainingDestination(modelId, [formulaId], "research"));
+    } catch (error) {
+      setTransferError(describeError(error));
+    } finally {
+      setTransferring(false);
+    }
+  }
   const lifecycle = useApiResource(
     (signal) => loadBacktestLifecycle(id, signal),
     [id],
@@ -276,6 +292,7 @@ export default function BacktestDetailPage({
     },
   ];
 
+  const origin = data.formula_source;
   return (
     <>
       <PageHeader
@@ -301,15 +318,34 @@ export default function BacktestDetailPage({
         }
         subtitle={`${data.start_date} ~ ${data.end_date} · ${REBALANCE_LABELS[data.rebalance_policy?.frequency ?? "daily"]}调仓 · 创建于 ${formatDateTime(data.created_at)}`}
         extra={
-          <Button
-            icon={<DownloadOutlined />}
-            href={api.backtestDownloadUrl(id)}
-            download={`backtest-${id}.json`}
-          >
-            下载 JSON
-          </Button>
+          <Flex gap={8} wrap>
+            {origin &&
+            "kind" in origin &&
+            origin.kind === "candidate_validation" ? (
+              <Button
+                loading={transferring}
+                onClick={() =>
+                  void reuseCandidate(origin.model_id, origin.formula_id)
+                }
+              >
+                保存公式并新建研究
+              </Button>
+            ) : (
+              <AppLink to={paths.reuseAccount(id)} button={{}}>
+                用此配置新建研究
+              </AppLink>
+            )}
+            <Button
+              icon={<DownloadOutlined />}
+              href={api.backtestDownloadUrl(id)}
+              download={`backtest-${id}.json`}
+            >
+              下载 JSON
+            </Button>
+          </Flex>
         }
       />
+      {transferError && <Alert type="error" title={transferError} />}
       {data.formula_source ? (
         <FormulaArtifactSource source={data.formula_source} runId={id} />
       ) : null}

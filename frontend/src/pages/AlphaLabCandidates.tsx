@@ -19,6 +19,7 @@ import {
   type LabTask,
 } from "../api/alphaLab";
 import { formulaApi } from "../api/formulas";
+import { trainingDestination } from "../research/trainingDraft";
 import { describeError, newIdempotencyKey } from "../api/http";
 import {
   focusNavigationHeading,
@@ -161,23 +162,7 @@ export default function AlphaLabCandidates({
     setBusy(true);
     setTransferError("");
     try {
-      const { items } = await formulaApi.fromTraining(
-        id,
-        ids,
-        newIdempotencyKey("training"),
-      );
-      if (target === "library") {
-        navigate(paths.formulas(items[0].id));
-        return;
-      }
-      const query = new URLSearchParams({ training: id });
-      for (const item of items)
-        query.append("revision", item.id + "." + item.revision);
-      navigate(
-        (target === "research" ? paths.newResearch() : paths.newExperiment()) +
-          "?" +
-          query,
-      );
+      navigate(await trainingDestination(id, ids, target));
     } catch (reason) {
       setTransferError(describeError(reason));
     } finally {
@@ -245,12 +230,13 @@ export default function AlphaLabCandidates({
     setBusy(true);
     setMessage(null);
     try {
-      const result = await formulaApi.save(
-        {
-          name: `AlphaGPT · ${row.selected_goal ? goals[row.selected_goal] : "候选"} · ${row.formula_id.slice(-6)}`,
-          expression: row.expression,
-        },
-        newIdempotencyKey("alpha-candidate"),
+      const {
+        items: [result],
+      } = await formulaApi.fromTraining(
+        id,
+        [row.formula_id],
+        newIdempotencyKey("training"),
+        !row.selected_goal,
       );
       setMessage({ type: "success", text: `已保存到公式库 · ${result.name}` });
     } catch (reason) {
@@ -650,7 +636,7 @@ export default function AlphaLabCandidates({
             )}
             <Space wrap>
               <Button loading={busy} onClick={() => void save(detail)}>
-                保存到公式库
+                {detail.selected_goal ? "保存到公式库" : "保存为探索候选"}
               </Button>
               {detail.selected_goal && (
                 <Button

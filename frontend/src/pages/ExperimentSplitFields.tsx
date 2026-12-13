@@ -7,7 +7,7 @@ import { type ResearchOptions } from "../api/research";
 import { type FormState } from "../research/form";
 import type { Dispatch, SetStateAction } from "react";
 
-type Splits = { validation: string };
+type Splits = { validation: string; trainEnd?: string };
 export function ExperimentSplitFields({
   form,
   options,
@@ -37,6 +37,29 @@ export function ExperimentSplitFields({
         {longest} 日），至少 {minDays} 个交易日。总区间之前的预热不计入分段。
       </Typography.Paragraph>
       <Space size={24} wrap>
+        {splits.trainEnd && (
+          <Form.Item
+            label="训练段结束"
+            htmlFor={splitHint + "-train-end"}
+            style={{ marginBottom: 0 }}
+          >
+            <DatePicker
+              id={splitHint + "-train-end"}
+              value={dayjs(splits.trainEnd)}
+              disabledDate={(day, info) =>
+                info.type === "date" &&
+                !dates.includes(day.format("YYYY-MM-DD"))
+              }
+              allowClear={false}
+              onChange={(day) =>
+                setSplits((current) => ({
+                  ...current,
+                  trainEnd: day?.format("YYYY-MM-DD"),
+                }))
+              }
+            />
+          </Form.Item>
+        )}
         <Form.Item
           label="验证段开始"
           htmlFor={`${splitHint}-validation`}

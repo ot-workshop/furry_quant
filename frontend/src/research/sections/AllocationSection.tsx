@@ -1,5 +1,6 @@
 import {
   Alert,
+  Button,
   Card,
   Flex,
   Form,
@@ -21,7 +22,7 @@ import {
   poolSize,
   frequencyLabel,
   tradingDates,
-  canMixSavedFormulas,
+  poolCapabilities,
   type FormState,
 } from "../form";
 const frequencies = Object.entries(frequencyLabel).map(([value, label]) => ({
@@ -198,7 +199,8 @@ export function AllocationSection({
           row.name) + (row.window ? " · " + row.window + "日" : ""),
     }));
   const { rules } = config;
-  const fixedPool = canMixSavedFormulas(form, options);
+  const { early_allocation: earlyReason } = poolCapabilities(form, options);
+  const fixedPool = !earlyReason;
   const dates = tradingDates(form, options);
   const set = (patch: Partial<Allocation>) =>
     update({ allocation: { ...config, ...patch } });
@@ -279,6 +281,19 @@ export function AllocationSection({
               showIcon
               title="混合周期仅在至少两个因子同时到期时才能相互调配。"
             />
+          )}
+          {earlyReason && (
+            <Typography.Text type="secondary">
+              {earlyReason}。
+              {config.weight_start && (
+                <Button
+                  size="small"
+                  onClick={() => set({ weight_start: undefined })}
+                >
+                  清除提前调权起点
+                </Button>
+              )}
+            </Typography.Text>
           )}
           <Disclosure label="估计窗口与证据范围">
             <div className="grid-3">

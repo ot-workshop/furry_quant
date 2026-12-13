@@ -219,7 +219,7 @@ def test_interrupted_test_resumes_same_locked_selection(setup, monkeypatch):
 @pytest.mark.parametrize(
     "change,message",
     [
-        (lambda d: d["periods"]["validation"].update(start="2025-02-06"), "首尾相接"),
+        (lambda d: d["periods"]["validation"].update(start="2025-02-04"), "互不重叠"),
         (lambda d: d["periods"]["validation"].update(start="2025-02-09"), "实际交易日"),
         (lambda d: d["periods"]["validation"].update(end="2025-03-03"), "回测区间之内"),
         (lambda d: d["periods"]["validation"].update(end="2025-02-07"), "最长评估持有期"),
@@ -420,8 +420,8 @@ def experiment_request(snapshot_id):
     }
 
 
-def test_web_experiment_with_discontiguous_periods_queues_then_fails_at_prepare(tmp_path):
-    """Ranges need the trading calendar, so the check belongs to the worker's prepare stage."""
+def test_web_experiment_preserves_gap_without_adding_days_to_training(tmp_path):
+    """Explicit gaps are excluded from both accounts."""
 
     data, runs = tmp_path / "data", tmp_path / "runs"
     manifest = publish_fixture_snapshot(
@@ -431,17 +431,23 @@ def test_web_experiment_with_discontiguous_periods_queues_then_fails_at_prepare(
     service = make_service(runs, data)
     client = TestClient(make_app(runs, data, service=service), base_url="http://127.0.0.1")
 
-    invalid = json.loads(json.dumps(experiment_request(manifest["id"])))
-    invalid["plan"]["periods"]["validation"]["start"] = "2025-02-06"
+    submission = json.loads(json.dumps(experiment_request(manifest["id"])))
+    submission["plan"]["periods"]["validation"]["start"] = "2025-02-06"
     response = client.post(
-        "/api/v1/research/experiments", json=invalid, headers={"Idempotency-Key": "experiment-bad-2"}
+        "/api/v1/research/experiments", json=submission, headers={"Idempotency-Key": "experiment-with-gap"}
     )
     assert response.status_code == 202, response.text
     task = response.json()
     assert service.store.claim() == task["id"]
     finished = run_claimed(service, task["id"])
-    assert finished["status"] == "failed"
-    assert "首尾相接" in (finished["error"] or "")
+    assert finished["status"] == "succeeded", finished.get("error")
+    report = ResultStore(runs).get("experiments", finished["result"]["experiment_run_id"])
+    assert report["plan"]["periods"] == submission["plan"]["periods"]
+    for row in report["rows"]:
+        expected = submission["plan"]["periods"][row["period"]]
+        account = ResultStore(runs).get("backtests", row["backtest_run_id"])
+        assert account["summary"]["start_date"] == expected["start"]
+        assert account["summary"]["end_date"] == expected["end"]
 
 
 def test_web_experiment_submit_never_touches_heavy_paths(tmp_path, monkeypatch):

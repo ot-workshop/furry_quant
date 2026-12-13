@@ -15,6 +15,7 @@ from finance_quant.alpha_lab.reselection import prepare_reselection
 from finance_quant.alpha_lab.runtime import _model_python
 from finance_quant.alpha_lab.validation import validation_candidates
 from finance_quant.persistence.maintenance import MaintenanceBusy, write_gate
+from finance_quant.research.factor_expression import require_variable_expression
 from finance_quant.task_contracts import TaskConflict
 
 
@@ -28,8 +29,13 @@ def _training(service, document):
     plan, snapshot = pin(service.data_root, plan)
     if _model_python(plan.training.device) is None:
         raise ValueError("当前设备的训练环境未配置")
+    seeds = set()
     for formula in plan.seeds:
-        version_for(formula, plan.data.fields)
+        version = version_for(formula, plan.data.fields)
+        require_variable_expression(version.expression)
+        if version.id in seeds:
+            raise ValueError("种子公式重复，请去重")
+        seeds.add(version.id)
     pins = {}
     if plan.parent:
         parent_path, parent = load_model(service.runs_root, plan.parent)

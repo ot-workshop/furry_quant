@@ -72,7 +72,8 @@ def navigation_archive(tmp_path):
                 "train": ["2024-09-03", "2024-11-22"],
                 "validation": ["2024-11-26", "2025-02-04"],
             },
-            "backtest": {"topk": 3},
+            "backtest": {"topk": 3, "impact_cost": 0.0007, "min_cost": 6.5},
+            "reward": {"risk_free_rate": 0.051},
         }
     )
     runs = tmp_path / "runs"
@@ -204,6 +205,11 @@ def test_candidate_qlib_backfill_opens_from_dashboard_and_links_back(engine, bro
         recent.locator(f'a[href="{run_path}"]').click()
         expect(page).to_have_url(origin + run_path)
         chart = page.get_by_role("img", name=re.compile("策略净值与基准净值走势"))
+        expect(chart).to_be_visible()
+        page.get_by_role("button", name="保存公式并新建研究").click()
+        expect(page.get_by_text("探索性回测", exact=False).first).to_be_visible()
+        expect(page.get_by_role("button", name="提交研究")).to_be_enabled()
+        page.goto(origin + run_path)
         expect(chart).to_be_visible()
         with page.expect_response(lambda response: f"{run_path}/trades?" in response.url) as trades:
             page.get_by_role("tab", name="成交", exact=True).click()
@@ -392,6 +398,26 @@ def test_training_controls_target_one_job_among_identical_names(engine, tmp_path
         assert queue.get(queued)["status"] == "cancelled"
 
 
+def test_training_detail_save_and_bulk_share_origin(engine, browser, tmp_path, navigation_archive):
+    data, model, formula, _ = navigation_archive
+    with serve(engine, tmp_path, data_root=data) as origin, browser.new_context() as session:
+        page = session.new_page()
+        url = f"{origin}/factor-research/candidates/{model}"
+        page.goto(url + f"?candidate={formula}")
+        with page.expect_response(lambda r: r.url.endswith("/formulas/from-training")) as receipt:
+            page.get_by_role("dialog", name="公式详情").get_by_role("button", name="保存到公式库").click()
+        assert receipt.value.status == 200
+        (saved,) = receipt.value.json()["items"]
+        assert saved["training_source"]["model_id"] == model
+        page.goto(url)
+        page.get_by_role("button", name="保存至因子库").click()
+        expect(page).to_have_url(origin + "/formulas/" + saved["id"])
+        expect(page.get_by_role("link", name="训练入选 · " + model)).to_have_attribute(
+            "href", f"/factor-research/candidates/{model}?candidate={formula}"
+        )
+        assert len(session.request.get(origin + "/api/v1/formulas").json()["items"]) == 1
+
+
 def test_candidate_seed_and_mutation_preserve_parent(engine, browser, tmp_path, navigation_archive):
     data, model, formula, expression = navigation_archive
     with serve(engine, tmp_path, data_root=data) as origin, browser.new_context() as session:
@@ -435,6 +461,10 @@ def test_transfer_frozen_formula_to_research_and_comparison(engine, browser, tmp
             assert saved["formula_id"] == formula
             expect(page.get_by_text(re.compile("探索性(回测|比较)")).first).to_be_visible()
             submit_button = page.get_by_role("button", name=re.compile(f"{submit}$"))
+            if endpoint == "experiments":
+                expect(submit_button).to_be_disabled()
+                expect(page.get_by_label("训练段结束", exact=True)).to_have_value("2024-11-22")
+                page.get_by_role("button", name="添加动量对照").click()
             expect(submit_button).to_be_enabled()
             with page.expect_response(
                 lambda r, endpoint=endpoint: r.request.method == "POST" and r.url.endswith("/research/" + endpoint)
@@ -445,6 +475,12 @@ def test_transfer_frozen_formula_to_research_and_comparison(engine, browser, tmp
             payload = reply.request.post_data_json
             assert sorted(payload["data"]["codes"]) == sorted(CODES)
             assert payload["backtest"]["topk"] == 3
+            assert payload["backtest"]["risk_free_rate"] == 0.051
+            assert payload["backtest"]["impact_cost"] == 0.0007
+            assert payload["backtest"]["min_cost"] == 6.5
+            if endpoint == "experiments":
+                assert payload["plan"]["periods"]["train"]["end"] == "2024-11-22"
+                assert payload["plan"]["periods"]["validation"]["start"] == "2024-11-26"
             factors = payload["plan"]["candidates"][0]["factors"] if "plan" in payload else payload["factors"]
             assert factors[0]["saved_formula"] == {"id": saved["id"], "revision": 1, "formula_id": formula}
             task_id = reply.json()["id"]
@@ -459,9 +495,18 @@ def test_transfer_frozen_formula_to_research_and_comparison(engine, browser, tmp
                 report = store.get("experiments", result["experiment_run_id"])
                 assert [row["period"] for row in report["rows"]] == ["train", "train", "validation"]
                 assert report["rows"][-1]["candidate_id"] == report["selection"]["candidate_id"]
+                run_id = next(
+                    row["backtest_run_id"]
+                    for row in report["rows"]
+                    if row["period"] == "train" and row["candidate_id"] == "selected"
+                )
+                source = session.request.get(f"{origin}/api/v1/backtests/{run_id}/research-sources").json()["items"][0]
+                assert source["task_id"] == task_id and source["request"]["backtest"]["end"] == "2024-11-22"
+                assert source["request"]["factors"][0]["saved_formula"]["formula_id"] == formula
             else:
                 account = store.get("backtests", result["backtest_run_id"])
                 assert account["trades"] and account["equity"][1]["date"] == "2024-11-26"
+                assert account["performance"]["methodology"]["annual_risk_free_rate"] == 0.051
         assert len(session.request.get(origin + "/api/v1/formulas").json()["items"]) == 1
         assert not errors, errors
 
@@ -570,7 +615,8 @@ def test_ordinary_allocation_form_submission_receipts_and_reuse(engine, browser,
         page.locator(".ant-table-row-expand-icon").first.click()
         expect(page.get_by_text("Rank IC 均值", exact=True).first).to_be_visible()
         page.screenshot(path=tmp_path / "allocation-result.png", animations="disabled")
-        page.goto(f"{origin}/research/new?from={task_id}")
+        page.get_by_role("link", name="用此配置新建研究").click()
+        expect(page).to_have_url(f"{origin}/research/new?backtest={account_id}")
         expect(page.get_by_text("已载入任务", exact=False).first).to_be_visible()
         expect(step).to_have_value("5.00")
         expect(lower).to_have_value("15.00")

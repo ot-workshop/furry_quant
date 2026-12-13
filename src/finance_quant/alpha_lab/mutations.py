@@ -1,7 +1,7 @@
 """Propose structural variants for explicit seed selection, without using market returns."""
 
 from finance_quant.alpha_lab.data import version_for
-from finance_quant.research.factor_expression import WINDOW_MINIMUM, parse_expression
+from finance_quant.research.factor_expression import WINDOW_MINIMUM, parse_expression, require_variable_expression
 
 
 def _mutations(tree, partner, operator):
@@ -29,6 +29,8 @@ def _mutations(tree, partner, operator):
 
 def mutate_seeds(expressions, fields):
     parents = [version_for(expression, fields) for expression in expressions]
+    for parent in parents:
+        require_variable_expression(parent.expression)
     seen = {v.id for v in parents}
     proposals = []
     for i, parent in enumerate(parents):
@@ -37,6 +39,7 @@ def mutate_seeds(expressions, fields):
             for child in _mutations(parent.expression.as_list(), partner, operator):
                 try:
                     version = version_for(child, fields)
+                    require_variable_expression(version.expression)
                 except ValueError:
                     continue
                 if version.id not in seen:

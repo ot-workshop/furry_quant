@@ -23,6 +23,15 @@ export interface ExperimentCandidateDraft {
   allocation?: Allocation;
 }
 
+function financialVersion(
+  requests: ({ financial_version?: string | null } | null)[],
+) {
+  const source = requests.find(
+    (request) => request && "financial_version" in request,
+  );
+  return source ? { financial_version: source.financial_version } : {};
+}
+
 export function buildReturnComparison(
   form: FormState,
   options: ResearchOptions,
@@ -78,6 +87,7 @@ export function buildReturnComparison(
       : {
           name: form.name,
           data: first.data,
+          ...financialVersion(built),
           evaluation: first.evaluation,
           backtest: Object.fromEntries(
             Object.entries(first.backtest).filter(
@@ -117,7 +127,7 @@ export function buildExperiment(
   form: FormState,
   options: ResearchOptions,
   candidates: ExperimentCandidateDraft[],
-  splits: { validation: string },
+  splits: { validation: string; trainEnd?: string },
   selection?: SelectionReference,
   formulas?: SavedResearchFormula[],
 ) {
@@ -130,10 +140,15 @@ export function buildExperiment(
   const periods =
     form.start && form.end && splits.validation
       ? {
-          train: { start: form.start, end: previous(splits.validation) },
+          train: {
+            start: form.start,
+            end: splits.trainEnd || previous(splits.validation),
+          },
           validation: { start: splits.validation, end: form.end },
         }
       : null;
+  if (periods && periods.train.end >= periods.validation.start)
+    periodIssues.push("训练结束须早于验证开始。");
   if (!periods) periodIssues.push("请设置总区间以及验证段的开始日期。");
   if (candidates.length < 2 || candidates.length > 8)
     errors.push("候选方案需为 2–8 个。");
@@ -203,6 +218,7 @@ export function buildExperiment(
           name: base.name,
           ...(selection ? { factor_selection: selection } : {}),
           data: base.data,
+          ...financialVersion(built),
           backtest: Object.fromEntries(
             Object.entries(base.backtest).filter(
               ([key]) => key !== "start" && key !== "end",

@@ -49,6 +49,8 @@ from finance_quant.data.snapshot_sources import snapshot_source, snapshot_source
 from finance_quant.data.symbols import to_qlib
 from finance_quant.data.validation_config import CrosscheckConfig
 from finance_quant.research.allocation import allocation_config
+from finance_quant.research.dynamic_weights import MIN_DYNAMIC_FACTORS
+from finance_quant.research.execution_policy import COST_MODES, HISTORICAL_TAX_START
 from finance_quant.research.factor_expression import VALUATION_INPUTS
 from finance_quant.research.factor_library import FACTOR_LIBRARY, requires_financials, uses_financials
 from finance_quant.research.financial_features import FEATURES
@@ -271,6 +273,21 @@ def snapshot_registry(data_root: Path) -> dict:
     return found
 
 
+def pool_capabilities(mode, *, filtered=False, fixed=True):
+    """A null reason means supported. A filtered snapshot still supports bound expressions."""
+    snapshot = mode == "snapshot" and fixed
+    return {
+        "saved_formulas": None if snapshot else "已保存公式仅支持受管固定股票池快照",
+        "early_allocation": None if snapshot and not filtered else "提前调权或提前冻结证据需要未筛选的固定股票池",
+    }
+
+
+def validate_allocation_scope(data, policy, start, *, fixed=True):
+    reason = pool_capabilities(data["mode"], filtered="filters" in data, fixed=fixed)["early_allocation"]
+    if reason and ("weight_start" in policy or policy.get("holdout_start", start) < start):
+        raise ValueError(reason)
+
+
 def research_options(
     data_root: Path,
     runs_root: Path,
@@ -307,6 +324,7 @@ def research_options(
                 "benchmark": manifest.get("benchmark", "000300.SH"),
                 "is_subset": "projection" in manifest,
                 "fixed_pool": is_fixed_snapshot(manifest),
+                "market_fields": sorted(map(str, market.columns)),
                 "is_synthetic": manifest.get("is_synthetic") is True
                 and manifest.get("universe_type") == "fixed_user_selection",
                 "codes": codes,
@@ -374,6 +392,17 @@ def research_options(
         else None
     )
     return {
+        "capabilities": {
+            "snapshot": pool_capabilities("snapshot"),
+            "filtered": pool_capabilities("snapshot", filtered=True),
+            "warehouse": pool_capabilities("warehouse"),
+            "financial_fields": None if financial else "当前没有已发布的财务版本",
+            "industry": None if industry else "历史行业数据尚未准备，暂不能开启行业中性化。",
+            "allocation": None,
+            "minimum_dynamic_factors": MIN_DYNAMIC_FACTORS,
+            "historical_tax_start": HISTORICAL_TAX_START,
+            "cost_modes": list(COST_MODES),
+        },
         "snapshots": [
             {**row, "financial_coverage": coverage_row(financial, [code["code"] for code in row["codes"]], data_root)}
             for row in snapshots
@@ -530,9 +559,7 @@ def validate_request(
     if not isinstance(obj, dict) or obj.get("mode") not in {"snapshot", "index_warehouse", "market_warehouse"}:
         raise ValueError("请选择数据集：固定股票池快照或沪深300历史成分仓库")
     policy = financial_extra.get("allocation", {})
-    if obj["mode"] != "snapshot" or "filters" in obj:
-        if "weight_start" in policy or policy.get("holdout_start", backtest.start) < backtest.start:
-            raise ValueError("提前调权或提前冻结证据需要未筛选的固定股票池")
+    validate_allocation_scope(obj, policy, backtest.start)
     if obj["mode"] == "market_warehouse":
         selected, pins, option = validate_market_request(
             obj, data_root, backtest, factors, evaluation, warehouse_source=warehouse_source
@@ -620,6 +647,10 @@ def validate_request(
         CrosscheckConfig(manifest.get("cross_validation", {}).get("mode", "off")),
     )
     validate_snapshot_pool(data.codes, manifest)
+    if policy:
+        validate_allocation_scope(obj, policy, backtest.start, fixed=is_fixed_snapshot(manifest))
+    if bound_factors:
+        validate_expression_fields([factors], market.columns)
     execution = {
         "mode": "snapshot",
         "snapshot_dir": str(data.root),
@@ -747,6 +778,18 @@ def request_config(
     )
 
 
+def validate_expression_fields(configs, columns):
+    fields = {
+        field
+        for config in configs
+        for spec in config.specs
+        if isinstance(spec.formula_version, ExpressionVersion)
+        for field in spec.formula_version.expression.market_fields
+    }
+    if missing := fields.difference(columns):
+        raise ValueError(f"所选因子缺少数据字段：{', '.join(sorted(missing))}")
+
+
 def validate_research_data(config: ResearchConfig, market, calendar, *, check_scores=True) -> None:
     validate_execution_universe(config.data.codes)
     sessions = pd.DatetimeIndex(calendar.loc[calendar.is_open, "date"])
@@ -771,11 +814,12 @@ def validate_research_data(config: ResearchConfig, market, calendar, *, check_sc
     # Inspect dependencies without calculating a panel or loading financial statements.
     # A fillable earnings yield can score missing valuations. An expression still needs
     # every market column it references, even when another factor permits imputation.
+    validate_expression_fields([config.factors], market.columns)
     required: set[str] = set()
     for spec in config.factors.specs:
-        if isinstance(spec.formula_version, ExpressionVersion):
-            required.update(spec.formula_version.expression.market_fields)
-        elif spec.name != "value" or spec.missing_policy == "exclude":
+        if not isinstance(spec.formula_version, ExpressionVersion) and (
+            spec.name != "value" or spec.missing_policy == "exclude"
+        ):
             required.update(set(FACTOR_LIBRARY[spec.name].required_fields).difference(FEATURES))
     if missing := required.difference(market.columns):
         raise ValueError(f"所选因子缺少数据字段：{', '.join(sorted(missing))}")

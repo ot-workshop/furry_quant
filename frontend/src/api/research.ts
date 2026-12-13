@@ -31,6 +31,7 @@ export interface SnapshotCode {
 
 export interface Snapshot {
   fixed_pool?: boolean;
+  market_fields?: string[];
   id: string;
   label: string;
   start: string;
@@ -109,10 +110,13 @@ export interface ResearchFactor {
 }
 
 export interface SavedResearchFormula extends FormulaSource {
+  fields?: string[];
+  financial_fields?: string[];
   lookback: number;
 }
 
 export interface ResearchBacktest {
+  risk_free_rate?: number;
   benchmark?: string | null;
   start: string;
   end: string;
@@ -260,6 +264,7 @@ export interface ExperimentCandidateInput {
 }
 
 export interface ExperimentRequest {
+  financial_version?: string | null;
   factor_selection?: SelectionReference;
   name: string;
   data: ResearchRequest["data"];
@@ -395,7 +400,22 @@ export interface FormulaTaskRequest {
   };
 }
 
+export type PoolCapabilities = {
+  saved_formulas: string | null;
+  early_allocation: string | null;
+};
 export interface ResearchOptions {
+  capabilities?: Record<
+    "snapshot" | "filtered" | "warehouse",
+    PoolCapabilities
+  > & {
+    financial_fields: string | null;
+    industry: string | null;
+    allocation: string | null;
+    minimum_dynamic_factors: number;
+    cost_modes: string[];
+    historical_tax_start: string;
+  };
   allocation?: Allocation;
   industry_data?: {
     id: string;
@@ -447,7 +467,18 @@ function submittedFactors(factors: ResearchFactor[]) {
   );
 }
 
+export type ResearchSource = {
+  task_id: string;
+  label: string;
+  request: ResearchRequest;
+  common?: boolean;
+};
 export const researchApi = {
+  sources: (runId: string, signal?: AbortSignal) =>
+    request<{ items: ResearchSource[] }>(
+      `/backtests/${id(runId)}/research-sources`,
+      { signal },
+    ),
   options: (signal?: AbortSignal) =>
     request<ResearchOptions>("/research/options", { signal }),
   taskPage: (

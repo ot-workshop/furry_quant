@@ -30,7 +30,32 @@ export type DraftResult =
     })
   | { kind: "clarification"; question: string };
 
+export interface FormulaDiscovery {
+  source: string;
+  formula_id: string;
+  expression: FormulaInput;
+  training_source?: {
+    model_id: string;
+    training_model_id: string;
+    selected_goal: string | null;
+    selection_sha256: string;
+    first_batch?: number | null;
+  };
+}
+
+export function formulaOrigin(
+  item: Pick<FormulaDiscovery, "source" | "training_source">,
+) {
+  if (item.training_source)
+    return item.training_source.selected_goal ? "训练入选" : "探索候选";
+  if (item.source === "model") return "模型草稿";
+  if (item.source === "template") return "自动生成候选";
+  return "手写";
+}
+
 export interface SavedFormula extends ValidatedFormula {
+  discoveries?: FormulaDiscovery[];
+  training_source?: FormulaDiscovery["training_source"];
   id: string;
   revision: number;
   name: string;
@@ -42,6 +67,7 @@ export interface SavedFormula extends ValidatedFormula {
 }
 
 export interface FormulaSource {
+  training_source?: FormulaDiscovery["training_source"];
   id: string;
   revision: number;
   name: string;
@@ -241,10 +267,19 @@ export const formulaApi = {
       method: "POST",
       body: { expression },
     }),
-  fromTraining: (modelId: string, ids: string[], key: string) =>
+  fromTraining: (
+    modelId: string,
+    ids: string[],
+    key: string,
+    allowExploratory = false,
+  ) =>
     write<{ items: SavedFormula[] }>(
       "/formulas/from-training",
-      { model_id: modelId, candidate_ids: ids },
+      {
+        model_id: modelId,
+        candidate_ids: ids,
+        ...(allowExploratory ? { allow_exploratory: true } : {}),
+      },
       key,
     ),
   save: (

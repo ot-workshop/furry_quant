@@ -60,18 +60,10 @@ export default function ReturnComparisonNew({
   sourceRefresh?: Pick<ApiState<unknown>, "reload" | "refreshing" | "error">;
 }) {
   const { message } = App.useApp();
-  const restored = useMemo(() => {
-    if (!research) return null;
-    const restored = formFromRequest(research, options);
-    if (
-      research.financials &&
-      research.financials.version !== options.financial_data?.version
-    )
-      restored.warnings.push(
-        "原任务的财务版本与当前版本不同，本次各方案将使用当前可用财务数据重新计算；原结果保留。",
-      );
-    return restored;
-  }, [research, options]);
+  const restored = useMemo(
+    () => (research ? formFromRequest(research, options) : null),
+    [research, options],
+  );
   const [form, setForm] = useState<FormState>(() => ({
     ...(restored?.form ?? defaultForm(options)),
     name: "收益来源对照",
@@ -104,18 +96,22 @@ export default function ReturnComparisonNew({
             ? "同因子固定权重"
             : options.industry_data
               ? "行业处理对照"
-              : alternative.label,
+              : research
+                ? "自选对照"
+                : alternative.label,
           factors:
             options.industry_data || research?.allocation
               ? rows.map((row) => ({ ...row }))
               : factorRows(
-                  [
-                    {
-                      name: alternative.name,
-                      weight: 1,
-                      window: alternative.window,
-                    },
-                  ],
+                  research
+                    ? []
+                    : [
+                        {
+                          name: alternative.name,
+                          weight: 1,
+                          window: alternative.window,
+                        },
+                      ],
                   options.factor_definitions,
                 ),
           neutralization: {
@@ -263,6 +259,10 @@ export default function ReturnComparisonNew({
               复制方案后增减因子、调整权重、切换行业中性化或缺失处理。因子权重需合计100%；同时修改多个设置时，结果包含这些变化的共同影响。
             </Typography.Paragraph>
             <Flex vertical gap={16}>
+              {research &&
+                candidates.some((c) => !c.factors.some((f) => f.enabled)) && (
+                  <Alert type="info" title="请为对照方案选择因子和权重。" />
+                )}
               {candidates.map((candidate) => (
                 <CandidateEditor
                   key={candidate.id}

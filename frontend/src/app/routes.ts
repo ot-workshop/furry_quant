@@ -198,6 +198,7 @@ const factorResearchHome = "/factor-research";
 
 export const paths = {
   dashboard: () => "/",
+  reuseAccount: (runId: string) => `/research/new?backtest=${encode(runId)}`,
   newResearch: (fromTask?: string) =>
     `/research/new${fromTask ? `?from=${encode(fromTask)}` : ""}`,
   formulas: (id?: string, revision?: number) =>

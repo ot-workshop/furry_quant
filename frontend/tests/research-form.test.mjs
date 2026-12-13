@@ -102,3 +102,29 @@ test("earnings yield missing policy survives request and draft round trips witho
   assert.match(f.buildRequest(strict, insufficientCoverage).errors.join(), /切换缺失处理/);
   assert.deepEqual(f.buildRequest(base, insufficientCoverage).errors, []);
 });
+
+test("filtered pools can mix saved formulas without silently discarding early allocation", () => {
+  const opts = options();
+  const form = {...f.defaultForm(opts),filtersEnabled:true};
+  assert.equal(f.canMixSavedFormulas(form,opts),true);
+  assert.match(f.poolCapabilities(form,opts).early_allocation,/提前调权/);
+  const next={...form,dynamic:true,allocation:{weight_start:"2025-01-03",frequency:"weekly",limits:{},rules:{minimum_common_days:3,window_sessions:20},holding_sessions:1}};
+  assert.match(f.buildRequest(next,opts).errors.join(),/提前调权/);
+  assert.equal(f.canMixSavedFormulas({...form,sourceMode:"index_warehouse"},opts),false);
+});
+
+test("preserve rates, refuse stale formula identity and show missing snapshot fields",()=>{
+  const opts=options();
+  opts.snapshots[0].market_fields=["close"];
+  const saved={id:"saved-formula-f",revision:2,formula_id:"one",name:"PB",fields:["pb"],expression:"pb",lookback:0,source:"manual"};
+  const form={...f.defaultForm(opts),riskFreeRate:4.25,factors:[f.savedFormulaRow(saved,100)]};
+  assert.match(f.buildRequest(form,opts,[{...saved,formula_id:"two"}]).errors.join(),/有效的已保存公式/);
+  assert.match(f.buildRequest(form,opts,[saved]).errors.join(),/缺少行情字段 pb/);
+  opts.snapshots[0].market_fields.push("pb");
+  const result=f.buildRequest(form,opts,[saved]);
+  assert.deepEqual(result.errors,[]);
+  assert.equal(result.request.backtest.risk_free_rate,0.0425);
+  const restored=f.formFromRequest(result.request,opts);
+  assert.equal(restored.form.riskFreeRate,4.25);
+  assert.equal(restored.form.factors.find(row=>row.savedFormula).savedFormula.formula_id,"one");
+});

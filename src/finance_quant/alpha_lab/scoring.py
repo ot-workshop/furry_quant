@@ -113,7 +113,7 @@ def native_validation_account(plan, frozen, sessions, config, store, version, le
         quotes.loc[unknown, "is_suspended"] = True
         quotes.loc[unknown, "volume"] = 0.0
         options = asdict(settings)
-        del options["benchmark"]
+        del options["benchmark"], options["risk_free_rate"]
         with TemporaryDirectory(dir=config.runs_dir, ignore_cleanup_errors=True) as scratch:
             account = run_signal_account(
                 quotes,

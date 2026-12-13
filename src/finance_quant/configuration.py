@@ -18,6 +18,7 @@ from finance_quant.research.allocation import allocation_config
 from finance_quant.research.execution_policy import EXECUTION_FIELDS, ExecutionCosts, validate_frequency
 from finance_quant.research.factor_library import requires_financials
 from finance_quant.research.neutralization import NeutralizationConfig, parse_neutralization
+from finance_quant.research.performance import RISK_FREE_RATE
 from finance_quant.research.registry import (
     EvaluationConfig,
     FactorConfig,
@@ -75,8 +76,8 @@ _BACKTEST_OPTIONALS: tuple[str, ...] = (
 )
 _BACKTEST_FIELDS = _BACKTEST_FIELDS.union(EXECUTION_FIELDS)
 _BACKTEST_OPTIONALS += EXECUTION_FIELDS
-_BACKTEST_FIELDS = _BACKTEST_FIELDS.union({"benchmark"})
-_BACKTEST_OPTIONALS += ("benchmark",)
+_BACKTEST_FIELDS = _BACKTEST_FIELDS.union({"benchmark", "risk_free_rate"})
+_BACKTEST_OPTIONALS += ("benchmark", "risk_free_rate")
 
 
 def _path(value: Any, field: str) -> Path:
@@ -198,6 +199,7 @@ class BacktestConfig:
     # Five basis points per traded side: an explicit, conservative slippage assumption.
     impact_cost: float = 0.0005
     benchmark: str | None = None
+    risk_free_rate: float = RISK_FREE_RATE
 
     def __post_init__(self) -> None:
         start_date = _parse_date(self.start, "backtest.start")
@@ -205,6 +207,8 @@ class BacktestConfig:
         if start_date > end_date:
             raise ValueError("backtest.start must not be after backtest.end")
 
+        if not 0 <= _finite(self.risk_free_rate, "risk_free_rate") < 1:
+            raise ValueError("年化无风险利率须在 0 到 1 之间")
         cash = _finite(self.initial_cash, "initial_cash")
         if cash <= 0:
             raise ValueError("initial_cash must be greater than zero")

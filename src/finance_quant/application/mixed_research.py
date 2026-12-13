@@ -5,14 +5,23 @@ from __future__ import annotations
 import json
 
 from finance_quant.application.formula_library import revision_number
-from finance_quant.application.research_requests import _fields, builtin_factor, lookup_snapshot_meta, validate_request
+from finance_quant.application.research_requests import (
+    _backtest_dict,
+    _fields,
+    builtin_factor,
+    lookup_snapshot_meta,
+    pool_capabilities,
+    validate_request,
+)
+from finance_quant.configuration import BacktestConfig
 from finance_quant.data.execution_universe import is_fixed_snapshot
 from finance_quant.data.market import load_frozen_snapshot
 from finance_quant.persistence.formula_library import ENTRY_ID, active_revision
 from finance_quant.persistence.maintenance import MaintenanceBusy, write_gate
 from finance_quant.persistence.tasks import PgTaskStore, lock_submissions
+from finance_quant.research.factor_expression import require_variable_expression
 from finance_quant.research.manual_formula import MANUAL_FORMULA, ExpressionVersion, read_formula_version
-from finance_quant.research.registry import FactorConfig, FactorSpec
+from finance_quant.research.registry import EvaluationConfig, FactorConfig, FactorSpec
 from finance_quant.task_contracts import TaskConflict
 
 BOUND_FACTORS = "bound_factors"
@@ -52,6 +61,9 @@ def _bind_factors(connection, items):
             raise TaskConflict("公式内容与选中的固定版本不一致，请刷新公式列表")
         if not isinstance(version, ExpressionVersion) or version.id != row["formula_id"]:
             raise ValueError("所选公式的固定表达式版本无法校验")
+        require_variable_expression(version.expression)
+        if any(spec.saved_formula and spec.saved_formula["formula_id"] == version.id for spec in specs):
+            raise ValueError("同一表达式不能重复加入同一方案")
         source = {
             "id": entry_id,
             "revision": revision,
@@ -60,7 +72,7 @@ def _bind_factors(connection, items):
             "formula_id": version.id,
             "expression": row["expression"],
             "lookback": version.expression.lookback,
-            **({"template_source": row["template_source"]} if "template_source" in row else {}),
+            **{key: row[key] for key in ("template_source", "training_source") if key in row},
         }
         specs.append(
             FactorSpec(
@@ -74,6 +86,12 @@ def _bind_factors(connection, items):
     return FactorConfig(tuple(specs)), references
 
 
+def _require_formula_pool(data, *, fixed=True):
+    mode = data.get("mode") if isinstance(data, dict) else None
+    if reason := pool_capabilities(mode, fixed=fixed)["saved_formulas"]:
+        raise ValueError(reason)
+
+
 def _submit(connection, service, document, key):
     store = service.store
     with connection.begin():
@@ -83,14 +101,12 @@ def _submit(connection, service, document, key):
         factors, references = _bind_factors(connection, document["factors"])
 
     data = document.get("data")
-    if not isinstance(data, dict) or data.get("mode") != "snapshot":
-        raise ValueError("已保存公式仅支持受管固定股票池快照")
+    _require_formula_pool(data)
     identifier = data.get("snapshot_id")
     if not isinstance(identifier, str):
         raise ValueError("请选择受管固定股票池快照")
     path, manifest, digest = lookup_snapshot_meta(service.data_root, identifier)
-    if not is_fixed_snapshot(manifest):
-        raise ValueError("已保存公式仅支持受管固定股票池快照")
+    _require_formula_pool(data, fixed=is_fixed_snapshot(manifest))
     frozen = load_frozen_snapshot(
         service.data_root,
         {
@@ -123,6 +139,76 @@ def _submit(connection, service, document, key):
         return store.create(request, execution, key, connection=connection, submission=document)
 
 
+def research_sources(store, run_id):
+    """Rebuild editable requests from the exact originating tasks, never infer a sibling account."""
+    direct, comparisons = store.account_origins(run_id)
+    sources = []
+    for row in direct:
+        request, execution = row["request"], row["execution"]
+        if request.get("formula_action") == "formula_research":
+            saved = json.loads(execution["formula_source"])
+            version = read_formula_version(json.loads(execution["formula_version"]))
+            if not isinstance(version, ExpressionVersion) or saved["formula_id"] != version.id:
+                raise ValueError("原公式版本无法校验")
+            request = {
+                "name": saved["name"],
+                "data": execution["data"],
+                "backtest": _backtest_dict(BacktestConfig(**execution["backtest"])),
+                "evaluation": EvaluationConfig().as_dict(),
+                "factors": [
+                    {
+                        "name": MANUAL_FORMULA,
+                        "weight": 1,
+                        "saved_formula": {**saved, "lookback": version.expression.lookback},
+                    }
+                ],
+                **({"financials": execution["financials"]} if execution.get("financials") else {}),
+            }
+        if "formula_action" in request or not all(k in request for k in ("data", "factors", "backtest", "evaluation")):
+            continue
+        sources.append({"task_id": row["id"], "request": request, "label": request["name"]})
+    for row in comparisons:
+        request = row["request"]
+        plan = request["plan"]
+        for account in row["accounts"]:
+            if account.get("backtest_run_id") != run_id:
+                continue
+            candidate = next((c for c in plan["candidates"] if c["id"] == account["candidate_id"]), None)
+            span = plan["periods"].get(account.get("period", "analysis"))
+            if not candidate or not span:
+                continue
+            data = {
+                k: request[k]
+                for k in ("data", "evaluation", "financial_version", "financials", "neutralization")
+                if k in request
+            }
+            data.update(
+                name=candidate["name"],
+                backtest={**request["backtest"], **span},
+                factors=candidate["factors"],
+                **{k: candidate[k] for k in ("allocation", "neutralization") if candidate.get(k)},
+            )
+            pins = row["execution"].get("reference_versions", {})
+            if pins.get("financial"):
+                data["financial_version"] = pins["financial"]
+            if pins.get("filter_industry") and data["data"].get("filters", {}).get("industries"):
+                data["data"] = {
+                    **data["data"],
+                    "filters": {**data["data"]["filters"], "industry_version": pins["filter_industry"]},
+                }
+            if pins.get("industry") and data.get("neutralization", {}).get("mode") == "industry":
+                data["neutralization"] = {**data["neutralization"], "industry_version": pins["industry"]}
+            sources.append(
+                {
+                    "task_id": row["id"],
+                    "request": data,
+                    "label": candidate["name"] + " · " + span["start"] + " 至 " + span["end"],
+                    "common": account.get("sample") == "common",
+                }
+            )
+    return sources
+
+
 def submit_mixed_research(service, document, key):
     if not isinstance(service.store, PgTaskStore):
         raise RuntimeError("公式研究需要可用的 PostgreSQL 公式库")
@@ -147,8 +233,7 @@ BOUND_CANDIDATES = "bound_candidates"
 def submit_formula_experiment(service, document, key, prepare):
     """Use the same immutable revisions and replay protocol as single-account research."""
     data = document.get("data")
-    if not isinstance(data, dict) or data.get("mode") != "snapshot":
-        raise ValueError("已保存公式仅支持受管固定股票池快照")
+    _require_formula_pool(data)
     store = service.store
     if not isinstance(store, PgTaskStore):
         raise ValueError("公式比较需要可用的 PostgreSQL 公式库")

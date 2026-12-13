@@ -74,6 +74,8 @@ def test_train_freeze_validate_reselect_and_resume(tmp_path, research):
         assert response.status_code == status, response.text
 
     rejected("/train", impossible, "impossible-window", 422)
+    rejected("/train", {**plan, "seeds": ["close", "(close)"]}, "duplicate-seeds", 422)
+    rejected("/train", {**plan, "seeds": ["open + (-open)"]}, "constant-seeds", 422)
     changed = {**plan, "training": {**plan["training"], "updates": 400}}
     rejected("/train", changed, "reuse-train")
     rejected("/portfolios", {}, "removed-portfolio", 405)
@@ -151,6 +153,14 @@ def test_train_freeze_validate_reselect_and_resume(tmp_path, research):
     assert [row["formula_id"] for row in saved] == ids
     assert import_formulas(payload, "again").json()["items"] == saved
     assert len(client.get("/api/v1/formulas").json()["items"]) == len(ids)
+    assert import_formulas({**payload, "candidate_ids": ids[::-1]}, "save-selected").status_code == 409
+    assert saved[0]["training_source"]["model_id"] == task
+    assert saved[0]["training_source"]["selected_goal"] == picks[0]["goal"]
+    other = {**payload, "candidate_ids": [unselected[0]["formula_id"]]}
+    assert import_formulas(other, "unselected-rejected").status_code == 422
+    exploratory = import_formulas({**other, "allow_exploratory": True}, "explore").json()["items"][0]
+    assert exploratory["training_source"]["selected_goal"] is None
+    assert exploratory["formula_id"] not in ids
     settings = {"candidate_ids": ids}
     validate_path = f"/models/{task}/validation-tasks"
 
@@ -181,6 +191,10 @@ def test_train_freeze_validate_reselect_and_resume(tmp_path, research):
     recomputed = client.get(f"{LAB}/models/{replay}").json()
     assert recomputed["selection_source"] == task and recomputed["selected_ids"] == ids
     assert recomputed["source_sha256"] == model["candidate_sha256"]
+    assert import_formulas({**payload, "model_id": replay}, "second-model").json()["items"] == saved
+    (original_version,) = client.get("/api/v1/formulas/" + saved[0]["id"]).json()["versions"]
+    (found,) = original_version["discoveries"]
+    assert found["training_source"]["model_id"] == replay and found["training_source"]["training_model_id"] == task
     assert not (folder(tmp_path / "runs", replay) / "checkpoint.pt").exists()
     assert list(map(file_sha256, parent_files)) == original_hashes
     assert client.get(f"{LAB}/tasks/{replay}").json()["request"]["formula_action"] == "conditioned_alpha_reselect"

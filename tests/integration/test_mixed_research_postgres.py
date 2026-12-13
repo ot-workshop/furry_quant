@@ -207,6 +207,20 @@ def test_mixed_public_request_rejects_unsupported_or_invalid_inputs(mixed, case)
     assert queue.list()["total"] == 0
 
 
+def test_research_capabilities_match_filtered_submission(mixed):
+    client, queue, _, _, _, _, request = mixed
+    options = ready(client.get("/api/v1/research/options"))
+    caps = options["capabilities"]
+    assert caps["snapshot"]["early_allocation"] is None
+    assert caps["filtered"]["saved_formulas"] is None
+    assert caps["warehouse"]["saved_formulas"]
+    request["data"]["filters"] = {"boards": ["main"], "exclude_st": False, "min_listing_days": 0}
+    request["allocation"] = {"frequency": "weekly", "weight_start": "2025-03-03", "rules": {"minimum_common_stocks": 2}}
+    rejected = submit(client, request, "early-filtered")
+    assert rejected.status_code == 422 and rejected.json()["detail"] == caps["filtered"]["early_allocation"]
+    assert queue.list()["total"] == 0
+
+
 def test_saved_formula_with_daily_board_filter(mixed, tmp_path):
     client, _, store, execute, _, source, request = mixed
     codes = [*CODES, "688001.SH"]
@@ -219,6 +233,7 @@ def test_saved_formula_with_daily_board_filter(mixed, tmp_path):
     codes = [*CODES, "300001.SZ"]
     publish_four_stocks(tmp_path / "data", codes=codes, identifier="mixed-chinext")
     request["data"].update(snapshot_id="mixed-chinext", codes=codes)
+    request["backtest"]["risk_free_rate"] = 0.043
     task = ready(submit(client, request), 202)
     finished = execute(task["id"])
     assert finished["status"] == "succeeded", finished
@@ -228,6 +243,7 @@ def test_saved_formula_with_daily_board_filter(mixed, tmp_path):
     assert {r["instrument"] for r in factors["history"]} == {to_qlib(code) for code in CODES}
     account = store.get("backtests", finished["result"]["backtest_run_id"])
     assert account["trades"] and all(t["instrument"] != "SZ300001" for t in account["trades"])
+    assert account["performance"]["methodology"]["annual_risk_free_rate"] == 0.043
 
 
 def test_dynamic_saved_formula_pins_limits_and_one_native_account(mixed, factor_computations):
@@ -251,6 +267,8 @@ def test_dynamic_saved_formula_pins_limits_and_one_native_account(mixed, factor_
     account = store.get("backtests", result["backtest_run_id"])
     detail = ready(client.get("/api/v1/backtests/" + result["backtest_run_id"]))
     periods = detail["allocation"]["periods"]
+    (origin,) = ready(client.get("/api/v1/backtests/" + result["backtest_run_id"] + "/research-sources"))["items"]
+    assert origin["request"] == created["request"] and origin["task_id"] == created["id"]
     assert periods[0]["weights"] == {"momentum": 0.55, key: 0.45}
     assert periods[1]["due"] == ["momentum"]
     assert periods[1]["weights"] == periods[0]["weights"]
@@ -338,6 +356,16 @@ def test_frozen_formula_and_dynamic_comparison_use_separate_native_accounts(mixe
     first_runs = {}
     for row in result["rows"]:
         account = store.get("backtests", row["backtest_run_id"])
+        sources = ready(client.get("/api/v1/backtests/" + row["backtest_run_id"] + "/research-sources"))["items"]
+        exact = next(
+            item
+            for item in sources
+            if item["task_id"] == created["id"] and item.get("common") == (row.get("sample") == "common")
+        )
+        restored = exact["request"]
+        assert restored["backtest"]["start"] == request["plan"]["periods"][row["period"]]["start"]
+        assert ("allocation" in restored) == (row["candidate_id"] == "dynamic")
+        assert restored["factors"][1]["saved_formula"]["revision"] == 1
         assert row["factor_run_id"] == account["metadata"]["factor_run_id"]
         assert account["trades"]
         assert row["metrics"]["total_return"] == pytest.approx(account["equity"][-1]["equity"] - 1)

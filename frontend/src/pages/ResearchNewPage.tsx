@@ -16,7 +16,7 @@ import { formulaApi } from "../api/formulas";
 import {
   researchApi,
   type ResearchOptions,
-  type ResearchRequest,
+  type ResearchSource,
 } from "../api/research";
 import { navigate, paths } from "../app/routes";
 import {
@@ -60,15 +60,70 @@ import {
 
 export default function ResearchNewPage({
   fromTask,
+  backtestId = null,
   marketVersion = null,
   dynamicSnapshot = null,
 }: {
   fromTask: string | null;
+  backtestId?: string | null;
   marketVersion?: string | null;
   dynamicSnapshot?: string | null;
 }) {
   const options = useApiResource((signal) => researchApi.options(signal), []);
   const training = useTrainingDraft(options.data);
+  const [selection, setSelection] = useState<{
+    id: string;
+    index: number;
+  } | null>(null);
+  const source = useApiResource(
+    !training.enabled && (fromTask || backtestId)
+      ? async (signal) => {
+          if (backtestId)
+            return (await researchApi.sources(backtestId, signal)).items;
+          const task = await researchApi.task(fromTask!, signal);
+          if (
+            task.id !== fromTask ||
+            task.kind === "experiment" ||
+            !("factors" in task.request) ||
+            !("backtest" in task.request)
+          )
+            throw new Error("所选任务没有可复用的普通研究配置。");
+          return [
+            { task_id: task.id, label: task.name, request: task.request },
+          ] as ResearchSource[];
+        }
+      : null,
+    [fromTask, backtestId, training.enabled],
+    { discardUnavailableData: true },
+  );
+  let chosen: ResearchSource | undefined;
+  if (!training.enabled && (fromTask || backtestId)) {
+    if (source.error)
+      return <ErrorState message={source.error} onRetry={source.reload} />;
+    if (!source.data) return <Loading rows={8} />;
+    const entries = source.data;
+    if (!entries.length)
+      return <ErrorState message="未找到原研究配置" onRetry={source.reload} />;
+    const id = backtestId ?? fromTask!;
+    chosen =
+      entries.length === 1
+        ? entries[0]
+        : selection?.id === id
+          ? entries[selection.index]
+          : undefined;
+    if (!chosen)
+      return (
+        <Card title="此回测关联多个任务，请选择要复用的配置">
+          <Flex vertical gap={12}>
+            {entries.map((entry, index) => (
+              <Button key={index} onClick={() => setSelection({ id, index })}>
+                {entry.label} · {entry.task_id}
+              </Button>
+            ))}
+          </Flex>
+        </Card>
+      );
+  }
   if (training.enabled && options.data && !training.data)
     return training.error ? (
       <ErrorState message={training.error} onRetry={training.reload} />
@@ -86,11 +141,15 @@ export default function ResearchNewPage({
       key={
         training.enabled
           ? training.query
-          : (fromTask ?? marketVersion ?? dynamicSnapshot ?? "draft")
+          : (backtestId ??
+            chosen?.task_id ??
+            marketVersion ??
+            dynamicSnapshot ??
+            "draft")
       }
       training={training.data}
       options={options.data}
-      fromTask={training.enabled ? null : fromTask}
+      source={chosen}
       marketVersion={marketVersion}
       dynamicSnapshot={dynamicSnapshot}
     />
@@ -100,22 +159,27 @@ export default function ResearchNewPage({
 function ResearchForm({
   options: initialOptions,
   training,
-  fromTask,
+  source,
   marketVersion,
   dynamicSnapshot,
 }: {
   options: ResearchOptions;
   training: TrainingDraft | null;
-  fromTask: string | null;
+  source?: ResearchSource;
   marketVersion: string | null;
   dynamicSnapshot: string | null;
 }) {
   const { message } = App.useApp();
   const [options, setOptions] = useState(initialOptions);
   const formulaCatalog = useApiResource(formulaApi.list, []);
+  const restored = useMemo(
+    () => (source ? formFromRequest(source.request, initialOptions) : null),
+    [source, initialOptions],
+  );
   const [form, setForm] = useState<FormState>(() => {
     if (training) return training.form;
-    const draft = fromTask || marketVersion ? null : readDraft();
+    if (restored) return restored.form;
+    const draft = marketVersion ? null : readDraft();
     let initial = draft
       ? mergeDraft(defaultForm(options), draft, options)
       : defaultForm(options);
@@ -159,7 +223,19 @@ function ResearchForm({
     }
     return pruneFactors(initial, options);
   });
-  const [notice, setNotice] = useState<string[]>([]);
+  const [notice, setNotice] = useState<string[]>(() =>
+    source && restored
+      ? [
+          `已载入任务「${source.label}」的配置，可修改后重新提交。`,
+          ...(source.common
+            ? [
+                "原回测使用多个方案的共同样本。新建单独研究只按当前因子筛选，股票样本可能改变。",
+              ]
+            : []),
+          ...restored.warnings,
+        ]
+      : [],
+  );
   const [financialVersionChanged, setFinancialVersionChanged] = useState(false);
   const [refreshingFinancials, setRefreshingFinancials] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
@@ -174,36 +250,6 @@ function ResearchForm({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const idempotency = useRef<{ fingerprint: string; key: string } | null>(null);
 
-  useEffect(() => {
-    if (!fromTask) return;
-    const controller = new AbortController();
-    researchApi
-      .task(fromTask, controller.signal)
-      .then((task) => {
-        if (
-          task.kind === "experiment" ||
-          task.kind === "backtest_purge" ||
-          "formula_action" in task.request
-        )
-          return;
-
-        const restored = formFromRequest(
-          task.request as ResearchRequest,
-          initialOptions,
-        );
-        setForm(pruneFactors(restored.form, initialOptions));
-        setNotice([
-          `已载入任务「${task.name}」的配置，可修改后重新提交。`,
-          ...restored.warnings,
-        ]);
-      })
-      .catch((error) => {
-        if (!controller.signal.aborted)
-          setNotice([`无法载入任务配置：${describeError(error)}`]);
-      });
-    return () => controller.abort();
-  }, [fromTask, initialOptions]);
-
   useEffect(() => saveDraft(form), [form]);
 
   const built = useMemo(
@@ -212,7 +258,7 @@ function ResearchForm({
   );
   const update = (patch: Partial<FormState>) => {
     setSubmitError(null);
-    setForm((current) => pruneFactors({ ...current, ...patch }, options));
+    setForm((current) => ({ ...current, ...patch }));
   };
 
   async function submit() {

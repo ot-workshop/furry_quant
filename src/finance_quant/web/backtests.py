@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
+from finance_quant.application.mixed_research import research_sources
 from finance_quant.data.snapshot_sources import is_synthetic_snapshot, snapshot_benchmark_name
 from finance_quant.persistence.backtest_lifecycle import change_lifecycle, read_lifecycle
 from finance_quant.persistence.backtest_purge import enqueue_purge
@@ -136,6 +137,17 @@ def backtest_router(store, *, retention_days: int = 7) -> APIRouter:
 
     def read_backtest(run_id):
         return enrich_backtest(artifacts.with_warehouse_source(artifacts.get("backtests", run_id)))
+
+    @router.get("/backtests/{run_id}/research-sources")
+    def sources(run_id: str):
+        read_backtest(run_id)
+        try:
+            items = research_sources(tasks, run_id) if tasks is not None else []
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(422, "原回测配置不完整，请从来源任务核对。") from None
+        if not items:
+            raise HTTPException(404, "未找到与此回测绑定的可复用研究任务，请从来源模型或评估查看。")
+        return {"items": items}
 
     @router.get("/backtests/{run_id}/equity")
     def equity(run_id: str):

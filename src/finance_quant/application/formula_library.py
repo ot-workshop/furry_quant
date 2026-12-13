@@ -33,8 +33,9 @@ from finance_quant.configuration import BacktestConfig, DataConfig, ResearchConf
 from finance_quant.data.execution_universe import validate_snapshot_pool
 from finance_quant.data.market import load_frozen_snapshot
 from finance_quant.data.validation_config import CrosscheckConfig
-from finance_quant.persistence.formula_library import active_formulas, active_revision, publish_revision
+from finance_quant.persistence.formula_library import active_revision, publish_revision
 from finance_quant.persistence.tasks import lock_submissions
+from finance_quant.research.factor_expression import require_variable_expression
 from finance_quant.research.fundamentals import expression_financial_inputs, financial_provenance, fundamentals_for
 from finance_quant.research.manual_formula import MANUAL_FORMULA, ExpressionVersion, read_formula_version
 from finance_quant.research.market_factors import calculate_factor_values
@@ -51,6 +52,7 @@ def validate_draft(expression) -> dict:
     if len(json.dumps(expression, ensure_ascii=False, allow_nan=False).encode("utf-8")) > 4096:
         raise ValueError("表达式不能超过 4 KiB")
     version = ExpressionVersion.from_input({"operator": "expression", "expression": expression})
+    require_variable_expression(version.expression)
     return {
         "formula_id": version.id,
         "formula_version": version.as_dict(),
@@ -87,42 +89,50 @@ def revision_document(document) -> dict:
 
 def save_frozen_candidates(connection, service, document, key):
     """Resolve the entire selection before writing any library revision."""
-    _fields(document, ("model_id", "candidate_ids"), label="训练因子入库")
+    _fields(document, ("model_id", "candidate_ids"), ("allow_exploratory",), label="训练因子入库")
     model_id = document["model_id"]
     if not isinstance(model_id, str) or not key:
         raise ValueError("缺少模型编号或提交标识")
     ids = CandidateValidation.model_validate({"candidate_ids": document["candidate_ids"]}).candidate_ids
     path, model = load_model(service.runs_root, model_id)
-    pairs = bound_candidates(path, model, ids)
+    exploratory = document.get("allow_exploratory", False)
+    if not isinstance(exploratory, bool):
+        raise ValueError("探索候选开关无效")
+    pairs = bound_candidates(path, model, ids, allow_exploratory=exploratory)
     drafts = []
     for row, version in pairs:
         revision = revision_document(
             {
-                "name": f"AlphaGPT · {row['selected_goal']} · {version.id[-8:]}",
+                "name": f"AlphaGPT · {row['selected_goal'] or '探索候选'} · {version.id[-8:]}",
                 "expression": row["expression"],
                 "source": "model",
             }
         )
         if revision["formula_id"] != version.id:
             raise ValueError("训练公式与公式库解析结果不同")
-        revision["training_source"] = {"model_id": model_id, "selection_sha256": model["selection_sha256"]}
+        revision["source"] = "training"
+        revision["training_source"] = {
+            "model_id": model_id,
+            "training_model_id": model.get("selection_source") or model_id,
+            "selection_sha256": model["selection_sha256"],
+            "selected_goal": row["selected_goal"],
+            "first_batch": row.get("first_batch"),
+        }
         drafts.append(revision)
     with connection.begin():
         lock_submissions(connection)
-        current = {item["formula_id"]: item for item in active_formulas(connection)}
         items = []
-        for revision in drafts:
-            fid = revision["formula_id"]
-            saved = current.get(fid)
-            if not saved:
-                saved = publish_revision(
-                    connection,
-                    entry_id=None,
-                    expected=None,
-                    document=revision,
-                    key="training-" + canonical_json_sha256([key, fid]),
-                )
-                active_revision(connection, saved["id"], saved["revision"])
+        for index, revision in enumerate(drafts):
+            saved = publish_revision(
+                connection,
+                entry_id=None,
+                expected=None,
+                document=revision,
+                key="training-" + canonical_json_sha256([key, index]),
+                submission=document,
+            )
+            if saved["formula_id"] != revision["formula_id"]:
+                raise TaskConflict("训练候选已改变，请重新提交")
             items.append(saved)
         return {"items": items}
 
@@ -248,7 +258,7 @@ def submit_formula_task(connection, service, result_store, mode, document, key, 
                 "expression": row["expression"],
                 "formula_id": row["formula_id"],
             }
-            for attribute in ("template_source", "alpha_source"):
+            for attribute in ("template_source", "alpha_source", "training_source"):
                 if attribute in row:
                     source[attribute] = row[attribute]
             execution.update(

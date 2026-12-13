@@ -77,11 +77,11 @@ def _verified_picks(path, model):
     return {pick["formula_id"]: pick for pick in payload["picks"]}
 
 
-def bound_candidates(path, model, identifiers):
+def bound_candidates(path, model, identifiers, *, allow_exploratory=False):
     if model.get("selection_policy") != TRAIN_SELECTION:
         raise ValueError("需要训练段冻结的模型")
     picks = _verified_picks(path, model)
-    if not set(identifiers) <= picks.keys():
+    if not allow_exploratory and not set(identifiers) <= picks.keys():
         raise ValueError("只接受训练段冻结名单内的公式")
     rows = candidate_rows(path, identifiers)
     pairs = []
@@ -89,6 +89,11 @@ def bound_candidates(path, model, identifiers):
         version = version_for(row["expression"], model["plan"]["data"]["fields"])
         if version.id != row["formula_id"]:
             raise ValueError("候选公式与归档标识不一致")
+        if version.id not in picks:
+            if row["selected_goal"] is not None:
+                raise ValueError("候选档案与冻结名单不一致")
+            pairs.append((row, version))
+            continue
         pick = picks[version.id]
         if pick["expression"] != row["expression"] or pick["goal"] != row["selected_goal"]:
             raise ValueError("候选档案与冻结名单不一致")
